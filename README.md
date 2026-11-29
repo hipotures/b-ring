@@ -7,7 +7,8 @@ truth.
 - Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Android / Wi-Fi ADB cheatsheet: [`docs/ANDROID_DEV.md`](docs/ANDROID_DEV.md)
 - Workspace: `crates/bring-core`, `crates/bringd`, `crates/bring-cli` (`bring`),
-  `crates/bring-uniffi`; Android client in `android/`.
+  `crates/bring-uniffi`, `crates/bring-moon` (Linux Moon); Android client in
+  `android/`.
 
 ## Screenshots
 
@@ -73,6 +74,26 @@ notifications = false                    # desktop notifications on uploads (off
 pairing_ttl_secs = 300
 min_free_percent = 5                     # refuse uploads below N% free disk space (1..=99)
 ```
+
+## Linux Moon (`bring-moon`)
+
+A desktop can be a Moon too: `bring-moon` runs the same sync engine as the
+Android app and uploads watched folders to `<device_slug>/<folder name>` on
+the Ring. It never deletes local files (offload is forced off).
+
+```sh
+cargo install --path crates/bring-moon --locked
+bring-moon pair <code>        # the text code printed by `bring pair` on the Ring
+bring-moon add ~/Pictures     # --as <ring folder> to choose another place
+bring-moon sync               # once; or keep syncing:
+install -Dm644 dist/systemd/bring-moon.service ~/.config/systemd/user/bring-moon.service
+systemctl --user daemon-reload && systemctl --user enable --now bring-moon
+bring-moon status
+```
+
+Data lives in `~/.local/share/bring-moon/moon.db`, the device token in
+`~/.config/bring-moon/tokens.json` (`0600`); `--home DIR` / `BRING_MOON_HOME`
+puts both in one directory (handy for containers).
 
 ## Development
 

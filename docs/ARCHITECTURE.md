@@ -574,6 +574,22 @@ connection cancels the session.
     `suppressed`. The new desktop version is not listed while that row holds
     the path (Phase 1 limitation).
 
+### 4.2 Linux Moon (`bring-moon`)
+
+`crates/bring-moon` links `bring-uniffi` as a plain Rust library; only the
+Android shell is replaced:
+
+| Android | `bring-moon` |
+|---|---|
+| Keystore token | `~/.config/bring-moon/tokens.json`, `0600` in a `0700` dir |
+| WorkManager / MediaStore triggers | `watch`: inotify (debounced) + timer (`--interval`) |
+| Unmetered-Wi-Fi check | always `true` (LAN probe first, then WAN) |
+| QR / Bluetooth / sound pairing | typed code (`bring-moon pair <code>`) |
+| Offload threshold (100 MiB default) | forced to `u64::MAX` on every start: a desktop never deletes local files |
+
+Watched folders default to `<device_slug>/<basename>`. Symlinks and dot-files
+are skipped by the shared scanner, as on Android.
+
 ---
 
 ## 5. Sync semantics (decisions)

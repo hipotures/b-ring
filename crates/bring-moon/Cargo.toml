@@ -1,0 +1,25 @@
+[package]
+name = "bring-moon"
+description = "Linux Moon (`bring-moon`): uploads watched desktop folders to a Ring with the same engine as the Android app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "bring-moon"
+path = "src/main.rs"
+
+[dependencies]
+bring-uniffi.workspace = true
+clap = { workspace = true, features = ["env"] }
+notify-debouncer-full.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
