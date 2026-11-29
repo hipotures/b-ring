@@ -967,7 +967,7 @@ function viewer(ringId, files, start, more) {
   /* Start time and stalls of the current player, shown in Details. */
   let playback = null;
   function watchPlayback(m, f) {
-    const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null, meta: null, url: new URL(contentUrl(ringId, f), location.href).href };
+    const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null, meta: null, url: new URL(contentUrl(ringId, f), location.href).href, memory: memory.has(f.id) };
     m.addEventListener("loadedmetadata", () => { pb.meta = performance.now() - pb.t0; }, { once: true });
     const paint = () => { if (playback === pb) { const el = $("#vw-playback", d); if (el) el.textContent = playbackText(pb); } };
     m.addEventListener("playing", () => {
@@ -992,17 +992,25 @@ function viewer(ringId, files, start, more) {
   function playbackText(pb) {
     if (pb.start === null) return "starting…";
     const stall = pb.stalls ? ` · ${pb.stalls} stall${pb.stalls > 1 ? "s" : ""} (${ms(pb.stalled + (pb.since !== null ? performance.now() - pb.since : 0))})` : " · no stalls";
-    return `started in ${ms(pb.start)}${stall}${pb.start >= 500 ? ` (${timeline(pb)})` : ""}`;
+    return `started in ${ms(pb.start)}${pb.memory ? " from memory" : ""}${stall}${pb.start >= 500 && !pb.memory ? ` (${timeline(pb)})` : ""}`;
   }
   /* The daemon's view of this file's requests (same clock as the page):
      when each reached it and when its first bytes went out. */
   async function serverTiming(pb, f) {
     try {
-      const list = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/timing`);
+      const res = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/timing`);
       const click = performance.timeOrigin + pb.t0;
-      pb.server = list.filter((r) => r.arrived >= click - 50 && r.client === "browser")
-        .map((r) => `daemon got ${r.range || "request"} at ${ms(r.arrived - click)}, sent ${r.first_byte != null ? ms(r.arrived - click + r.first_byte) : "-"}`);
-      pb.earlier = list.filter((r) => r.arrived < click - 50 && r.client === "browser").length;
+      const mine = res.file.filter((r) => r.arrived >= click - 50 && r.client === "browser");
+      pb.server = mine.map((r) => `daemon got ${r.range || "request"} at ${ms(r.arrived - click)}, sent ${r.first_byte != null ? ms(r.arrived - click + r.first_byte) : "-"}`);
+      pb.earlier = res.file.filter((r) => r.arrived < click - 50 && r.client === "browser").length;
+      // What was still open at the daemon while this video's request waited.
+      const got = mine[0]?.arrived;
+      if (got !== undefined && got - click > 300) {
+        const short = (path) => path.replace(/^\/api\/rings\/[^/]+\//, "").replace(/^files\//, "file ");
+        const open = res.all.filter((r) => r.arrived < got - 1 && (r.ended === null || r.ended > click + 100) && r.path !== mine[0].path);
+        pb.blockers = `${open.length} other request${open.length === 1 ? "" : "s"} open while it waited` + (open.length ? ": " + open.slice(0, 8).map((r) =>
+          `${short(r.path)}${r.range ? ` ${r.range}` : ""} (${ms(Math.max(0, r.arrived - click))}–${r.ended === null ? "still open" : ms(r.ended - click)})`).join("; ") : "");
+      }
       pb.tabs = await countTabs();
     } catch { pb.server = ["daemon timing unavailable"]; }
   }
@@ -1017,6 +1025,7 @@ function viewer(ringId, files, start, more) {
     }
     if (pb.meta !== null) parts.push(`metadata ${ms(pb.meta)}`);
     if (pb.server) parts.push(...pb.server, `${pb.earlier} earlier requests for this file`);
+    if (pb.blockers) parts.push(pb.blockers);
     if (pb.tabs > 1) parts.push(`${pb.tabs} bring-moon tabs open (they share 6 connections)`);
     return parts.join(", ");
   }
@@ -1024,19 +1033,43 @@ function viewer(ringId, files, start, more) {
   /* Warm the start of the next videos on the Ring (the daemon keeps file
      starts in memory), so paging through videos starts them faster. */
   const warmed = new Set();
-  // Aborted when the viewer moves on: a read nobody needs would hold one of
-  // the browser's 6 connections to the daemon.
-  let prefetchAbort = null;
-  function prefetchNext() {
-    prefetchAbort?.abort();
-    prefetchAbort = new AbortController();
-    const { signal } = prefetchAbort;
-    for (const n of files.slice(i + 1, i + 3)) {
-      if (!n || warmed.has(n.id) || n.local_path || !["video", "audio"].includes(kind(n))) continue;
-      fetch(contentUrl(ringId, n), { headers: { Range: "bytes=0-262143" }, credentials: "same-origin", signal })
-        .then((r) => r.arrayBuffer()).then(() => warmed.add(n.id)).catch(() => {});
+  /* The next videos are downloaded whole into this tab's memory while the
+     current one plays, and start from there: no request at all when
+     paging, so nothing can wait for one of the browser's connections.
+     Bigger files only get their start read ahead (into the daemon's cache). */
+  const MEM_MAX = 32 * 1024 * 1024; // per file
+  const MEM_KEEP = 6;               // files kept
+  const memory = new Map();         // id -> blob: URL, oldest first
+  const pending = new Map();        // id -> AbortController
+  const ahead = (from) => files.slice(from + 1, from + 4)
+    .filter((n) => n && !n.local_path && ["video", "audio"].includes(kind(n)));
+  function pruneAhead(from) {
+    const want = new Set(ahead(from).map((n) => n.id));
+    for (const [id, c] of pending) if (!want.has(id)) { c.abort(); pending.delete(id); }
+  }
+  function remember(id, url) {
+    memory.set(id, url);
+    for (const [old, u] of memory) {
+      if (memory.size <= MEM_KEEP) break;
+      if (files[i]?.id === old) continue;
+      memory.delete(old); URL.revokeObjectURL(u);
     }
   }
+  function prefetchNext() {
+    pruneAhead(i);
+    for (const n of ahead(i)) {
+      if (memory.has(n.id) || pending.has(n.id) || warmed.has(n.id)) continue;
+      const c = new AbortController();
+      pending.set(n.id, c);
+      const whole = n.size <= MEM_MAX;
+      fetch(contentUrl(ringId, n), { headers: whole ? {} : { Range: "bytes=0-262143" }, credentials: "same-origin", signal: c.signal })
+        .then((r) => { if (!r.ok) throw new Error(r.status); return whole ? r.blob() : r.arrayBuffer(); })
+        .then((b) => { if (whole) remember(n.id, URL.createObjectURL(b)); else warmed.add(n.id); })
+        .catch(() => {})
+        .finally(() => { if (pending.get(n.id) === c) pending.delete(n.id); });
+    }
+  }
+  const mediaSrc = (f) => memory.get(f.id) || contentUrl(ringId, f);
 
   /* The previous picture (or the last frame of the previous video) stays on
      screen until the next one has something to show, so paging does not
@@ -1121,7 +1154,7 @@ function viewer(ringId, files, start, more) {
       });
       // Some codecs (e.g. HEVC in Firefox) load with sound but no picture.
       v.addEventListener("loadedmetadata", () => { if (!v.videoWidth) { stopMedia(); cannot(); } }, { once: true });
-      v.src = contentUrl(ringId, f);
+      v.src = mediaSrc(f);
     } else if ((f.mime || "").startsWith("audio/")) {
       for (const e of old) e.remove();
       stage.innerHTML = `<div class="bm-viewer__card"><span class="bm-viewer__cardicon">${filePlaceholder(f, "tm-icon--lg")}</span>
@@ -1130,13 +1163,13 @@ function viewer(ringId, files, start, more) {
       keepVolume(a);
       watchPlayback(a, f);
       a.addEventListener("error", () => fallback(f, "This browser cannot play this audio file. Download to listen."), { once: true });
-      a.src = contentUrl(ringId, f);
+      a.src = mediaSrc(f);
     } else {
       fallback(f, "No preview for this type of file.");
     }
     renderInfo(f);
     if (!d.contains(document.activeElement)) stage.focus({ preventScroll: true });
-    prefetchAbort?.abort();
+    pruneAhead(i);
     const player = $("video, audio", stage);
     if (player) player.addEventListener("playing", () => { if (files[i] === f) prefetchNext(); }, { once: true });
     else prefetchNext();
@@ -1325,7 +1358,8 @@ function viewer(ringId, files, start, more) {
   document.addEventListener("visibilitychange", onVisibility);
   d.addEventListener("close", () => {
     document.removeEventListener("visibilitychange", onVisibility);
-    prefetchAbort?.abort();
+    for (const c of pending.values()) c.abort();
+    for (const u of memory.values()) URL.revokeObjectURL(u);
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("keyup", onKeyUp, true);
     stopMedia();

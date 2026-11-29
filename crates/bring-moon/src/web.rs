@@ -133,10 +133,11 @@ static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 pub(super) struct Timing {
     #[serde(skip)]
     id: u64,
-    #[serde(skip)]
     path: String,
-    /// Unix ms when the request reached the daemon.
+    /// Unix ms when the request reached the daemon, and when its response
+    /// was finished or dropped (None while open).
     arrived: f64,
+    ended: Option<f64>,
     /// ms from arrival to the response head and to the first body bytes.
     head: Option<f64>,
     first_byte: Option<f64>,
@@ -166,23 +167,28 @@ fn timing_update(id: u64, f: impl FnOnce(&mut Timing)) {
 }
 
 /// `GET /api/rings/{ring}/files/{id}/timing`: the recent requests for the
-/// file's content.
-async fn timing(Path((_ring, id)): Path<(String, i64)>) -> Json<Vec<Timing>> {
+/// file's content, and every API request of the last minute (to see what
+/// held the browser's connections while one waited).
+async fn timing(Path((_ring, id)): Path<(String, i64)>) -> Json<serde_json::Value> {
     let suffix = format!("/files/{id}/content");
-    Json(
-        RECENT
-            .lock()
-            .expect("timings")
-            .iter()
-            .filter(|t| t.path.ends_with(&suffix))
-            .cloned()
-            .collect(),
-    )
+    let since = now_ms() - 60_000.0;
+    let recent = RECENT.lock().expect("timings");
+    let file: Vec<&Timing> = recent
+        .iter()
+        .filter(|t| t.path.ends_with(&suffix))
+        .collect();
+    let all: Vec<&Timing> = recent
+        .iter()
+        .filter(|t| t.ended.is_none_or(|e| e >= since) && !t.path.ends_with("/timing"))
+        .collect();
+    Json(serde_json::json!({ "file": file, "all": all }))
 }
 
 struct OpenGuard(u64);
 impl Drop for OpenGuard {
     fn drop(&mut self) {
+        let end = now_ms();
+        timing_update(self.0, |t| t.ended = Some(end));
         OPEN.lock()
             .expect("open requests")
             .retain(|o| o.0 != self.0);
@@ -243,7 +249,7 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
         let open = track_open(&path);
         let id = open.0;
         let file = path.ends_with("/content");
-        if file {
+        {
             let h = |n: header::HeaderName| {
                 req.headers()
                     .get(n)
@@ -252,7 +258,7 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
                     .to_owned()
             };
             let mut recent = RECENT.lock().expect("timings");
-            if recent.len() >= 300 {
+            if recent.len() >= 1000 {
                 recent.pop_front();
             }
             let agent = h(header::USER_AGENT);
@@ -260,6 +266,7 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
                 id,
                 path: path.clone(),
                 arrived: now_ms(),
+                ended: None,
                 head: None,
                 first_byte: None,
                 range: h(header::RANGE),
