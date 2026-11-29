@@ -9,6 +9,7 @@ pub mod devices;
 pub mod hasher;
 pub mod notify;
 pub mod pairing;
+pub mod preview;
 pub mod ring;
 pub mod scanner;
 pub mod serve;

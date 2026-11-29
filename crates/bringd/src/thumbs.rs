@@ -1,5 +1,7 @@
 //! Thumbnail generation and the content-addressed thumbnail store.
 //!
+//! - A JPEG that carries a big enough preview (EXIF or MPF) is thumbnailed
+//!   from it, without decoding the photo ([`crate::preview`]).
 //! - Images the `image` crate can decode are thumbnailed in-process, with the
 //!   EXIF orientation applied (phone photos are often stored rotated).
 //! - Videos, and image formats `image` cannot decode (HEIC/HEIF/AVIF), go
@@ -78,7 +80,11 @@ impl ThumbStore {
     pub fn generate(&self, file: &Path, mime: Option<&str>) -> Option<Blake3Hash> {
         let source = mime.and_then(source_for)?;
         let img = match source {
-            Source::Image => decode_oriented(file)
+            Source::Image => (mime == Some("image/jpeg"))
+                .then(|| crate::preview::embedded(file, THUMB_MAX))
+                .flatten()
+                .map(Ok)
+                .unwrap_or_else(|| decode_oriented(file))
                 .map_err(|e| debug!(file = %file.display(), error = %e, "image decode failed"))
                 .ok()
                 // Some "jpegs" are really HEIC etc.; let ffmpeg try.
