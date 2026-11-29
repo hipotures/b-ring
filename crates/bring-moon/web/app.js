@@ -1565,9 +1565,6 @@ function viewer(ringId, files, start, more) {
     } else vp.zoomBy(how.by, at);
     vp.applyConstraints();
   }
-  // Zoom works only on the original: for a picture on the Ring its tiles,
-  // for a local file the file itself. Never a stretched preview: until the
-  // Ring has cut the original, the picture stays as it is, with a spinner.
   async function startZoom(how) {
     if (zoom) return zoomApply(how);
     const f = files[i];
@@ -1575,51 +1572,25 @@ function viewer(ringId, files, start, more) {
     if (!img?.naturalWidth || kind(f) !== "image") return;
     const my = shown;
     const z = zoom = { f, osd: null, box: null, deep: false, pending: [how] };
-    zoomNote(null);
-    const spin = place(`<span class="tm-spinner tm-spinner--lg bm-viewer__spin" role="status" aria-label="Loading full resolution"></span>`, null, []);
-    spin.hidden = true;
-    const slow = setTimeout(() => { spin.hidden = false; }, 250);
-    const stop = () => { clearTimeout(slow); spin.remove(); };
-    const script = window.OpenSeadragon ? null : new Promise((ok, fail) => {
-      const s = document.createElement("script");
-      s.src = "vendor/openseadragon/openseadragon.min.js";
-      s.onload = ok; s.onerror = fail;
-      document.head.append(s);
-    });
-    let source;
-    try {
-      if (previewUrl(ringId, f)) {
-        const info = await api("POST", `/api/rings/${ringId}/files/${f.id}/zoom`);
-        z.deep = true;
-        source = {
-          width: info.width, height: info.height, tileSize: info.tile_size, tileOverlap: 0,
-          minLevel: 0, maxLevel: info.max_level,
-          getTileUrl: (l, x, y) => `/api/rings/${ringId}/files/${f.id}/zoom/${l}/${x}/${y}`,
-        };
-      } else {
-        // No preview on the Ring: what is on screen is the original.
-        source = { type: "image", url: img.currentSrc || img.src };
-      }
-      await script;
-    } catch (e) {
-      stop();
-      if (zoom === z) {
-        zoom = null;
-        if (z.deep) releaseZoom();
-        zoomNote(e?.status === 503 ? "The Ring is busy with other zooms; try again in a moment."
-          : "This picture cannot be zoomed.");
-      }
-      return;
+    if (!window.OpenSeadragon) {
+      try {
+        await new Promise((ok, fail) => {
+          const s = document.createElement("script");
+          s.src = "vendor/openseadragon/openseadragon.min.js";
+          s.onload = ok; s.onerror = fail;
+          document.head.append(s);
+        });
+      } catch { if (zoom === z) zoom = null; return; }
     }
-    if (zoom !== z || my !== shown) { stop(); if (z.deep) releaseZoom(); return; }
+    if (zoom !== z || my !== shown) return;
     const box = document.createElement("div");
     box.className = "bm-zoom";
-    box.style.visibility = "hidden";
-    box.innerHTML = `<span class="bm-zoom__level tm-num" hidden></span>`;
+    box.innerHTML = `<span class="bm-zoom__level tm-num" hidden></span>
+      <span class="tm-spinner bm-zoom__spin" role="status" aria-label="Loading full resolution" hidden></span>`;
     stage.append(box);
     const osd = OpenSeadragon({
       element: box,
-      tileSources: source,
+      tileSources: { type: "image", url: img.currentSrc || img.src },
       showNavigationControl: false,
       animationTime: 0.3,
       visibilityRatio: 1,
@@ -1648,32 +1619,59 @@ function viewer(ringId, files, start, more) {
     // During the animation too: "zoom" fires once, at its start.
     osd.addHandler("animation", zoomLevel);
     osd.addHandler("animation-finish", zoomLevel);
-    osd.addOnceHandler("open-failed", () => { stop(); if (zoom === z) { endZoom(); zoomNote("This picture cannot be zoomed."); } });
     osd.addOnceHandler("open", () => {
       const it = osd.world.getItemAt(0);
-      osd.viewport.maxZoomLevel = it.imageToViewportZoom(2 / dpr());
-      // Shown only once the original covers the screen at fit.
       const ready = () => {
-        stop();
         if (zoom !== z) return;
-        box.style.visibility = "";
         img.style.visibility = "hidden";
         const todo = z.pending;
         z.pending = null;
         for (const h of todo) zoomApply(h);
       };
       if (it.getFullyLoaded()) ready(); else it.addOnceHandler("fully-loaded-change", ready);
+      fullResolution(z);
+    });
+  }
+  async function fullResolution(z) {
+    const f = z.f;
+    // Without a Ring preview the picture on screen is the original already.
+    if (!previewUrl(ringId, f)) return;
+    const spin = $(".bm-zoom__spin", z.box);
+    const slow = setTimeout(() => { spin.hidden = false; }, 250);
+    let info;
+    try {
+      info = await api("POST", `/api/rings/${ringId}/files/${f.id}/zoom`);
+    } catch (e) {
+      clearTimeout(slow);
+      spin.hidden = true;
+      if (zoom === z) zoomNote(e.status === 503 ? "The Ring is busy with other zooms; this is the preview." : "Full resolution is not available; this is the preview.");
+      return;
+    }
+    if (zoom !== z) { releaseZoom(); return; } // left while the Ring cut it
+    z.deep = true;
+    z.osd.addTiledImage({
+      tileSource: {
+        width: info.width, height: info.height, tileSize: info.tile_size, tileOverlap: 0,
+        minLevel: 0, maxLevel: info.max_level,
+        getTileUrl: (l, x, y) => `/api/rings/${ringId}/files/${f.id}/zoom/${l}/${x}/${y}`,
+      },
+      x: 0, y: 0, width: 1,
+      success: (ev) => {
+        // The zoom limit came from the preview; now the original sets it
+        // (up to 2 photo pixels per screen pixel).
+        z.osd.viewport.maxZoomLevel = ev.item.imageToViewportZoom(2 / dpr());
+        const done = () => { clearTimeout(slow); spin.hidden = true; };
+        if (ev.item.getFullyLoaded()) done(); else ev.item.addOnceHandler("fully-loaded-change", done);
+        zoomLevel();
+      },
+      error: () => { clearTimeout(slow); spin.hidden = true; },
     });
   }
   function zoomNote(text) {
-    for (const n of stage.querySelectorAll(":scope > .bm-zoom__note")) n.remove();
-    if (!text) return;
-    const n = document.createElement("span");
-    n.className = "bm-zoom__note";
-    n.setAttribute("role", "status");
+    if (!zoom?.box) return;
+    let n = $(".bm-zoom__note", zoom.box);
+    if (!n) { n = document.createElement("span"); n.className = "bm-zoom__note"; zoom.box.append(n); }
     n.textContent = text;
-    stage.append(n);
-    setTimeout(() => n.remove(), 4000);
   }
   // "100%": one pixel of the photo on one pixel of the screen.
   function zoomLevel() {
@@ -1723,7 +1721,6 @@ function viewer(ringId, files, start, more) {
   function show() {
     shown++;
     endZoom();
-    zoomNote(null);
     const old = holdOld();
     playback = null;
     // Thumbnail requests would fill the timing buffer (250 entries).

@@ -236,9 +236,10 @@ html, .tm-main { scrollbar-gutter: stable; }
 /* Zooming: OpenSeadragon fills the stage over the picture it started from. */
 .bm-viewer__stage:has(> img.bm-viewer__img) { touch-action: pan-y; }
 .bm-zoom { align-self: stretch; justify-self: stretch; position: relative; z-index: 2; min-width: 0; min-height: 0; }
-.bm-zoom__level { position: absolute; z-index: 3; pointer-events: none; }
+.bm-zoom__level, .bm-zoom__spin, .bm-zoom__note { position: absolute; z-index: 3; pointer-events: none; }
 .bm-zoom__level { top: var(--tm-space-2); right: var(--tm-space-2); padding: var(--tm-space-0-5) var(--tm-space-2); background: var(--tm-chrome); border: var(--tm-bw-1) solid var(--tm-line-1); font-size: var(--tm-text-sm); }
-.bm-viewer__stage > .bm-zoom__note { align-self: end; justify-self: center; position: relative; z-index: 3; pointer-events: none; padding: var(--tm-space-1) var(--tm-space-3); background: var(--tm-chrome); border: var(--tm-bw-1) solid var(--tm-line-1); color: var(--tm-text-2); font-size: var(--tm-text-sm); }
+.bm-zoom__spin { top: var(--tm-space-2); left: var(--tm-space-2); }
+.bm-zoom__note { bottom: var(--tm-space-2); left: 50%; transform: translateX(-50%); padding: var(--tm-space-1) var(--tm-space-3); background: var(--tm-chrome); border: var(--tm-bw-1) solid var(--tm-line-1); color: var(--tm-text-2); font-size: var(--tm-text-sm); }
 .bm-viewer__stage > .bm-viewer__held ~ * { position: relative; z-index: 1; }
 
 
