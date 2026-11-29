@@ -812,7 +812,8 @@ const tellDebug = () => api("POST", "/api/debug", { on: debugOn() }).catch(() =>
 
 // A photo's screen-size preview, kept by the Ring (files only on this
 // computer have none: their original is read from the disk here).
-const previewUrl = (ringId, f) => (f.state !== "local" && kind(f) === "image" ? `/api/rings/${ringId}/files/${f.id}/preview` : null);
+// The Ring keeps a screen preview of every picture but SVG (drawn as is).
+const previewUrl = (ringId, f) => (f.state !== "local" && kind(f) === "image" && f.mime !== "image/svg+xml" ? `/api/rings/${ringId}/files/${f.id}/preview` : null);
 const contentUrl = (ringId, f, download = false) => `/api/rings/${ringId}/files/${f.id}/content${download ? "?download=1" : ""}`;
 // Files of external libraries get their thumbnails when first shown: the
 // Ring makes them on request.
@@ -1127,6 +1128,44 @@ function filesView(ringId, dir, open = null, show = null) {
     return rel ? `${rel}/` : "this folder";
   }
 
+  /* Keys on the files: arrows go file by file (in the grid also up and
+     down a row), Home / End to the first / last file of the folder. */
+  async function moveFocus(e) {
+    const items = () => [...root.querySelectorAll("#fv-body [data-i]")];
+    let all = items();
+    const at = all.indexOf(e.target.closest("[data-i]"));
+    let to;
+    const grid = layout === "grid" && !!e.target.closest(".bm-tiles");
+    const cols = () => {
+      const top = all[0].getBoundingClientRect().top;
+      const n = all.findIndex((el) => el.getBoundingClientRect().top !== top);
+      return n < 1 ? all.length : n;
+    };
+    switch (e.key) {
+      case "ArrowRight": if (!grid) return; to = at + 1; break;
+      case "ArrowLeft": if (!grid) return; to = at - 1; break;
+      case "ArrowDown": to = at + (grid ? cols() : 1); break;
+      case "ArrowUp": to = at - (grid ? cols() : 1); break;
+      case "Home": to = 0; break;
+      case "End": to = Infinity; break;
+      default: return;
+    }
+    e.preventDefault();
+    if (to === Infinity || to >= all.length) {
+      // The rest of the folder first (pages load as you scroll).
+      for (let n = 0; data && data.total_files > files.length && n < 50; n++) {
+        const had = files.length;
+        await load(true);
+        if (files.length === had) break;
+        if (to !== Infinity) break;
+      }
+      all = items();
+    }
+    to = Math.max(0, Math.min(all.length - 1, to === Infinity ? all.length - 1 : to));
+    all[to]?.focus({ preventScroll: true });
+    all[to]?.scrollIntoView({ block: "nearest" });
+  }
+
   function watchMore() {
     observer?.disconnect();
     const m = $("#fv-more", root);
@@ -1170,6 +1209,7 @@ function filesView(ringId, dir, open = null, show = null) {
         }, 250);
       });
       root.addEventListener("keydown", (e) => {
+        if (e.target.closest?.("#fv-body [data-i]") && !e.altKey && !e.ctrlKey && !e.metaKey) return moveFocus(e);
         if (e.target.id === "fv-q" && e.key === "Escape" && e.target.value) {
           e.preventDefault(); e.stopPropagation();
           e.target.value = ""; clearTimeout(typing);
@@ -1431,7 +1471,68 @@ function viewer(ringId, files, start, more) {
     return el;
   }
 
+  /* Pictures around the open one (3 back, 3 ahead), fetched and decoded
+     ahead, so paging swaps in a ready picture in one frame: no stretched
+     thumbnail first, no jump. */
+  const pics = new Map();
+  let shown = 0;
+  function picture(url) {
+    let im = pics.get(url);
+    if (!im) {
+      im = new Image();
+      im.decoding = "async";
+      im.src = url;
+      im.ready = im.decode().then(() => true, () => false);
+      pics.set(url, im);
+    }
+    return im;
+  }
+  const pictureUrl = (f) => (kind(f) !== "image" ? null
+    : previewUrl(ringId, f) || (SHOWABLE.test(f.mime || "") ? contentUrl(ringId, f) : null));
+  function warmPictures() {
+    for (let j = Math.max(0, i - 3); j <= i + 3 && j < files.length; j++) {
+      const u = pictureUrl(files[j]);
+      // Originals (files only here, no preview) can be big: just the next one.
+      if (u && (previewUrl(ringId, files[j]) || j === i || j === i + 1)) picture(u);
+    }
+    // Let go of pictures well behind or ahead (some slack, so going back
+    // and forth does not fetch them again).
+    const keep = new Set();
+    for (let j = Math.max(0, i - 6); j <= i + 6 && j < files.length; j++) keep.add(pictureUrl(files[j]));
+    for (const u of [...pics.keys()]) if (!keep.has(u)) pics.delete(u);
+  }
+  function showPicture(f, url, old, retry) {
+    const my = shown;
+    const im = picture(url);
+    // When the picture is slow (first look: the Ring makes its preview),
+    // the previous one stays, dimmed, with a spinner; never a stretched,
+    // blurry thumbnail.
+    let stand = null;
+    const slow = setTimeout(() => {
+      if (my !== shown) return;
+      for (const e of old) e.classList.add("bm-viewer__waiting");
+      stand = place(`<span class="tm-spinner tm-spinner--lg bm-viewer__spin" role="status" aria-label="Loading"></span>`, null, []);
+    }, 300);
+    im.ready.then((ok) => {
+      clearTimeout(slow);
+      if (my !== shown) return;
+      if (!ok) {
+        pics.delete(url);
+        stand?.remove();
+        if (retry) return showPicture(f, retry, old, null);
+        for (const e of old) e.remove();
+        return fallback(f, "This image could not be loaded.");
+      }
+      im.className = "bm-viewer__img";
+      im.alt = f.name;
+      for (const e of old) if (e !== im) e.remove();
+      stand?.remove();
+      stage.append(im);
+    });
+  }
+
   function show() {
+    shown++;
     const old = holdOld();
     playback = null;
     // Thumbnail requests would fill the timing buffer (250 entries).
@@ -1452,14 +1553,7 @@ function viewer(ringId, files, start, more) {
     if (k === "image" && (pv || SHOWABLE.test(f.mime || ""))) {
       // The Ring's screen-size preview; the original only when there is no
       // preview (and Download).
-      const t = thumbUrl(ringId, f);
-      const img = place(`<img class="bm-viewer__img" alt="${esc(f.name)}" ${t ? `style="background-image:url('${t}')"` : ""}>`, "load", old);
-      let original = !pv;
-      img.addEventListener("error", () => {
-        if (!original && SHOWABLE.test(f.mime || "")) { original = true; img.src = contentUrl(ringId, f); }
-        else fallback(f, "This image could not be loaded.");
-      });
-      img.src = pv || contentUrl(ringId, f);
+      showPicture(f, pv || contentUrl(ringId, f), old, pv && SHOWABLE.test(f.mime || "") ? contentUrl(ringId, f) : null);
     } else if (k === "image" && f.thumb) {
       for (const e of old) e.remove();
       stage.innerHTML = `<figure class="bm-viewer__fig"><img class="bm-viewer__img" alt="${esc(f.name)}" src="${thumbUrl(ringId, f)}">
@@ -1516,12 +1610,7 @@ function viewer(ringId, files, start, more) {
       player.addEventListener("playing", begun, { once: true });
       player.addEventListener("error", begun, { once: true });
     } else warmNext();
-    // Warm the cache for the next picture.
-    const n = files[i + 1];
-    if (n && kind(n) === "image") {
-      const u = previewUrl(ringId, n) || (SHOWABLE.test(n.mime || "") ? contentUrl(ringId, n) : null);
-      if (u) new Image().src = u;
-    }
+    warmPictures();
   }
 
   /* Says which codec the browser refused (e.g. HEVC, which Chrome on Linux
@@ -1665,6 +1754,16 @@ function viewer(ringId, files, start, more) {
     i = j;
     show();
   }
+  /* Home / End: the first or the last file of the folder. */
+  async function jump(last) {
+    if (last) {
+      for (let n = 0; more.has() && n < 50; n++) files = await more.load();
+    }
+    const j = last ? files.length - 1 : 0;
+    if (j === i || j < 0) return;
+    i = j;
+    show();
+  }
   function toggleInfo() {
     const info = $("#vw-info", d);
     info.hidden = !info.hidden;
@@ -1698,6 +1797,7 @@ function viewer(ringId, files, start, more) {
       if (!e.repeat) { if (m.paused) m.play(); else m.pause(); }
     } else if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); go(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); go(1); }
+    else if ((e.key === "Home" || e.key === "End") && !m) { e.preventDefault(); e.stopPropagation(); jump(e.key === "End"); }
     else if (e.key === "i" && !e.shiftKey) toggleInfo();
   };
   document.addEventListener("keydown", onKey, true);
