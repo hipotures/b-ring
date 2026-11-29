@@ -230,7 +230,9 @@ function renderChrome() {
   let top = "";
   if (s.syncing) {
     const r = ringById(s.syncing);
-    top = `<span class="tm-badge tm-badge--info">Syncing${r ? ` ${esc(r.name)}` : ""}</span>`;
+    const cur = s.current;
+    const pct = cur && cur.total_bytes ? ` · ${Math.floor((100 * cur.sent_bytes) / cur.total_bytes)}%` : "";
+    top = `<span class="tm-badge tm-badge--info" ${cur ? `data-tm-tip="${esc(cur.ring_path)} · ${bytes(cur.sent_bytes)} / ${bytes(cur.total_bytes)}"` : ""}>Syncing${r ? ` ${esc(r.name)}` : ""}${pct}</span>`;
   } else if (s.rings.some((r) => !r.has_token || (r.last_sync && !r.last_sync.ok))) {
     top = `<span class="tm-badge tm-badge--danger">Attention</span>`;
   }
@@ -252,8 +254,8 @@ function route() {
   else if (h === "#/pair") next = pairView();
   else if (h === "#/settings") next = settingsView();
   else {
-    location.replace(s.rings.length ? `#/ring/${s.rings[0].ring_id}` : "#/pair");
-    return;
+    history.replaceState(history.state, "", s.rings.length ? `#/ring/${s.rings[0].ring_id}` : "#/pair");
+    return route();
   }
   view?.leave?.();
   view = next;
@@ -266,7 +268,34 @@ function route() {
   window.scrollTo(0, 0);
 }
 route.first = true;
-window.addEventListener("hashchange", () => { if (state.status) route(); });
+window.addEventListener("hashchange", () => { histStep(); if (state.status) route(); });
+
+/* Back/forward arrows in the top bar (the app window has no browser
+   toolbar). Each history entry gets its position in history.state, so the
+   arrows know whether there is somewhere to go. */
+const HIST_MAX = "bm-hist-max";
+function histStep() {
+  let n = history.state?.n;
+  if (n === undefined) {
+    // A new entry (a link or a typed address): one past the entry we left.
+    n = histStep.at + 1;
+    history.replaceState({ ...(history.state || {}), n }, "");
+    try { sessionStorage.setItem(HIST_MAX, String(n)); } catch { /* none */ }
+  }
+  histStep.at = n;
+  let max = n;
+  try { max = Math.max(n, Number(sessionStorage.getItem(HIST_MAX)) || 0); } catch { /* none */ }
+  $("#nav-back").disabled = n <= 0;
+  $("#nav-fwd").disabled = n >= max;
+}
+histStep.at = -1;
+if (history.state?.n === undefined) {
+  history.replaceState({ ...(history.state || {}), n: 0 }, "");
+  try { sessionStorage.setItem(HIST_MAX, "0"); } catch { /* none */ }
+}
+histStep();
+$("#nav-back").addEventListener("click", () => history.back());
+$("#nav-fwd").addEventListener("click", () => history.forward());
 
 /* Re-renders `root`; the focused control (by data-act / data-id) keeps focus. */
 function replaceKeepingFocus(root, html) {
@@ -301,25 +330,16 @@ function ringAlerts(r, link = false) {
   return alerts.join("");
 }
 
-/* Upload progress while this Ring syncs, else nothing. */
-function ringTransfer(r) {
-  const s = state.status;
-  if (s.syncing !== r.ring_id) return "";
-  const cur = s.current;
-  return cur
-    ? `<section class="tm-panel bm-transfer" aria-label="Upload in progress"><div class="tm-panel__body">
-        <div class="bm-transfer__head"><span class="tm-truncate tm-mono" data-tm-tip="${esc(cur.ring_path)}">${esc(cur.ring_path)}</span>
-        <span class="tm-num tm-meta">${bytes(cur.sent_bytes)} / ${bytes(cur.total_bytes)}</span></div>
-        <progress class="tm-progress" max="${cur.total_bytes || 1}" value="${cur.sent_bytes}" aria-label="Upload progress"></progress>
-      </div></section>`
-    : `<section class="tm-panel bm-transfer" aria-label="Sync in progress"><div class="tm-panel__body"><span class="tm-status">${mark("active")}Scanning folders and talking to the Ring…</span><progress class="tm-progress" aria-label="Sync in progress"></progress></div></section>`;
-}
-
 /* One quiet line: state, route, last sync. */
 function ringMeta(r) {
   const st = ringState(r);
   const last = r.last_sync;
-  return `${status(st.mark, st.label)}<span>${r.route === "wan" ? "WAN" : "LAN"}</span><span>${!last ? "not synced yet" : last.ok ? `synced ${esc(ago(last.at))}` : `failed ${esc(ago(last.at))}`}</span>`;
+  const s = state.status;
+  const cur = s.syncing === r.ring_id ? s.current : null;
+  const when = s.syncing === r.ring_id
+    ? (cur ? `uploading ${esc(cur.ring_path.split("/").pop())} · ${bytes(cur.sent_bytes)} / ${bytes(cur.total_bytes)}` : "scanning folders…")
+    : !last ? "not synced yet" : last.ok ? `synced ${esc(ago(last.at))}` : `failed ${esc(ago(last.at))}`;
+  return `${status(st.mark, st.label)}<span>${r.route === "wan" ? "WAN" : "LAN"}</span><span class="tm-truncate">${when}</span>`;
 }
 
 /* ---------- Ring settings view ---------------------------------------- */
@@ -377,7 +397,7 @@ function ringHtml(r) {
   return `
   <header class="tm-page-head">
     <div class="tm-page-head__text">
-      <div class="tm-eyebrow">Ring settings</div>
+      <nav aria-label="Path"><ol class="tm-breadcrumbs bm-crumbs"><li><a href="${filesHref(r.ring_id)}">${esc(r.name)}</a></li><li aria-current="page">Settings</li></ol></nav>
       <h1 class="tm-page-title">${esc(r.name)}</h1>
       <p class="tm-meta-row">${ringMeta(r)}</p>
     </div>
@@ -388,7 +408,6 @@ function ringHtml(r) {
     </div>
   </header>
   ${ringAlerts(r)}
-  ${ringTransfer(r)}
   ${kpis}
   <div class="bm-grid">
     <section class="tm-panel bm-span" aria-labelledby="h-folders">
@@ -783,7 +802,7 @@ function filesView(ringId, dir, open = null) {
         ${parts.length ? `<a class="tm-btn tm-btn--outline" href="${filesHref(ringId, parts.slice(0, -1).join("/"))}">${icon("up", "tm-icon--sm")}Up</a>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
-      <div id="fv-status">${ringAlerts(r, true)}${ringTransfer(r)}</div>
+      <div id="fv-status">${ringAlerts(r, true)}</div>
       <div class="tm-toolbar bm-filebar">
         <fieldset class="tm-segmented tm-segmented--sm" aria-label="Show files"><legend class="tm-sr-only">Show files</legend>
           ${FILTERS.map(([id, label]) => `<label class="tm-segmented__option" data-tm-tip="${FILTER_TIP[id]}"><input type="radio" name="fv-filter" value="${id}" ${id === filter ? "checked" : ""}>${label} <span class="tm-num" data-count="${id}"></span></label>`).join("")}
@@ -887,7 +906,7 @@ function filesView(ringId, dir, open = null) {
       const meta = $("#fv-meta", root);
       if (meta) meta.innerHTML = ringMeta(r);
       const box = $("#fv-status", root);
-      const html = ringAlerts(r, true) + ringTransfer(r);
+      const html = ringAlerts(r, true);
       if (box.innerHTML !== html) box.innerHTML = html;
       const at = r.last_sync?.at;
       if (at !== lastSyncAt) { lastSyncAt = at; load(); }
@@ -1075,7 +1094,7 @@ function viewer(ringId, files, start, more) {
     probeAbort?.abort();
     const f = files[i];
     // The address names the open file, so it can be copied or bookmarked.
-    history.replaceState(null, "", `${location.hash.split("?")[0]}?open=${encodeURIComponent(f.name)}`);
+    history.replaceState(history.state, "", `${location.hash.split("?")[0]}?open=${encodeURIComponent(f.name)}`);
     $("#vw-name", d).textContent = f.name;
     $("#vw-pos", d).textContent = `${num(i + 1)} / ${num(files.length)}`;
     const dl = $("#vw-dl", d);
@@ -1337,7 +1356,7 @@ function viewer(ringId, files, start, more) {
     document.removeEventListener("keyup", onKeyUp, true);
     stopMedia();
     probeAbort?.abort();
-    history.replaceState(null, "", location.hash.split("?")[0]);
+    history.replaceState(history.state, "", location.hash.split("?")[0]);
     d.remove();
     if (trigger?.isConnected) trigger.focus();
   });
