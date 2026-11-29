@@ -56,6 +56,7 @@ pub struct Ring {
     notifier: Notifier,
     wan_url: Option<String>,
     stream_key: [u8; 32],
+    libraries: crate::library::Libraries,
     _watcher: WatcherHandle,
 }
 
@@ -125,8 +126,10 @@ impl Ring {
                 .expect("initial scan panicked")?;
         info!(root = %root.display(), pending_hashes = to_hash.len(), "initial scan done");
         hashq.enqueue_all(to_hash);
+        let libraries = crate::library::Libraries::spawn(db.clone());
 
         Ok(Self {
+            libraries,
             root,
             db,
             hashq,
@@ -169,6 +172,7 @@ impl Ring {
             ring_root: self.root.clone(),
             tls_cert_sha256: self.tls.fingerprint_hex(),
             wan_url: self.wan_url.clone(),
+            libraries: self.libraries.clone(),
         }
     }
 }

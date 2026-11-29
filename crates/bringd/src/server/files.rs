@@ -60,6 +60,23 @@ async fn live_file(state: &AppState, id: i64) -> Result<FileRow, ApiError> {
         .ok_or_else(|| ApiError::not_found("no such file"))
 }
 
+/// A live file and where it is on disk (in the Ring folder or in an
+/// external library).
+pub(super) async fn live_file_on_disk(
+    state: &AppState,
+    id: i64,
+) -> Result<(FileRow, std::path::PathBuf), ApiError> {
+    let row = live_file(state, id).await?;
+    let root = state.root.clone();
+    let r = row.clone();
+    let path = state
+        .db
+        .call(move |c| crate::library::disk_path(c, &root, &r))
+        .await?
+        .ok_or_else(|| ApiError::not_found("the file's library is gone"))?;
+    Ok((row, path))
+}
+
 /// Does an `If-None-Match` value match our ETag (weak comparison)?
 fn none_match(value: &HeaderValue, etag: &str) -> bool {
     let Ok(v) = value.to_str() else { return false };
@@ -77,8 +94,7 @@ pub async fn content(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers, q.st, id).await?;
-    let row = live_file(&state, id).await?;
-    let fs_path = row.path.to_fs_path(&state.uploads.root);
+    let (row, fs_path) = live_file_on_disk(&state, id).await?;
 
     let mut file = match tokio::fs::File::open(&fs_path).await {
         Ok(f) => f,

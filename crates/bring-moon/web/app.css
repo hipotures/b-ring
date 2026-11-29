@@ -270,3 +270,11 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-recent__head { display: flex; align-items: center; justify-content: space-between; gap: var(--tm-space-3); margin-bottom: var(--tm-space-2); }
 .bm-recent__head .bm-section-meta { margin: 0; }
 .bm-filerow__state { text-align: right; white-space: nowrap; }
+
+/* External libraries at the top of a Ring. */
+.bm-libs { margin-bottom: var(--tm-space-3, 0.75rem); }
+.bm-libs__row { display: grid; grid-template-columns: 1fr; gap: 0.25rem; align-items: start; }
+.bm-libs__name { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.bm-libs__line { overflow-wrap: anywhere; }
+.bm-libs__err { color: var(--tm-danger); }
+.bm-libs__bar { width: 100%; }

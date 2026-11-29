@@ -18,6 +18,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0001_init.sql"),
     include_str!("ring/0002_source.sql"),
     include_str!("ring/0003_added.sql"),
+    include_str!("ring/0004_libraries.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -158,7 +159,16 @@ mod tests {
         let conn = open_in_memory(Role::Ring).unwrap();
         assert_eq!(
             tables(&conn),
-            ["devices", "files", "meta", "upload_chunks", "uploads"]
+            [
+                "devices",
+                "files",
+                "libraries",
+                "library_devices",
+                "library_errors",
+                "meta",
+                "upload_chunks",
+                "uploads"
+            ]
         );
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))

@@ -196,7 +196,9 @@ fn unique_slug(conn: &Connection, name: &str, exclude_id: Option<i64>) -> Result
     let mut slug = base.clone();
     let mut n = 2;
     loop {
-        let taken = match exclude_id {
+        // `external/` holds the external libraries, not a device's files.
+        let taken = slug == bring_core::api::EXTERNAL_DIR
+            || match exclude_id {
             Some(id) => conn
                 .query_row(
                     "SELECT 1 FROM devices WHERE slug = ?1 AND id != ?2",
@@ -209,7 +211,7 @@ fn unique_slug(conn: &Connection, name: &str, exclude_id: Option<i64>) -> Result
                 .query_row("SELECT 1 FROM devices WHERE slug = ?1", [&slug], |_| Ok(()))
                 .optional()?
                 .is_some(),
-        };
+            };
         if !taken {
             return Ok(slug);
         }

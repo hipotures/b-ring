@@ -74,6 +74,8 @@ pub struct FileRow {
     pub origin_device_id: Option<i64>,
     pub deleted: bool,
     pub seq: i64,
+    /// Set for a file of an external library (`external/<name>/…`).
+    pub library_id: Option<i64>,
 }
 
 impl FileRow {
@@ -86,7 +88,7 @@ impl FileRow {
 }
 
 const FILE_COLS: &str =
-    "id, path, size, mtime_ns, mime, blake3, thumb_blake3, origin_device_id, deleted, seq";
+    "id, path, size, mtime_ns, mime, blake3, thumb_blake3, origin_device_id, deleted, seq, library_id";
 
 fn file_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileRow> {
     Ok(FileRow {
@@ -100,6 +102,7 @@ fn file_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileRow> {
         origin_device_id: r.get(7)?,
         deleted: r.get(8)?,
         seq: r.get(9)?,
+        library_id: r.get(10)?,
     })
 }
 
@@ -167,7 +170,8 @@ pub fn upsert_scanned(conn: &Connection, path: &RelPath, stat: DiskStat) -> Resu
 /// Live rows from before `added_at` existed: up to `limit` of `(id, path)`.
 pub fn missing_added(conn: &Connection, limit: u32) -> Result<Vec<(i64, RelPath)>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, path FROM files WHERE added_at IS NULL AND deleted = 0 ORDER BY id LIMIT ?1",
+        "SELECT id, path FROM files WHERE added_at IS NULL AND deleted = 0 AND library_id IS NULL
+         ORDER BY id LIMIT ?1",
     )?;
     let rows = stmt
         .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -185,7 +189,8 @@ pub fn set_added(conn: &Connection, id: i64, added_at: i64) -> Result<(), DbErro
     Ok(())
 }
 
-/// Live paths at `dir` or below it (`None` = the whole Ring).
+/// Live paths at `dir` or below it (`None` = the whole Ring folder; external
+/// libraries are not in it).
 pub fn live_paths_within(
     conn: &Connection,
     dir: Option<&RelPath>,
@@ -193,7 +198,8 @@ pub fn live_paths_within(
     let mut out = Vec::new();
     match dir {
         None => {
-            let mut stmt = conn.prepare("SELECT path FROM files WHERE deleted = 0")?;
+            let mut stmt =
+                conn.prepare("SELECT path FROM files WHERE deleted = 0 AND library_id IS NULL")?;
             for p in stmt.query_map([], |r| r.get(0))? {
                 out.push(p?);
             }
@@ -261,25 +267,52 @@ pub fn set_hash(
     Ok(true)
 }
 
-/// One page of the delta stream: rows with `seq > since`, oldest first.
 /// The newest `seq` in the index (0 when empty).
 pub fn max_seq(conn: &mut Connection) -> Result<i64, DbError> {
     Ok(conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM files", [], |r| r.get(0))?)
 }
 
+/// Rows `device` gets: everything but the files of libraries not shared
+/// with it.
+fn visible(device_param: &str) -> String {
+    format!(
+        "(f.library_id IS NULL OR f.library_id IN
+           (SELECT library_id FROM library_devices WHERE device_id = {device_param}))"
+    )
+}
+
+/// Whether `device` has rows newer than `since`.
+pub fn has_changes(conn: &Connection, since: i64, device: i64) -> Result<bool, DbError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT 1 FROM files f WHERE f.seq > ?1 AND {} LIMIT 1",
+                visible("?2")
+            ),
+            params![since, device],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// One page of the delta stream for `device`: rows with `seq > since`,
+/// oldest first, and whether more follow.
 pub fn index_since(
     conn: &Connection,
     since: i64,
     limit: u32,
+    device: i64,
 ) -> Result<(Vec<IndexEntry>, bool), DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
                 f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
-         WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
-    )?;
+         WHERE f.seq > ?1 AND {} ORDER BY f.seq LIMIT ?2",
+        visible("?3")
+    ))?;
     let mut entries = stmt
-        .query_map(params![since, i64::from(limit) + 1], |r| {
+        .query_map(params![since, i64::from(limit) + 1, device], |r| {
             Ok(IndexEntry {
                 id: r.get(0)?,
                 path: r.get(1)?,
@@ -402,10 +435,10 @@ mod tests {
         for i in 0..5 {
             upsert_scanned(&c, &p(&format!("f{i}")), S1).unwrap();
         }
-        let (page, more) = index_since(&c, 0, 2).unwrap();
+        let (page, more) = index_since(&c, 0, 2, 0).unwrap();
         assert_eq!(page.len(), 2);
         assert!(more);
-        let (page2, more2) = index_since(&c, page[1].seq, 10).unwrap();
+        let (page2, more2) = index_since(&c, page[1].seq, 10, 0).unwrap();
         assert_eq!(page2.len(), 3);
         assert!(!more2);
         assert!(page2.iter().all(|e| e.seq > page[1].seq));

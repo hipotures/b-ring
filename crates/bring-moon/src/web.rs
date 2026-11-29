@@ -113,6 +113,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/activity", get(activity))
         .route("/api/rings/{ring}/browse", get(files::browse))
         .route("/api/rings/{ring}/thumbs/{thumb}", get(files::thumb))
+        .route("/api/rings/{ring}/files/{id}/thumb", get(files::file_thumb))
+        .route("/api/rings/{ring}/libraries", get(files::libraries))
         .route("/api/rings/{ring}/files/{id}/content", get(files::content))
         .route("/api/rings/{ring}/files/{id}/media", get(media::media))
         .route("/api/rings/{ring}/files/{id}/timing", get(timing))

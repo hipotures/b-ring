@@ -330,6 +330,57 @@ pub(super) async fn thumb(
         .into_response())
 }
 
+/// A Ring file's thumbnail by the file (for files without one yet: the Ring
+/// makes it now).
+pub(super) async fn file_thumb(
+    State(web): State<Arc<Web>>,
+    Path((ring, id)): Path<(String, i64)>,
+) -> Result<Response, ApiError> {
+    let app = web.app.clone();
+    let bytes = blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        let e = app.moon.entry(id)?;
+        let file_id = e
+            .remote_file_id
+            .filter(|_| e.ring_id == r.ring_id)
+            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such file".into()))?;
+        Ok(app.moon.file_thumbnail_for(r.ring_id, file_id)?)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// The Ring's external libraries (empty from a Ring without them).
+pub(super) async fn libraries(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+) -> Result<Response, ApiError> {
+    let app = web.app.clone();
+    let json = blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        Ok(app
+            .moon
+            .libraries_json_for(r.ring_id)
+            .unwrap_or_else(|_| "[]".into()))
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        json,
+    )
+        .into_response())
+}
+
 #[derive(Deserialize)]
 pub(super) struct ContentQuery {
     /// Any value: send as an attachment (Save as…).

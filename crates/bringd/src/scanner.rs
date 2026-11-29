@@ -15,9 +15,10 @@ use crate::store::{self, Db, DiskStat};
 /// First path segment reserved for `bringd` itself (staging etc.).
 pub const RESERVED_DIR: &str = ".bring";
 
-/// True for paths inside the reserved `.bring/` directory.
+/// True for paths inside the reserved `.bring/` directory, and under
+/// `external/`, where external libraries appear (not a folder of the Ring).
 pub fn is_reserved(path: &RelPath) -> bool {
-    path.folder() == RESERVED_DIR
+    path.folder() == RESERVED_DIR || path.folder() == bring_core::api::EXTERNAL_DIR
 }
 
 /// Converts an absolute path under `root` into a `RelPath`.

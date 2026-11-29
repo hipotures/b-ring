@@ -29,11 +29,21 @@ pub async fn index(
         return Err(ApiError::bad_request("since must be >= 0"));
     }
     let limit = q.limit.unwrap_or(INDEX_MAX_LIMIT).clamp(1, INDEX_MAX_LIMIT);
-    let (entries, has_more) = state
+    let device = dev.id;
+    let (entries, has_more, next_since) = state
         .db
-        .call(move |c| store::index_since(c, q.since, limit))
+        .call(move |c| -> Result<_, bring_core::db::DbError> {
+            let (entries, has_more) = store::index_since(c, q.since, limit, device)?;
+            // Past the rows this device does not get (libraries not shared
+            // with it) too, so they are not looked at again next time.
+            let next = if has_more {
+                entries.last().map_or(q.since, |e| e.seq)
+            } else {
+                store::max_seq(c)?.max(q.since)
+            };
+            Ok((entries, has_more, next))
+        })
         .await?;
-    let next_since = entries.last().map_or(q.since, |e| e.seq);
     Ok(Json(IndexResponse {
         entries,
         next_since,
@@ -58,17 +68,30 @@ const WAIT_STEP: Duration = Duration::from_millis(500);
 /// files within a second instead of on its next timed sync.
 pub async fn wait(
     State(state): State<AppState>,
+    Extension(dev): Extension<AuthDevice>,
     Query(q): Query<WaitQuery>,
 ) -> Result<Json<IndexWaitResponse>, ApiError> {
     let timeout = Duration::from_secs(q.timeout.unwrap_or(30).clamp(1, INDEX_WAIT_MAX_SECS));
     let until = Instant::now() + timeout;
+    let (since, device) = (q.since, dev.id);
     loop {
-        let seq = state.db.call(store::max_seq).await?;
-        if seq > q.since || Instant::now() + WAIT_STEP > until {
+        let changed = state
+            .db
+            .call(move |c| store::has_changes(c, since, device))
+            .await?;
+        if changed || Instant::now() + WAIT_STEP > until {
+            let seq = if changed { since + 1 } else { since };
             return Ok(Json(IndexWaitResponse { seq }));
         }
         tokio::time::sleep(WAIT_STEP).await;
     }
+}
+
+/// `GET /libraries` — external libraries and how their indexing goes.
+pub async fn libraries(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<bring_core::api::LibraryInfo>>, ApiError> {
+    Ok(Json(state.db.call(|c| crate::library::list(c)).await?))
 }
 
 /// `POST /rescan` — reconcile the Ring root with the index and queue any

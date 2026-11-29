@@ -1,0 +1,318 @@
+use super::*;
+use bring_core::db::Role;
+use std::fs;
+
+struct T {
+    db: Db,
+    ring: tempfile::TempDir,
+    lib: tempfile::TempDir,
+}
+
+fn setup() -> T {
+    T {
+        db: Db::from_conn(db::open_in_memory(Role::Ring).unwrap()),
+        ring: tempfile::tempdir().unwrap(),
+        lib: tempfile::tempdir().unwrap(),
+    }
+}
+
+fn write(root: &Path, rel: &str, body: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+impl T {
+    fn add(&self, devices: &[&str]) -> LibraryInfo {
+        let devs: Vec<String> = devices.iter().map(|s| s.to_string()).collect();
+        add(
+            &self.db.lock(),
+            "Photos",
+            self.lib.path().to_str().unwrap(),
+            self.ring.path(),
+            &devs,
+        )
+        .unwrap()
+    }
+
+    /// Runs every queued job to the end, like the thread does.
+    fn run(&self) {
+        loop {
+            let job = next_job(&self.db.lock()).unwrap();
+            match job {
+                Some(Job::Scan(l)) => scan(&self.db, &l).unwrap(),
+                Some(Job::Drop(id)) => drop_rows(&self.db, id).unwrap(),
+                None => return,
+            }
+        }
+    }
+
+    fn info(&self) -> LibraryInfo {
+        list(&self.db.lock()).unwrap().remove(0)
+    }
+
+    /// Live paths of the library, in order.
+    fn live(&self) -> Vec<String> {
+        self.db
+            .lock()
+            .prepare("SELECT path FROM files WHERE library_id IS NOT NULL AND deleted = 0 ORDER BY path")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn seq_of(&self, path: &str) -> i64 {
+        self.db
+            .lock()
+            .query_row("SELECT seq FROM files WHERE path = ?1", [path], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn device(&self, name: &str) -> i64 {
+        let mut uuid = [0u8; 16];
+        uuid[..name.len().min(16)].copy_from_slice(&name.as_bytes()[..name.len().min(16)]);
+        devices::register(&self.db.lock(), uuid, name, 1).unwrap().0.id
+    }
+}
+
+#[test]
+fn scan_indexes_in_place_and_finishes() {
+    let t = setup();
+    write(t.lib.path(), "2020/a.jpg", "aa");
+    write(t.lib.path(), "2020/sub/b.jpg", "bbb");
+    write(t.lib.path(), "2020-x/c.mp4", "c");
+    write(t.lib.path(), "top.txt", "t");
+    let i = t.add(&[]);
+    assert_eq!((i.name.as_str(), i.state.as_str()), ("photos", "scanning"));
+    assert_eq!(i.ring_path, "external/photos");
+    t.run();
+    assert_eq!(
+        t.live(),
+        [
+            "external/photos/2020-x/c.mp4",
+            "external/photos/2020/a.jpg",
+            "external/photos/2020/sub/b.jpg",
+            "external/photos/top.txt",
+        ]
+    );
+    let i = t.info();
+    assert_eq!(i.state, "done");
+    assert_eq!((i.files, i.bytes, i.added, i.dirs), (4, 7, 4, 3));
+    assert!(i.scan_finished_at.is_some());
+    // No hashing, no "added" time, and the mime from the name.
+    let (hash, added, mime): (Option<String>, i64, String) = t
+        .db
+        .lock()
+        .query_row(
+            "SELECT blake3, added_at, mime FROM files WHERE path = 'external/photos/2020/a.jpg'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((hash, added, mime.as_str()), (None, 0, "image/jpeg"));
+    // The library's folder is where its files are read from.
+    let row = store::file_by_id(&t.db.lock(), 1).unwrap().unwrap();
+    let disk = disk_path(&t.db.lock(), t.ring.path(), &row).unwrap().unwrap();
+    assert!(disk.starts_with(t.lib.path().canonicalize().unwrap()));
+    assert!(disk.is_file());
+}
+
+#[test]
+fn rescan_adds_changes_and_tombstones() {
+    let t = setup();
+    write(t.lib.path(), "a.jpg", "a");
+    write(t.lib.path(), "d/b.jpg", "b");
+    write(t.lib.path(), "d/c.jpg", "c");
+    t.add(&[]);
+    t.run();
+    let seq_a = t.seq_of("external/photos/a.jpg");
+    fs::remove_file(t.lib.path().join("d/b.jpg")).unwrap();
+    write(t.lib.path(), "d/c.jpg", "changed");
+    write(t.lib.path(), "e.jpg", "e");
+    rescan(&t.db.lock(), "photos").unwrap();
+    t.run();
+    assert_eq!(
+        t.live(),
+        ["external/photos/a.jpg", "external/photos/d/c.jpg", "external/photos/e.jpg"]
+    );
+    let i = t.info();
+    assert_eq!((i.added, i.changed, i.removed, i.files), (1, 1, 1, 3));
+    // Unchanged rows keep their seq: the Moons fetch nothing for them.
+    assert_eq!(t.seq_of("external/photos/a.jpg"), seq_a);
+    // A file that comes back is live again.
+    write(t.lib.path(), "d/b.jpg", "b");
+    rescan(&t.db.lock(), "photos").unwrap();
+    t.run();
+    assert_eq!(t.live().len(), 4);
+    assert_eq!(t.info().added, 1);
+}
+
+#[test]
+fn a_stopped_scan_goes_on_from_its_cursor() {
+    let t = setup();
+    for n in 0..30 {
+        write(t.lib.path(), &format!("d{}/f{n:02}.jpg", n % 3), "x");
+    }
+    t.add(&[]);
+    // As if the daemon stopped after d0/: rows and counters up to there
+    // are saved, the cursor points at its last file.
+    let lib = match next_job(&t.db.lock()).unwrap() {
+        Some(Job::Scan(l)) => l,
+        _ => panic!(),
+    };
+    {
+        let mut s = Scan {
+            db: &t.db,
+            lib: &lib,
+            prefix: prefix_of(&lib.name),
+            end: format!("{EXTERNAL_DIR}/{}0", lib.name),
+            resume: None,
+            rows: VecDeque::new(),
+            rows_after: prefix_of(&lib.name),
+            rows_done: false,
+            ops: Vec::new(),
+            delta: Delta::default(),
+            seen: 0,
+            last_rel: None,
+            last_flush: Instant::now(),
+            stale: false,
+        };
+        s.delta.dirs += 1;
+        s.walk_dir(&lib.root.join("d0"), "d0").unwrap();
+        s.flush().unwrap();
+    }
+    let i = t.info();
+    assert_eq!((i.files, i.state.as_str()), (10, "scanning"));
+    let cursor: String = t
+        .db
+        .lock()
+        .query_row("SELECT scan_cursor FROM libraries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(cursor, "d0/f27.jpg");
+    let first = t.seq_of("external/photos/d0/f00.jpg");
+    t.run();
+    let i = t.info();
+    assert_eq!((i.files, i.added, i.removed, i.state.as_str()), (30, 30, 0, "done"));
+    assert_eq!(t.live().len(), 30);
+    // d0 was not walked again.
+    assert_eq!(t.seq_of("external/photos/d0/f00.jpg"), first);
+}
+
+#[test]
+fn an_empty_or_missing_folder_does_not_wipe_the_library() {
+    let t = setup();
+    write(t.lib.path(), "a.jpg", "a");
+    t.add(&[]);
+    t.run();
+    fs::remove_file(t.lib.path().join("a.jpg")).unwrap();
+    rescan(&t.db.lock(), "photos").unwrap();
+    t.run();
+    let i = t.info();
+    assert_eq!(i.state, "failed");
+    assert!(i.last_error.unwrap().contains("not mounted"), "{:?}", t.info());
+    assert_eq!(t.live().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_is_an_error_not_a_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = setup();
+    write(t.lib.path(), "ok/a.jpg", "a");
+    write(t.lib.path(), "locked/b.jpg", "b");
+    t.add(&[]);
+    t.run();
+    let locked = t.lib.path().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        // Running as root: permissions do not stop it.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    rescan(&t.db.lock(), "photos").unwrap();
+    t.run();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(t.live().len(), 2);
+    let i = t.info();
+    assert_eq!((i.state.as_str(), i.errors, i.removed), ("done", 1, 0));
+    let errs = errors(&t.db.lock(), "photos").unwrap();
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0].path, "locked");
+}
+
+#[test]
+fn only_chosen_devices_get_the_files() {
+    let t = setup();
+    let desk = t.device("desk");
+    let phone = t.device("phone");
+    {
+        let c = t.db.lock();
+        let seq = db::next_seq(&c).unwrap();
+        c.execute(
+            "INSERT INTO files (path, folder, size, mtime_ns, seq) VALUES ('phone/own.jpg', 'phone', 1, 1, ?1)",
+            [seq],
+        )
+        .unwrap();
+    }
+    write(t.lib.path(), "a.jpg", "a");
+    t.add(&["desk"]);
+    t.run();
+    let c = t.db.lock();
+    let paths = |dev| -> Vec<String> {
+        store::index_since(&c, 0, 100, dev)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|e| e.path.to_string())
+            .collect()
+    };
+    assert_eq!(paths(desk), ["phone/own.jpg", "external/photos/a.jpg"]);
+    assert_eq!(paths(phone), ["phone/own.jpg"]);
+    assert!(store::has_changes(&c, 1, desk).unwrap());
+    assert!(!store::has_changes(&c, 1, phone).unwrap());
+    drop(c);
+    // Shared later: the phone now gets them, above its old cursor.
+    let cursor = store::max_seq(&mut t.db.lock()).unwrap();
+    share(&mut t.db.lock(), "photos", "phone").unwrap();
+    let c = t.db.lock();
+    assert!(store::has_changes(&c, cursor, phone).unwrap());
+    drop(c);
+    let c = t.db.lock();
+    let got: Vec<String> = store::index_since(&c, cursor, 100, phone)
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|e| e.path.to_string())
+        .collect();
+    assert_eq!(got, ["external/photos/a.jpg"]);
+    assert!(db::next_seq(&c).unwrap() > store::index_since(&c, cursor, 100, phone).unwrap().0[0].seq);
+}
+
+#[test]
+fn remove_tombstones_and_names_are_checked() {
+    let t = setup();
+    write(t.lib.path(), "a.jpg", "a");
+    t.add(&[]);
+    t.run();
+    let c = t.db.lock();
+    // Same name, overlapping folders, the Ring folder, a relative path.
+    let lib = t.lib.path().to_str().unwrap();
+    assert!(add(&c, "photos", "/", t.ring.path(), &[]).is_err());
+    assert!(add(&c, "other", lib, t.ring.path(), &[]).is_err());
+    assert!(add(&c, "x", t.ring.path().to_str().unwrap(), t.ring.path(), &[]).is_err());
+    assert!(add(&c, "x", "rel/dir", t.ring.path(), &[]).is_err());
+    assert!(add(&c, "x", "/tmp", t.ring.path(), &["nobody".into()]).is_err());
+    remove(&c, "photos").unwrap();
+    drop(c);
+    t.run();
+    assert!(t.live().is_empty());
+    assert!(list(&t.db.lock()).unwrap().is_empty());
+    // The folder itself is untouched.
+    assert!(t.lib.path().join("a.jpg").is_file());
+    // Added again: the same rows come back.
+    t.add(&[]);
+    t.run();
+    assert_eq!(t.live(), ["external/photos/a.jpg"]);
+}

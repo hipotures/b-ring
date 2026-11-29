@@ -811,11 +811,16 @@ const debugOn = () => pref("bm-debug", "0") === "1";
 const tellDebug = () => api("POST", "/api/debug", { on: debugOn() }).catch(() => {});
 
 const contentUrl = (ringId, f, download = false) => `/api/rings/${ringId}/files/${f.id}/content${download ? "?download=1" : ""}`;
-const thumbUrl = (ringId, f) => (f.thumb ? `/api/rings/${ringId}/thumbs/${f.thumb}` : null);
+// Files of external libraries get their thumbnails when first shown: the
+// Ring makes them on request.
+const thumbUrl = (ringId, f) => (f.thumb ? `/api/rings/${ringId}/thumbs/${f.thumb}`
+  : f.ring_path?.startsWith("external/") && /^(image|video)\//.test(f.mime || "") ? `/api/rings/${ringId}/files/${f.id}/thumb`
+  : null);
 /* Picture for a tile: the Ring's thumbnail, or the local file itself for a
    small image that was not uploaded yet (no thumbnail exists then). */
 function tileImage(ringId, f) {
-  if (f.thumb) return thumbUrl(ringId, f);
+  const t = thumbUrl(ringId, f);
+  if (t) return t;
   if (f.local_path && SHOWABLE.test(f.mime || "") && f.size < 15 << 20) return contentUrl(ringId, f);
   return null;
 }
@@ -905,6 +910,7 @@ function filesView(ringId, dir, open = null, show = null) {
   let seq = 0;
   let observer = null;
   let lastSyncAt;
+  let libTimer = 0;
 
   async function load(more = false) {
     if (loading && more) return;
@@ -994,6 +1000,7 @@ function filesView(ringId, dir, open = null, show = null) {
           <label class="tm-segmented__option" data-tm-tip="List"><input type="radio" name="fv-layout" value="list" ${layout === "list" ? "checked" : ""}>${icon("list", "tm-icon--sm")}<span class="tm-sr-only">List</span></label>
         </fieldset>
       </div>
+      <div id="fv-libs"></div>
       <div id="fv-kinds" class="bm-kinds"></div>
       <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div>`;
   }
@@ -1190,6 +1197,7 @@ function filesView(ringId, dir, open = null, show = null) {
       });
       lastSyncAt = syncMark(ringById(ringId));
       load();
+      loadLibs();
     },
     /* Poll tick: refresh the status line and banners; reload the listing
        once a sync finished, since it may have brought new files. */
@@ -1204,8 +1212,49 @@ function filesView(ringId, dir, open = null, show = null) {
       const at = syncMark(r);
       if (at !== lastSyncAt) { lastSyncAt = at; load(); }
     },
-    leave() { observer?.disconnect(); seq++; },
+    leave() { observer?.disconnect(); seq++; clearTimeout(libTimer); },
   };
+
+  /* External libraries of this Ring, at its top: progress while one is
+     being indexed, then its summary for a day (or until it is fixed, when
+     it failed). Polled only while indexing runs. */
+  async function loadLibs() {
+    clearTimeout(libTimer);
+    if (dir) return;
+    let libs;
+    try { libs = await api("GET", `/api/rings/${ringId}/libraries`); } catch { libs = []; }
+    const box = root?.isConnected && $("#fv-libs", root);
+    if (!box) return;
+    const now = Date.now() / 1000;
+    const shown = libs.filter((l) => l.state !== "done" || now - (l.scan_finished_at || 0) < 86400);
+    const html = shown.length ? `<section class="tm-panel bm-libs" aria-label="External libraries"><div class="tm-panel__body tm-panel__body--flush"><ul class="tm-list">${shown.map(libRow).join("")}</ul></div></section>` : "";
+    if (box.innerHTML !== html) box.innerHTML = html;
+    if (libs.some((l) => l.state === "scanning")) libTimer = setTimeout(loadLibs, 2000);
+    else if (box.dataset.was === "scanning") load(); // its files are in now
+    box.dataset.was = libs.some((l) => l.state === "scanning") ? "scanning" : "";
+  }
+}
+
+const duration = (s) => (s < 60 ? `${Math.max(0, Math.round(s))} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`);
+
+function libRow(l) {
+  const started = l.scan_started_at || l.created_at;
+  const counts = `${num(l.files)} files · ${bytes(l.bytes)}${l.added || l.removed || l.changed ? ` · +${num(l.added)} new${l.changed ? `, ${num(l.changed)} changed` : ""}${l.removed ? `, −${num(l.removed)} gone` : ""}` : ""}`;
+  const errs = l.errors ? ` · <span class="bm-libs__err" data-tm-tip="${esc(l.last_error || "")} — bring library errors ${esc(l.name)}">${plural(l.errors, "error", "errors")}</span>` : "";
+  let state, line;
+  if (l.state === "scanning") {
+    state = `<span class="tm-badge tm-badge--info">Indexing</span>`;
+    line = `${counts}${errs} · ${duration(Date.now() / 1000 - started)}`;
+  } else if (l.state === "failed") {
+    state = `<span class="tm-badge tm-badge--danger">Failed</span>`;
+    line = `${esc(l.last_error || "Indexing stopped")}`;
+  } else {
+    state = `<span class="tm-badge tm-badge--success">Indexed</span>`;
+    line = `${counts}${errs} · took ${duration((l.scan_finished_at || started) - started)} · ${esc(fmtDate(l.scan_finished_at))}`;
+  }
+  return `<li class="tm-row bm-libs__row"><span class="bm-libs__name"><strong>${esc(l.ring_path)}</strong> ${state}</span>
+    <span class="tm-meta bm-libs__line" title="${esc(l.root)}">${line}</span>
+    ${l.state === "scanning" ? `<progress class="tm-progress tm-progress--sm bm-libs__bar" aria-label="Indexing ${esc(l.name)}"></progress>` : ""}</li>`;
 }
 
 /* Full-window preview: images as they are, other files as a card with

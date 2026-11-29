@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use bring_core::api::LibraryInfo;
 use bring_core::ctl::{self, CtlEvent, CtlRequest, DeviceInfo};
 use bring_core::pairing::{BootstrapPayload, acoustic};
 use clap::{Parser, Subcommand};
@@ -36,6 +37,47 @@ enum Command {
     Revoke { device: String },
     /// Rename a device by slug or id.
     Rename { device: String, name: String },
+    /// External libraries: folders of this computer indexed in place.
+    #[command(subcommand)]
+    Library(LibraryCmd),
+}
+
+#[derive(Subcommand)]
+enum LibraryCmd {
+    /// Index a folder in place (read only; nothing is copied or changed).
+    /// Its files appear as `external/NAME/…`. Indexing runs in the
+    /// background; see `bring library status`.
+    Add {
+        name: String,
+        /// Absolute path of the folder.
+        path: PathBuf,
+        /// A device (slug or id) that gets its files; repeat for more.
+        /// Others (phones) do not, unless shared later.
+        #[arg(long = "for", value_name = "DEVICE")]
+        devices: Vec<String>,
+        /// Show the progress until indexing ends.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Show the libraries and how indexing goes.
+    Status {
+        name: Option<String>,
+        /// Show the progress until indexing ends.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Let one more device have a library's files.
+    Share { name: String, device: String },
+    /// Index a library again (finds new, changed and deleted files).
+    Rescan {
+        name: String,
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Drop a library from the index. Its folder is not touched.
+    Remove { name: String },
+    /// Files and folders that could not be read during the last scan.
+    Errors { name: String },
 }
 
 /// Extra pairing channels; the QR code and the text code are always shown.
@@ -449,6 +491,215 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Command::Pair(args) => pair(&mut conn, &args),
+        Command::Library(cmd) => library(conn, &socket, cmd),
+    }
+}
+
+fn libraries_reply(conn: &mut Conn, req: &CtlRequest) -> Result<Vec<LibraryInfo>, String> {
+    conn.send(req)?;
+    match conn.recv()? {
+        CtlEvent::Libraries { libraries } => Ok(libraries),
+        CtlEvent::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<(), String> {
+    let (req, follow, only) = match cmd {
+        LibraryCmd::Add {
+            name,
+            path,
+            devices,
+            follow,
+        } => {
+            let root = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let req = CtlRequest::LibraryAdd {
+                name,
+                root: root.to_string_lossy().into_owned(),
+                devices,
+            };
+            let libs = libraries_reply(&mut conn, &req)?;
+            let l = &libs[0];
+            println!("Added library `{}` ({}) as {}.", l.name, l.root, l.ring_path);
+            if l.devices.is_empty() {
+                println!("No device gets its files yet: `bring library share {} DEVICE`.", l.name);
+            } else {
+                println!("Devices: {}", l.devices.join(", "));
+            }
+            if !follow {
+                println!("Indexing in the background; `bring library status {} --follow` shows it.", l.name);
+                return Ok(());
+            }
+            return follow_scan(socket, &l.name);
+        }
+        LibraryCmd::Status { name, follow } => (CtlRequest::Libraries, follow, name),
+        LibraryCmd::Share { name, device } => {
+            (CtlRequest::LibraryShare { name: name.clone(), device }, false, Some(name))
+        }
+        LibraryCmd::Rescan { name, follow } => {
+            (CtlRequest::LibraryRescan { name: name.clone() }, follow, Some(name))
+        }
+        LibraryCmd::Remove { name } => {
+            libraries_reply(&mut conn, &CtlRequest::LibraryRemove { name: name.clone() })?;
+            println!("Removed library `{name}` from the index; its folder was not touched.");
+            return Ok(());
+        }
+        LibraryCmd::Errors { name } => {
+            conn.send(&CtlRequest::LibraryErrors { name })?;
+            return match conn.recv()? {
+                CtlEvent::LibraryErrors { errors } => {
+                    if errors.is_empty() {
+                        println!("No errors.");
+                    }
+                    for e in errors {
+                        println!("{}\t{}", e.path, e.error);
+                    }
+                    Ok(())
+                }
+                CtlEvent::Error { message } => Err(message),
+                other => Err(unexpected(other)),
+            };
+        }
+    };
+    let libs = libraries_reply(&mut conn, &req)?;
+    let libs: Vec<_> = libs
+        .into_iter()
+        .filter(|l| only.as_deref().is_none_or(|n| l.name == n))
+        .collect();
+    if libs.is_empty() {
+        return match only {
+            Some(n) => Err(format!("no library {n:?}")),
+            None => {
+                println!("No libraries. Add one with `bring library add NAME PATH --for DEVICE`.");
+                Ok(())
+            }
+        };
+    }
+    if follow {
+        let name = match (&only, libs.as_slice()) {
+            (Some(n), _) => n.clone(),
+            (None, [one]) => one.name.clone(),
+            (None, _) => libs
+                .iter()
+                .find(|l| l.state == "scanning")
+                .map(|l| l.name.clone())
+                .ok_or("name the library to follow")?,
+        };
+        return follow_scan(socket, &name);
+    }
+    for l in &libs {
+        print_library(l);
+    }
+    Ok(())
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn human_duration(secs: i64) -> String {
+    match secs.max(0) {
+        s @ ..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min {} s", s / 60, s % 60),
+        s => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// One line: counters of the running (or last) scan.
+fn scan_line(l: &LibraryInfo) -> String {
+    let mut s = format!(
+        "{} files, {}, {} folders · +{} new, {} changed, -{} gone",
+        l.files,
+        human_bytes(l.bytes),
+        l.dirs,
+        l.added,
+        l.changed,
+        l.removed
+    );
+    if l.errors > 0 {
+        s.push_str(&format!(" · {} errors", l.errors));
+    }
+    s
+}
+
+fn print_library(l: &LibraryInfo) {
+    println!("{}  ({})", l.ring_path, l.root);
+    let started = l.scan_started_at.unwrap_or(l.created_at);
+    match l.state.as_str() {
+        "scanning" => println!(
+            "  indexing for {} · {}",
+            human_duration(now_secs() - started),
+            scan_line(l)
+        ),
+        state => {
+            let took = l.scan_finished_at.map(|f| human_duration(f - started));
+            println!(
+                "  {} {} (took {}) · {}",
+                if state == "done" { "indexed" } else { state },
+                fmt_time(l.scan_finished_at),
+                took.as_deref().unwrap_or("?"),
+                scan_line(l)
+            );
+        }
+    }
+    if let Some(e) = &l.last_error {
+        println!("  last error: {e}");
+    }
+    println!(
+        "  devices: {}",
+        if l.devices.is_empty() {
+            "none".to_owned()
+        } else {
+            l.devices.join(", ")
+        }
+    );
+}
+
+/// Shows a live progress line until the scan of `name` ends, then a summary.
+fn follow_scan(socket: &std::path::Path, name: &str) -> Result<(), String> {
+    let tty = std::io::stdout().is_terminal();
+    let mut last = String::new();
+    loop {
+        let mut conn = Conn::open(socket)?;
+        let l = libraries_reply(&mut conn, &CtlRequest::Libraries)?
+            .into_iter()
+            .find(|l| l.name == name)
+            .ok_or_else(|| format!("no library {name:?}"))?;
+        if l.state != "scanning" {
+            if tty && !last.is_empty() {
+                print!("\r\x1b[K");
+            }
+            let started = l.scan_started_at.unwrap_or(l.created_at);
+            let took = l.scan_finished_at.map_or(0, |f| f - started);
+            match l.state.as_str() {
+                "done" => println!("Indexed `{}` in {}.", l.name, human_duration(took)),
+                state => println!("Indexing `{}` {state} after {}.", l.name, human_duration(took)),
+            }
+            println!("  {}", scan_line(&l));
+            if let Some(e) = &l.last_error {
+                println!("  last error: {e}");
+            }
+            if l.errors > 0 {
+                println!("  `bring library errors {}` lists them.", l.name);
+            }
+            return if l.state == "failed" {
+                Err("indexing failed".into())
+            } else {
+                Ok(())
+            };
+        }
+        let started = l.scan_started_at.unwrap_or(l.created_at);
+        let line = format!("{} · {}", human_duration(now_secs() - started), scan_line(&l));
+        if tty {
+            print!("\r\x1b[K{line}");
+            std::io::Write::flush(&mut std::io::stdout()).ok();
+        } else if line != last {
+            println!("{line}");
+        }
+        last = line;
+        std::thread::sleep(std::time::Duration::from_secs(if tty { 1 } else { 5 }));
     }
 }
 

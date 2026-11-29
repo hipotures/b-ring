@@ -1261,7 +1261,12 @@ impl Moon {
             Ok(rows.collect::<Result<_, _>>()?)
         };
 
-        let (cond, args) = find_condition(ring.id, &q, true, true);
+        let (mut cond, args) = find_condition(ring.id, &q, true, true);
+        if q.sort == FileSort::Added {
+            // Files of external libraries (0): they never "reached" the
+            // Ring, and millions of them would push out what did.
+            cond.push_str(" AND e.added_at IS NOT 0");
+        }
         let total: i64 = self.db().query_row(
             &format!("SELECT count(*) FROM entries e WHERE {cond}"),
             sql_refs(&args).as_slice(),
@@ -1360,6 +1365,27 @@ impl Moon {
                 .await?
                 .to_vec())
         })
+    }
+
+    /// JPEG thumbnail of a Ring file, made by the Ring now if it has none
+    /// yet (files of external libraries).
+    pub fn file_thumbnail_for(&self, ring_id: String, file_id: i64) -> Result<Vec<u8>, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        self.rt.block_on(async {
+            Ok(s.send(s.get(&format!("/files/{file_id}/thumb")))
+                .await?
+                .bytes()
+                .await?
+                .to_vec())
+        })
+    }
+
+    /// The Ring's external libraries and their indexing, as the Ring's JSON
+    /// (`GET /libraries`).
+    pub fn libraries_json_for(&self, ring_id: String) -> Result<String, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        self.rt
+            .block_on(async { Ok(s.send(s.get("/libraries")).await?.text().await?) })
     }
 
     pub fn thumbnail(&self, thumb: String) -> Result<Vec<u8>, MoonError> {

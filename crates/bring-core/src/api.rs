@@ -74,11 +74,49 @@ pub struct IndexEntry {
     pub added_at: Option<i64>,
 }
 
+/// First path segment of external libraries: `external/<library>/…`.
+pub const EXTERNAL_DIR: &str = "external";
+
+/// `GET /libraries`: one external library and its indexing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryInfo {
+    pub name: String,
+    /// Where its files are on the Ring: `external/<name>`.
+    pub ring_path: String,
+    /// The folder on the Ring's computer.
+    pub root: String,
+    /// `scanning`, `done`, `failed` or `removed`.
+    pub state: String,
+    pub created_at: i64,
+    pub scan_started_at: Option<i64>,
+    pub scan_finished_at: Option<i64>,
+    /// Of the running (or last) scan.
+    pub dirs: u64,
+    pub files: u64,
+    pub bytes: u64,
+    pub added: u64,
+    pub changed: u64,
+    pub removed: u64,
+    pub errors: u64,
+    pub last_error: Option<String>,
+    /// Slugs of the devices that get its files.
+    #[serde(default)]
+    pub devices: Vec<String>,
+}
+
+/// A file or folder of a library that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryError {
+    pub path: String,
+    pub error: String,
+    pub at: i64,
+}
+
 /// `GET /index/wait?since=&timeout=`: answers as soon as the index has
 /// changes after `since`, or after `timeout` seconds without any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexWaitResponse {
-    /// The newest `seq` on the Ring; more than `since` means changes.
+    /// More than `since` when the Ring has changes for this device.
     pub seq: i64,
 }
 

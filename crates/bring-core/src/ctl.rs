@@ -33,6 +33,30 @@ pub enum CtlRequest {
     PairDecision {
         approve: bool,
     },
+    /// Index a folder of this computer in place, as `external/<name>`.
+    LibraryAdd {
+        name: String,
+        root: String,
+        /// Devices (slug or id) that get its files.
+        #[serde(default)]
+        devices: Vec<String>,
+    },
+    Libraries,
+    /// Let one more device have a library's files.
+    LibraryShare {
+        name: String,
+        device: String,
+    },
+    LibraryRescan {
+        name: String,
+    },
+    /// Drop a library from the index (its folder is not touched).
+    LibraryRemove {
+        name: String,
+    },
+    LibraryErrors {
+        name: String,
+    },
 }
 
 /// A paired device as shown by the CLI.
@@ -99,6 +123,12 @@ pub enum CtlEvent {
     },
     Error {
         message: String,
+    },
+    Libraries {
+        libraries: Vec<crate::api::LibraryInfo>,
+    },
+    LibraryErrors {
+        errors: Vec<crate::api::LibraryError>,
     },
 }
 

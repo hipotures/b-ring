@@ -29,6 +29,7 @@ pub struct CtlContext {
     pub ring_root: PathBuf,
     pub tls_cert_sha256: String,
     pub wan_url: Option<String>,
+    pub libraries: crate::library::Libraries,
 }
 
 /// Binds the socket, replacing a stale one but refusing to steal a live one.
@@ -98,9 +99,13 @@ fn status(c: &Connection, ctx: &CtlContext) -> Result<StatusInfo, DbError> {
         lan_url: ctx.pairing.lan_url(),
         wan_url: ctx.wan_url.clone(),
         tls_cert_sha256: ctx.tls_cert_sha256.clone(),
-        files: count("SELECT COUNT(*) FROM files WHERE deleted = 0")?,
-        bytes: count("SELECT COALESCE(SUM(size), 0) FROM files WHERE deleted = 0")?,
-        pending_hashes: count("SELECT COUNT(*) FROM files WHERE deleted = 0 AND blake3 IS NULL")?,
+        files: count("SELECT COUNT(*) FROM files WHERE deleted = 0 AND library_id IS NULL")?,
+        bytes: count(
+            "SELECT COALESCE(SUM(size), 0) FROM files WHERE deleted = 0 AND library_id IS NULL",
+        )?,
+        pending_hashes: count(
+            "SELECT COUNT(*) FROM files WHERE deleted = 0 AND blake3 IS NULL AND library_id IS NULL",
+        )?,
         devices: count("SELECT COUNT(*) FROM devices WHERE revoked_at IS NULL")?,
         open_uploads: count("SELECT COUNT(*) FROM uploads WHERE state IN ('open', 'committing')")?,
     })
@@ -206,6 +211,52 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
                 Err(e) => Err(e),
             }
         }
+        CtlRequest::LibraryAdd {
+            name,
+            root,
+            devices,
+        } => {
+            let ring_root = ctx.ring_root.clone();
+            let r = library_call(&db, move |c| {
+                crate::library::add(c, &name, &root, &ring_root, &devices)
+                    .map(|l| vec![l])
+            })
+            .await;
+            ctx.libraries.wake();
+            Ok(r)
+        }
+        CtlRequest::Libraries => {
+            Ok(library_call(&db, |c| Ok(crate::library::list(c)?)).await)
+        }
+        CtlRequest::LibraryShare { name, device } => Ok(library_call(&db, move |c| {
+            crate::library::share(c, &name, &device).map(|l| vec![l])
+        })
+        .await),
+        CtlRequest::LibraryRescan { name } => {
+            let r = library_call(&db, move |c| {
+                crate::library::rescan(c, &name).map(|l| vec![l])
+            })
+            .await;
+            ctx.libraries.wake();
+            Ok(r)
+        }
+        CtlRequest::LibraryRemove { name } => {
+            let r = library_call(&db, move |c| {
+                crate::library::remove(c, &name).map(|l| vec![l])
+            })
+            .await;
+            ctx.libraries.wake();
+            Ok(r)
+        }
+        CtlRequest::LibraryErrors { name } => Ok(db
+            .call(move |c| crate::library::errors(c, &name))
+            .await
+            .map_or_else(
+                |e| CtlEvent::Error {
+                    message: e.to_string(),
+                },
+                |errors| CtlEvent::LibraryErrors { errors },
+            )),
         CtlRequest::Pair => return pair(&ctx, &mut lines, &mut w).await,
         CtlRequest::PairDecision { .. } => Ok(CtlEvent::Error {
             message: "no pairing in progress".into(),
@@ -215,6 +266,23 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
         message: e.to_string(),
     });
     send(&mut w, &ev).await
+}
+
+/// Runs a library command; its libraries, or its error, as the reply.
+async fn library_call<F>(db: &Db, f: F) -> CtlEvent
+where
+    F: FnOnce(
+            &mut Connection,
+        ) -> Result<Vec<bring_core::api::LibraryInfo>, crate::library::LibraryErr>
+        + Send
+        + 'static,
+{
+    match db.call(f).await {
+        Ok(libraries) => CtlEvent::Libraries { libraries },
+        Err(e) => CtlEvent::Error {
+            message: e.to_string(),
+        },
+    }
 }
 
 /// The `pair` conversation. Closing the connection cancels the session.

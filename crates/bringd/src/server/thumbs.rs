@@ -27,3 +27,49 @@ pub async fn thumb(
         bytes,
     ))
 }
+
+/// At most this many thumbnails made on request at once (each may read a
+/// big photo or run ffmpeg).
+static MAKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// `GET /files/{id}/thumb` — the file's thumbnail, made now if it has none
+/// yet (files of external libraries get theirs when first looked at). The
+/// row then carries it, so the Moons get it with their next index sync.
+pub async fn file_thumb(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<axum::response::Response, ApiError> {
+    let (row, disk) = super::files::live_file_on_disk(&state, id).await?;
+    let hash = match row.thumb {
+        Some(h) => h,
+        None => {
+            if !crate::thumbs::is_thumbable(row.mime.as_deref()) {
+                return Err(ApiError::not_found("no thumbnail for this type"));
+            }
+            let _permit = MAKING.acquire().await.map_err(ApiError::internal)?;
+            let thumbs = state.thumbs.clone();
+            let mime = row.mime.clone();
+            let made = tokio::task::spawn_blocking(move || thumbs.generate(&disk, mime.as_deref()))
+                .await
+                .map_err(ApiError::internal)?
+                .ok_or_else(|| ApiError::not_found("cannot make a thumbnail of this file"))?;
+            let stat = row.stat();
+            state
+                .db
+                .call(move |c| -> Result<(), bring_core::db::DbError> {
+                    // Only if the row still describes the file that was read.
+                    let seq = bring_core::db::next_seq(c)?;
+                    c.execute(
+                        "UPDATE files SET thumb_blake3 = ?1, seq = ?2
+                         WHERE id = ?3 AND deleted = 0 AND size = ?4 AND mtime_ns = ?5
+                           AND thumb_blake3 IS NULL",
+                        rusqlite::params![made, seq, id, stat.size, stat.mtime_ns],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+            made
+        }
+    };
+    Ok(thumb(State(state), Path(hash.to_string())).await?.into_response())
+}
