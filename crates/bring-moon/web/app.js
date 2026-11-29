@@ -255,6 +255,7 @@ function route() {
   view = next;
   const main = $("#main");
   main.innerHTML = "";
+  main.classList.toggle("bm-main--wide", !!view.wide);
   view.mount(main);
   renderChrome();
   if (!route.first) main.focus({ preventScroll: true });
@@ -788,6 +789,7 @@ function filesView(ringId, dir) {
       load();
     },
     leave() { observer?.disconnect(); seq++; },
+    wide: true,
   };
 }
 
@@ -992,7 +994,8 @@ function pairView() {
             <input class="tm-input" id="pair-device" placeholder="${esc(s.hostname)}" maxlength="80" autocomplete="off">
             <span class="tm-field__hint">Its files go to a folder with this name. Empty = ${esc(s.hostname)}.</span></div>
           <div class="tm-field"><label class="tm-field__label" for="pair-ring">Ring name on this computer</label>
-            <input class="tm-input" id="pair-ring" placeholder="As the Ring calls itself" maxlength="80" autocomplete="off"></div>
+            <input class="tm-input" id="pair-ring" placeholder="e.g. Home Ring" maxlength="80" autocomplete="off">
+            <span class="tm-field__hint">The Ring does not send a name; empty = its address (like 192.168.1.100). You can rename it later.</span></div>
         </div>
         <div class="tm-panel__foot bm-foot"><button class="tm-btn tm-btn--primary" id="pair-go" type="submit">Pair</button></div>
       </form>

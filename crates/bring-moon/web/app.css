@@ -12,11 +12,17 @@
 .bm-host { margin-left: var(--tm-space-1); }
 
 /* Panels side by side on wide screens; folders and pairing take the full row. */
+/* Status pages read best at a moderate width; the file grid uses all of it. */
+.tm-main:not(.bm-main--wide) { --_max: 80rem; }
+
 .bm-grid {
   display: grid;
   gap: var(--tm-gap-panel);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
+}
+@media (min-width: 900px) {
+  .bm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .bm-span { grid-column: 1 / -1; }
 .bm-kpi-text { font-size: var(--tm-text-xl); }
