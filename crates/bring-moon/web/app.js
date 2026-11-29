@@ -204,7 +204,10 @@ function schedule() {
   clearTimeout(pollTimer);
   const fast = state.status?.syncing || state.offline;
   pollTimer = setTimeout(async () => {
-    if (!document.hidden) await refresh();
+    // Hidden windows rest, except while the daemon is gone: then keep
+    // knocking, so a restarted daemon sees this window (and does not open
+    // another) and a new version reloads it.
+    if (!document.hidden || state.offline) await refresh();
     schedule();
   }, fast ? 1000 : 3000);
 }

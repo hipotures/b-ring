@@ -55,6 +55,8 @@ pub struct Web {
     wake: Sender<Wake>,
     /// What "start at login" would run; `None` hides the setting.
     autostart: Option<autostart::Setup>,
+    /// A signed-in page asked for the status: a window is open on us.
+    page_seen: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Web {
@@ -69,7 +71,15 @@ impl Web {
             ],
             wake,
             autostart: None,
+            page_seen: Arc::default(),
         }
+    }
+
+    /// Becomes true once an open page polls this daemon (pages keep polling
+    /// while it is down, so a window left open from the last run shows up
+    /// within a second or two).
+    pub fn page_seen(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.page_seen.clone()
     }
 
     pub fn with_autostart(mut self, setup: autostart::Setup) -> Self {
@@ -214,6 +224,9 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
     let authed = bearer.is_some_and(|t| web.token_ok(t))
         || cookie(headers, COOKIE).is_some_and(|t| web.token_ok(t));
     let path = req.uri().path().to_owned();
+    if path == "/api/status" && cookie(headers, COOKIE).is_some_and(|t| web.token_ok(t)) {
+        web.page_seen.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let method = req.method().clone();
     let started = std::time::Instant::now();
     let timed =

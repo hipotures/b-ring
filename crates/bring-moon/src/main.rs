@@ -334,6 +334,7 @@ fn serve(
     let (tx, rx) = mpsc::channel();
     let web =
         Arc::new(web::Web::new(app.clone(), token, port, tx.clone()).with_autostart(autostart));
+    let page_seen = web.page_seen();
     let (interval, debounce) = timing.durations();
     let looper = app.clone();
     std::thread::Builder::new()
@@ -351,11 +352,27 @@ fn serve(
     );
     eprintln!("(the browser stays signed in across restarts; Ctrl+C stops the daemon)");
     if let Some((browser, data_dir)) = open {
-        match window::open(&login_url(&info), &data_dir, &browser) {
-            // The window is sized in the background while serve runs on.
-            Ok(o) => eprintln!("bring-moon: opened {}", o.what),
-            Err(e) => eprintln!("bring-moon: no window: {e}"),
-        }
+        // A window left open from the last run polls every second while we
+        // are down; it reconnects (and reloads on a new version) by itself.
+        // Only open one when no page turns up within a few seconds.
+        let url = login_url(&info);
+        std::thread::Builder::new()
+            .name("bring-moon-window".into())
+            .spawn(move || {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(3500);
+                while std::time::Instant::now() < until {
+                    if page_seen.load(std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("bring-moon: the open window reconnected; not opening another");
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                match window::open(&url, &data_dir, &browser) {
+                    // The window is sized in the background while serve runs on.
+                    Ok(o) => eprintln!("bring-moon: opened {}", o.what),
+                    Err(e) => eprintln!("bring-moon: no window: {e}"),
+                }
+            })?;
     }
     let served = rt.block_on(async move {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
