@@ -84,8 +84,8 @@ class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-async function api(method, path, body) {
-  const opt = { method, headers: {}, credentials: "same-origin" };
+async function api(method, path, body, signal) {
+  const opt = { method, headers: {}, credentials: "same-origin", signal };
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);
@@ -93,7 +93,8 @@ async function api(method, path, body) {
   let res;
   try {
     res = await fetch(path, opt);
-  } catch {
+  } catch (e) {
+    if (e.name === "AbortError") throw e;
     throw new ApiError(0, "The bring-moon daemon is not running.");
   }
   if (res.status === 401) {
@@ -933,7 +934,15 @@ function viewer(ringId, files, start, more) {
     // Some browsers reset the volume while loading; set it again then, and
     // only remember changes made once the player is running.
     let ready = false;
-    m.addEventListener("loadedmetadata", () => { apply(); setTimeout(() => { ready = true; }, 0); }, { once: true });
+    m.addEventListener("loadedmetadata", () => {
+      // Native controls only repaint on a change event, and a value set
+      // before they existed raised none: change it, then set it back.
+      const want = m.volume;
+      m.volume = want > 0.5 ? want - 0.01 : want + 0.01;
+      m.muted = !m.muted;
+      apply();
+      setTimeout(() => { ready = true; }, 0);
+    }, { once: true });
     m.addEventListener("volumechange", () => {
       if (!ready) return;
       setPref("bm-volume", String(m.volume));
@@ -941,8 +950,50 @@ function viewer(ringId, files, start, more) {
     });
   }
 
+  /* Start time and stalls of the current player, shown in Details. */
+  let playback = null;
+  function watchPlayback(m, f) {
+    const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null };
+    const paint = () => { if (playback === pb) { const el = $("#vw-playback", d); if (el) el.textContent = playbackText(pb); } };
+    m.addEventListener("playing", () => {
+      const now = performance.now();
+      if (pb.start === null) {
+        pb.start = now - pb.t0;
+        // The details probe reads the same file; let the video start first.
+        if (!$("#vw-info", d).hidden) loadMedia(f);
+      }
+      if (pb.since !== null) { pb.stalled += now - pb.since; pb.since = null; }
+      paint();
+    });
+    m.addEventListener("waiting", () => {
+      if (pb.start === null || pb.since !== null) return;
+      pb.stalls++; pb.since = performance.now(); paint();
+    });
+    m.addEventListener("error", () => { if (!$("#vw-info", d).hidden) loadMedia(f); }, { once: true });
+  }
+  const ms = (x) => (x < 1000 ? `${Math.round(x)} ms` : `${(x / 1000).toFixed(1)} s`);
+  function playbackText(pb) {
+    if (pb.start === null) return "starting…";
+    const stall = pb.stalls ? ` · ${pb.stalls} stall${pb.stalls > 1 ? "s" : ""} (${ms(pb.stalled + (pb.since !== null ? performance.now() - pb.since : 0))})` : " · no stalls";
+    return `started in ${ms(pb.start)}${stall}`;
+  }
+
+  /* Warm the start of the next videos on the Ring (the daemon keeps file
+     starts in memory), so paging through videos starts them faster. */
+  const warmed = new Set();
+  function prefetchNext() {
+    for (const n of files.slice(i + 1, i + 3)) {
+      if (!n || warmed.has(n.id) || n.local_path || !["video", "audio"].includes(kind(n))) continue;
+      warmed.add(n.id);
+      fetch(contentUrl(ringId, n), { headers: { Range: "bytes=0-262143" }, credentials: "same-origin" })
+        .then((r) => r.arrayBuffer()).catch(() => {});
+    }
+  }
+
   function show() {
     stopMedia();
+    playback = null;
+    probeAbort?.abort();
     const f = files[i];
     // The address names the open file, so it can be copied or bookmarked.
     history.replaceState(null, "", `${location.hash.split("?")[0]}?open=${encodeURIComponent(f.name)}`);
@@ -968,6 +1019,7 @@ function viewer(ringId, files, start, more) {
       stage.innerHTML = `<video class="bm-viewer__img bm-viewer__video" controls autoplay playsinline preload="metadata" ${t ? `poster="${t}"` : ""} aria-label="${esc(f.name)}"></video>`;
       const v = stage.firstElementChild;
       keepVolume(v);
+      watchPlayback(v, f);
       const cannot = () => fallback(f, "This browser cannot play this video (format or codec). Download to watch it.");
       v.addEventListener("error", cannot, { once: true });
       // Some codecs (e.g. HEVC in Firefox) load with sound but no picture.
@@ -978,12 +1030,14 @@ function viewer(ringId, files, start, more) {
         <audio controls autoplay preload="metadata" aria-label="${esc(f.name)}"></audio></div>`;
       const a = $("audio", stage);
       keepVolume(a);
+      watchPlayback(a, f);
       a.addEventListener("error", () => fallback(f, "This browser cannot play this audio file. Download to listen."), { once: true });
       a.src = contentUrl(ringId, f);
     } else {
       fallback(f, "No preview for this type of file.");
     }
     renderInfo(f);
+    prefetchNext();
     // Warm the cache for the next picture.
     const n = files[i + 1];
     if (n && kind(n) === "image" && SHOWABLE.test(n.mime || "")) new Image().src = contentUrl(ringId, n);
@@ -1007,13 +1061,21 @@ function viewer(ringId, files, start, more) {
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
       <dt>On this computer</dt><dd class="tm-mono tm-wrap-anywhere">${f.local_path ? `<span class="bm-copyval" role="button" tabindex="0" title="Copy" data-copy="${esc(f.local_path)}">${esc(tilde(f.local_path))}</span>` : '<span class="tm-muted">no copy</span>'}</dd>
       ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
+      ${["video", "audio"].includes(kind(f)) ? `<dt>Playback</dt><dd class="tm-mono" id="vw-playback">${playback && playback.id === f.id ? playbackText(playback) : "starting…"}</dd>` : ""}
     </dl><div id="vw-media"></div>`;
-    if (!$("#vw-info", d).hidden) loadMedia(f);
+    if (!$("#vw-info", d).hidden) mediaWhenReady(f);
   }
 
   /* Codec, resolution, duration… from ffprobe, fetched only while Details
      is open; kept per file for this viewer. */
   const mediaCache = new Map();
+  let probeAbort = null;
+  // A playing video's probe waits for its start (see watchPlayback).
+  function mediaWhenReady(f) {
+    const playing = ["video", "audio"].includes(kind(f)) && $("video, audio", stage);
+    if (!playing || (playback && playback.id === f.id && playback.start !== null) || mediaCache.has(f.id)) loadMedia(f);
+    else { const box = $("#vw-media", d); if (box && box.dataset.id !== String(f.id)) box.innerHTML = `<p class="tm-meta">Details after the start…</p>`; }
+  }
   async function loadMedia(f) {
     const box = $("#vw-media", d);
     if (!box || box.dataset.id === String(f.id)) return;
@@ -1024,9 +1086,12 @@ function viewer(ringId, files, start, more) {
     let m = mediaCache.get(f.id);
     if (!m) {
       try {
-        m = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/media`);
+        // Paging on aborts this; the daemon then stops its ffprobe.
+        probeAbort = new AbortController();
+        m = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/media`, undefined, probeAbort.signal);
         mediaCache.set(f.id, m);
       } catch (e) {
+        if (e.name === "AbortError") return;
         m = { error: e.message };
       }
     }
@@ -1086,7 +1151,7 @@ function viewer(ringId, files, start, more) {
   function toggleInfo() {
     const info = $("#vw-info", d);
     info.hidden = !info.hidden;
-    if (!info.hidden) loadMedia(files[i]);
+    if (!info.hidden) mediaWhenReady(files[i]);
     $("[data-v=info]", d).setAttribute("aria-pressed", String(!info.hidden));
     setPref("bm-viewer-info", info.hidden ? "0" : "1");
   }
@@ -1126,6 +1191,7 @@ function viewer(ringId, files, start, more) {
   });
   d.addEventListener("close", () => {
     stopMedia();
+    probeAbort?.abort();
     history.replaceState(null, "", location.hash.split("?")[0]);
     d.remove();
     if (trigger?.isConnected) trigger.focus();

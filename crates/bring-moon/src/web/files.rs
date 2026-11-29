@@ -221,6 +221,61 @@ pub(super) enum Source {
     Ring { ring_id: String, file_id: i64 },
 }
 
+/// The starts of recently streamed Ring files (first chunks, MP4 index
+/// reads), so going back to a video, or a preview prefetched by the viewer,
+/// starts without a Ring round trip. At most `HEADS` × `FIRST_CHUNK` (16 MiB).
+static HEAD_CACHE: std::sync::Mutex<std::collections::VecDeque<(HeadKey, Bytes)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+const HEADS: usize = 64;
+type HeadKey = (String, i64, u64, u64);
+
+/// One range from the Ring; small reads go through `HEAD_CACHE`. A dropped
+/// response cancels nothing here, the read finishes (one chunk at most).
+async fn ring_read(
+    moon: Arc<bring_uniffi::Moon>,
+    ring_id: String,
+    file_id: i64,
+    pos: u64,
+    n: u64,
+) -> std::io::Result<Bytes> {
+    let key: HeadKey = (ring_id.clone(), file_id, pos, n);
+    let cacheable = n <= FIRST_CHUNK;
+    if cacheable {
+        let cache = HEAD_CACHE.lock().expect("head cache");
+        if let Some((_, b)) = cache.iter().find(|(k, _)| *k == key) {
+            return Ok(b.clone());
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let chunk = tokio::task::spawn_blocking(move || moon.read_range_for(ring_id, file_id, pos, n))
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)?;
+    if chunk.is_empty() {
+        return Err(std::io::Error::other("the Ring sent no data"));
+    }
+    let took = t0.elapsed();
+    if took >= super::SLOW {
+        eprintln!(
+            "bring-moon: slow Ring read: file {file_id}, {} KiB at {pos} took {} ms ({:.1} MB/s)",
+            chunk.len() >> 10,
+            took.as_millis(),
+            chunk.len() as f64 / took.as_secs_f64() / 1e6
+        );
+    }
+    let chunk = Bytes::from(chunk);
+    if cacheable {
+        let mut cache = HEAD_CACHE.lock().expect("head cache");
+        if !cache.iter().any(|(k, _)| *k == key) {
+            if cache.len() >= HEADS {
+                cache.pop_front();
+            }
+            cache.push_back((key, chunk.clone()));
+        }
+    }
+    Ok(chunk)
+}
+
 /// The file's entry and where its bytes are: the local copy when it is
 /// intact, else the Ring.
 pub(super) async fn resolve(web: &Web, ring: String, id: i64) -> Result<(Entry, Source), ApiError> {
@@ -292,40 +347,27 @@ pub(super) async fn content(
         }
         Source::Ring { ring_id, file_id } => {
             let moon = web.app.moon.clone();
+            // Read-ahead: while one chunk goes to the browser, the next is
+            // already being read from the Ring.
+            type Pending = tokio::task::JoinHandle<std::io::Result<Bytes>>;
+            let read = move |pos: u64, n: u64| -> Pending {
+                let (moon, ring_id) = (moon.clone(), ring_id.clone());
+                tokio::spawn(ring_read(moon, ring_id, file_id, pos, n))
+            };
+            let first = (len > 0).then(|| read(start, FIRST_CHUNK.min(len)));
             let stream = futures_util::stream::try_unfold(
-                (start, FIRST_CHUNK),
-                move |(pos, step)| {
-                    let moon = moon.clone();
-                    let ring_id = ring_id.clone();
+                (start, FIRST_CHUNK, first),
+                move |(pos, step, pending): (u64, u64, Option<Pending>)| {
+                    let read = read.clone();
                     async move {
-                        if pos > end || len == 0 {
+                        let Some(pending) = pending else {
                             return Ok(None);
-                        }
-                        let n = step.min(end - pos + 1);
-                        let t0 = std::time::Instant::now();
-                        let chunk = tokio::task::spawn_blocking(move || {
-                            moon.read_range_for(ring_id, file_id, pos, n)
-                        })
-                        .await
-                        .map_err(std::io::Error::other)?
-                        .map_err(std::io::Error::other)?;
-                        if chunk.is_empty() {
-                            return Err(std::io::Error::other("the Ring sent no data"));
-                        }
-                        let took = t0.elapsed();
-                        if took >= super::SLOW {
-                            eprintln!(
-                                "bring-moon: slow Ring read: file {file_id}, {} KiB at {pos} took {} ms ({:.1} MB/s)",
-                                chunk.len() >> 10,
-                                took.as_millis(),
-                                chunk.len() as f64 / took.as_secs_f64() / 1e6
-                            );
-                        }
+                        };
+                        let chunk = pending.await.map_err(std::io::Error::other)??;
                         let next = pos + chunk.len() as u64;
-                        Ok::<_, std::io::Error>(Some((
-                            Bytes::from(chunk),
-                            (next, (step * 2).min(CHUNK)),
-                        )))
+                        let step = (step * 2).min(CHUNK);
+                        let ahead = (next <= end).then(|| read(next, step.min(end - next + 1)));
+                        Ok::<_, std::io::Error>(Some((chunk, (next, step, ahead))))
                     }
                 },
             );
