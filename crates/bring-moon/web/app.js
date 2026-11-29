@@ -57,19 +57,51 @@ const num = (n) => new Intl.NumberFormat().format(n);
 
 const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 
+/* Dates everywhere on the page, in the format picked in Settings
+   (this browser only). */
+const DATE_FORMATS = [
+  ["eu", "29.11.2026 14:05"],
+  ["iso", "2026-11-29 14:05"],
+  ["us", "11/29/2026 2:05 PM"],
+  ["system", "Browser language"],
+];
+// (`pref` is defined further down; read the same key directly.)
+let dateFormat = (() => { try { return localStorage.getItem("bm-date") || "eu"; } catch { return "eu"; } })();
+const pad2 = (n) => String(n).padStart(2, "0");
+/* The day of `secs` (Unix seconds). */
+function fmtDay(secs) {
+  const t = new Date(secs * 1000);
+  const [y, m, d] = [t.getFullYear(), pad2(t.getMonth() + 1), pad2(t.getDate())];
+  switch (dateFormat) {
+    case "iso": return `${y}-${m}-${d}`;
+    case "us": return `${m}/${d}/${y}`;
+    case "system": return t.toLocaleDateString();
+    default: return `${d}.${m}.${y}`;
+  }
+}
+/* The time of day of `secs`. */
+function fmtTime(secs, seconds = false) {
+  const t = new Date(secs * 1000);
+  if (dateFormat === "system") return t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) });
+  if (dateFormat === "us") {
+    const h = t.getHours() % 12 || 12;
+    return `${h}:${pad2(t.getMinutes())}${seconds ? `:${pad2(t.getSeconds())}` : ""} ${t.getHours() < 12 ? "AM" : "PM"}`;
+  }
+  return `${pad2(t.getHours())}:${pad2(t.getMinutes())}${seconds ? `:${pad2(t.getSeconds())}` : ""}`;
+}
+const fmtDate = (secs, seconds = false) => `${fmtDay(secs)} ${fmtTime(secs, seconds)}`;
+
 function ago(secs) {
   if (!secs) return "never";
   const d = Math.max(0, Date.now() / 1000 - secs);
   if (d < 45) return "just now";
   if (d < 3600) return `${Math.round(d / 60)} min ago`;
   if (d < 86400) return `${Math.round(d / 3600)} h ago`;
-  return new Date(secs * 1000).toLocaleDateString();
+  return fmtDay(secs);
 }
 function clock(secs) {
-  const t = new Date(secs * 1000);
-  const today = new Date().toDateString() === t.toDateString();
-  const hm = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return today ? `Today ${hm}` : `${t.toLocaleDateString()} ${hm}`;
+  const today = new Date().toDateString() === new Date(secs * 1000).toDateString();
+  return today ? `Today ${fmtTime(secs)}` : fmtDate(secs);
 }
 const dur = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min`);
 const mark = (state) => `<span class="tm-mark" data-state="${state}" aria-hidden="true"></span>`;
@@ -1050,9 +1082,9 @@ function filesView(ringId, dir, open = null, show = null) {
       <span class="tm-truncate bm-recentrow__name">${esc(f.name)}</span>
       <span class="tm-meta tm-truncate bm-recentrow__dir">${esc(fileDir(f) || "/")}</span>
       <span class="tm-meta tm-num bm-recentrow__size">${bytes(f.size)}</span>
-      <span class="tm-meta tm-num bm-recentrow__date" title="${f.added ? `Added ${esc(new Date(f.added * 1000).toLocaleString())} · ` : ""}file date ${esc(new Date(f.mtime * 1000).toLocaleString())}">${recentBy === "added"
-        ? (f.added ? esc(ago(f.added)) : "")
-        : esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span></button></li>`;
+      <span class="tm-meta tm-num bm-recentrow__date" title="${f.added ? `Added ${esc(ago(f.added))} · ` : ""}created ${esc(fmtDate(f.mtime))}">${recentBy === "added"
+        ? (f.added ? esc(fmtDate(f.added)) : "")
+        : esc(fmtDate(f.mtime))}</span></button></li>`;
   }
 
   function fileRow(f, i, at = "i", withDir = data.found) {
@@ -1062,7 +1094,7 @@ function filesView(ringId, dir, open = null, show = null) {
       <span class="bm-filerow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : fileGlyph(f)}</span>
       <span class="bm-filerow__name">${fileName(f.name)}${withDir ? `<span class="tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
       <span class="tm-meta tm-num bm-filerow__size">${bytes(f.size)}</span>
-      <span class="tm-meta tm-num bm-filerow__date">${esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span>
+      <span class="tm-meta tm-num bm-filerow__date">${esc(fmtDate(f.mtime))}</span>
       ${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</button></li>`;
   }
 
@@ -1450,8 +1482,8 @@ function viewer(ringId, files, start, more) {
       <dt>Folder</dt><dd><button type="button" class="bm-folderlink" data-v="folder" title="Go to ${esc(fileDir(f) || "the top folder")}" data-tm-tip="Show in folder">${icon("folder", "tm-icon--sm")}<span class="bm-folderlink__path"><span dir="ltr">${esc(fileDir(f) || "All files")}</span></span></button></dd>
       <dt>Size</dt><dd class="tm-num">${bytes(f.size)}</dd>
       ${media ? `<dt>Duration</dt><dd class="tm-num" id="vw-duration">…</dd>` : ""}
-      <dt>Modified</dt><dd>${esc(new Date(f.mtime * 1000).toLocaleString())}</dd>
-      ${f.added ? `<dt>Added to the Ring</dt><dd>${esc(new Date(f.added * 1000).toLocaleString())}</dd>` : ""}
+      <dt>Modified</dt><dd>${esc(fmtDate(f.mtime, true))}</dd>
+      ${f.added ? `<dt>Added to the Ring</dt><dd>${esc(fmtDate(f.added, true))}</dd>` : ""}
       <dt>Type</dt><dd>${esc(f.mime || "unknown")}</dd>
       ${f.source ? `<dt>Source</dt><dd class="tm-wrap-anywhere">${sourceHtml(f.source)}</dd>` : ""}
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
@@ -1798,7 +1830,10 @@ function settingsView() {
       <section class="tm-panel" aria-labelledby="h-look"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-look">Appearance</h2></header>
         <div class="tm-panel__body"><fieldset class="tm-segmented" id="theme" aria-label="Theme"><legend class="tm-sr-only">Theme</legend>
           ${themes.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="theme" value="${id}" ${id === cur ? "checked" : ""}>${label}</label>`).join("")}
-        </fieldset><p class="tm-meta bm-mt">Saved in this browser only.</p></div></section>
+        </fieldset>
+        <label class="tm-field bm-mt"><span class="tm-label">Dates</span>
+          <select class="tm-select" id="date-format">${DATE_FORMATS.map(([id, label]) => `<option value="${id}" ${id === dateFormat ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
+        <p class="tm-meta bm-mt">Saved in this browser only.</p></div></section>
       <section class="tm-panel" aria-labelledby="h-start" id="start-panel" hidden><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-start">Start at login</h2></header>
         <div class="tm-panel__body bm-stack">
           <label class="bm-switchrow"><input type="checkbox" class="tm-switch" role="switch" id="autostart"><span>Start bring-moon when I log in</span></label>
@@ -1818,6 +1853,12 @@ function settingsView() {
         <p class="tm-meta bm-mt">The daemon does the uploads; closing this page does not stop them. After a restart the daemon prints a new link (or run <span class="tm-mono">bring-moon open</span>).</p></div></section>`;
       main.append(root);
       $("#theme", root).addEventListener("change", (e) => window.bmTheme.set(e.target.value));
+      $("#date-format", root).addEventListener("change", (e) => {
+        dateFormat = e.target.value;
+        setPref("bm-date", dateFormat);
+        state.lastStatusJson = ""; // redraw the dates in the sidebar and top bar too
+        renderChrome();
+      });
       $("#debug", root).addEventListener("change", (e) => { setPref("bm-debug", e.target.checked ? "1" : "0"); tellDebug(); });
       const sw = $("#autostart", root);
       const showStart = (st) => {
