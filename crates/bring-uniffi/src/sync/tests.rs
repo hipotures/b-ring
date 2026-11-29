@@ -516,3 +516,28 @@ fn index_report_keeps_only_the_first_received_paths() {
     assert_eq!(first.received_paths, ["a", "b", "c"]);
     assert_eq!(first.cursor, 9);
 }
+
+#[test]
+fn renaming_the_device_moves_only_its_own_folder() {
+    let mut c = db();
+    for p in ["phone/a.jpg", "phone/sub/b.jpg", "phone2/c.jpg", "phonex/d.jpg"] {
+        store::insert_local(&c, RING_1, p, &format!("/l/{p}"), 1, 1, None).unwrap();
+    }
+    store::insert_local(&c, RING_2, "phone/e.jpg", "/l2/e.jpg", 1, 1, None).unwrap();
+    store::set_device_slug(&mut c, RING_1, "phone", "pixel").unwrap();
+    let paths: Vec<(i64, String)> = c
+        .prepare("SELECT ring_id, ring_path FROM entries ORDER BY ring_id, ring_path")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let want = [
+        (RING_1, "phone2/c.jpg"),
+        (RING_1, "phonex/d.jpg"),
+        (RING_1, "pixel/a.jpg"),
+        (RING_1, "pixel/sub/b.jpg"),
+        (RING_2, "phone/e.jpg"),
+    ];
+    assert_eq!(paths, want.map(|(r, p)| (r, p.to_owned())));
+}

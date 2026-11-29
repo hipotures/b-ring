@@ -205,9 +205,15 @@ pub fn set_device_slug(
         }
         let entries: Vec<(i64, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT id, ring_path FROM entries WHERE ring_id = ?1 AND ring_path LIKE ?2",
+                // A range on the (ring_id, ring_path) index, not a LIKE
+                // (a scan of every entry; `_` in a name would match anything).
+                // '0' is the character right after '/', so every path that
+                // starts with "slug/" and nothing else lies in
+                // ["slug/", "slug0").
+                "SELECT id, ring_path FROM entries
+                 WHERE ring_id = ?1 AND ring_path >= ?2 AND ring_path < ?3",
             )?;
-            stmt.query_map(params![ring_db_id, format!("{old_prefix}%")], |r| {
+            stmt.query_map(params![ring_db_id, old_prefix, format!("{old_slug}0")], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<Result<_, _>>()?

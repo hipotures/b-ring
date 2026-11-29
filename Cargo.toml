@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.198"
+version = "0.1.199"
 edition = "2024"
 rust-version = "1.100"
 license = "CC0-1.0"
@@ -72,4 +72,16 @@ debug = false
 
 # Hashing 100+ MiB files in debug test builds is unbearably slow otherwise.
 [profile.dev.package.blake3]
+opt-level = 3
+
+# Same for pictures: thumbnails and previews are made while files are indexed.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
 opt-level = 3
