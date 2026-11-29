@@ -53,6 +53,20 @@ function bytes(n) {
   return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${u[i]}`;
 }
 const num = (n) => new Intl.NumberFormat().format(n);
+
+/* Counts the open bring-moon tabs (all answer on one channel). */
+const tabs = "BroadcastChannel" in window ? new BroadcastChannel("bring-moon-tabs") : null;
+tabs?.addEventListener("message", (e) => { if (e.data === "ping") tabs.postMessage("pong"); });
+function countTabs() {
+  if (!tabs) return Promise.resolve(1);
+  return new Promise((resolve) => {
+    let n = 1;
+    const on = (e) => { if (e.data === "pong") n++; };
+    tabs.addEventListener("message", on);
+    tabs.postMessage("ping");
+    setTimeout(() => { tabs.removeEventListener("message", on); resolve(n); }, 200);
+  });
+}
 const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 
 function ago(secs) {
@@ -989,6 +1003,7 @@ function viewer(ringId, files, start, more) {
       pb.server = list.filter((r) => r.arrived >= click - 50 && r.client === "browser")
         .map((r) => `daemon got ${r.range || "request"} at ${ms(r.arrived - click)}, sent ${r.first_byte != null ? ms(r.arrived - click + r.first_byte) : "-"}`);
       pb.earlier = list.filter((r) => r.arrived < click - 50 && r.client === "browser").length;
+      pb.tabs = await countTabs();
     } catch { pb.server = ["daemon timing unavailable"]; }
   }
   /* Where a slow start went: waiting for a free connection to the daemon
@@ -1002,18 +1017,24 @@ function viewer(ringId, files, start, more) {
     }
     if (pb.meta !== null) parts.push(`metadata ${ms(pb.meta)}`);
     if (pb.server) parts.push(...pb.server, `${pb.earlier} earlier requests for this file`);
+    if (pb.tabs > 1) parts.push(`${pb.tabs} bring-moon tabs open (they share 6 connections)`);
     return parts.join(", ");
   }
 
   /* Warm the start of the next videos on the Ring (the daemon keeps file
      starts in memory), so paging through videos starts them faster. */
   const warmed = new Set();
+  // Aborted when the viewer moves on: a read nobody needs would hold one of
+  // the browser's 6 connections to the daemon.
+  let prefetchAbort = null;
   function prefetchNext() {
+    prefetchAbort?.abort();
+    prefetchAbort = new AbortController();
+    const { signal } = prefetchAbort;
     for (const n of files.slice(i + 1, i + 3)) {
       if (!n || warmed.has(n.id) || n.local_path || !["video", "audio"].includes(kind(n))) continue;
-      warmed.add(n.id);
-      fetch(contentUrl(ringId, n), { headers: { Range: "bytes=0-262143" }, credentials: "same-origin" })
-        .then((r) => r.arrayBuffer()).catch(() => {});
+      fetch(contentUrl(ringId, n), { headers: { Range: "bytes=0-262143" }, credentials: "same-origin", signal })
+        .then((r) => r.arrayBuffer()).then(() => warmed.add(n.id)).catch(() => {});
     }
   }
 
@@ -1115,7 +1136,10 @@ function viewer(ringId, files, start, more) {
     }
     renderInfo(f);
     if (!d.contains(document.activeElement)) stage.focus({ preventScroll: true });
-    prefetchNext();
+    prefetchAbort?.abort();
+    const player = $("video, audio", stage);
+    if (player) player.addEventListener("playing", () => { if (files[i] === f) prefetchNext(); }, { once: true });
+    else prefetchNext();
     // Warm the cache for the next picture.
     const n = files[i + 1];
     if (n && kind(n) === "image" && SHOWABLE.test(n.mime || "")) new Image().src = contentUrl(ringId, n);
@@ -1282,7 +1306,26 @@ function viewer(ringId, files, start, more) {
     if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
     touch = null;
   });
+  /* A viewer in a background tab gives its connection back (browsers share
+     6 per server across all tabs) and resumes where it was. */
+  let parked = null;
+  const onVisibility = () => {
+    const m = $("video, audio", stage);
+    if (document.hidden) {
+      if (!m || !m.getAttribute("src")) return;
+      parked = { m, src: m.getAttribute("src"), time: m.currentTime, play: !m.paused };
+      m.pause(); m.removeAttribute("src"); m.load();
+    } else if (parked) {
+      const p = parked; parked = null;
+      if (!p.m.isConnected) return;
+      p.m.addEventListener("loadedmetadata", () => { p.m.currentTime = p.time; if (p.play) p.m.play().catch(() => {}); }, { once: true });
+      p.m.src = p.src;
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibility);
   d.addEventListener("close", () => {
+    document.removeEventListener("visibilitychange", onVisibility);
+    prefetchAbort?.abort();
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("keyup", onKeyUp, true);
     stopMedia();
