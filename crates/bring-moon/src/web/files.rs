@@ -292,8 +292,9 @@ pub(super) async fn content(
         }
         Source::Ring { ring_id, file_id } => {
             let moon = web.app.moon.clone();
-            let stream =
-                futures_util::stream::try_unfold((start, FIRST_CHUNK), move |(pos, step)| {
+            let stream = futures_util::stream::try_unfold(
+                (start, FIRST_CHUNK),
+                move |(pos, step)| {
                     let moon = moon.clone();
                     let ring_id = ring_id.clone();
                     async move {
@@ -301,6 +302,7 @@ pub(super) async fn content(
                             return Ok(None);
                         }
                         let n = step.min(end - pos + 1);
+                        let t0 = std::time::Instant::now();
                         let chunk = tokio::task::spawn_blocking(move || {
                             moon.read_range_for(ring_id, file_id, pos, n)
                         })
@@ -310,13 +312,23 @@ pub(super) async fn content(
                         if chunk.is_empty() {
                             return Err(std::io::Error::other("the Ring sent no data"));
                         }
+                        let took = t0.elapsed();
+                        if took >= super::SLOW {
+                            eprintln!(
+                                "bring-moon: slow Ring read: file {file_id}, {} KiB at {pos} took {} ms ({:.1} MB/s)",
+                                chunk.len() >> 10,
+                                took.as_millis(),
+                                chunk.len() as f64 / took.as_secs_f64() / 1e6
+                            );
+                        }
                         let next = pos + chunk.len() as u64;
                         Ok::<_, std::io::Error>(Some((
                             Bytes::from(chunk),
                             (next, (step * 2).min(CHUNK)),
                         )))
                     }
-                });
+                },
+            );
             Body::from_stream(stream)
         }
     };

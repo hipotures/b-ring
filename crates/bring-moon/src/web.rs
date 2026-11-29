@@ -115,7 +115,7 @@ pub fn router(web: Arc<Web>) -> Router {
 /// Host, Origin and session checks (see the module docs), plus headers that
 /// keep the page out of frames and caches.
 /// Requests slower than this are logged, to find what makes the UI lag.
-const SLOW: std::time::Duration = std::time::Duration::from_millis(300);
+pub(super) const SLOW: std::time::Duration = std::time::Duration::from_millis(300);
 
 async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Response {
     let headers = req.headers();
