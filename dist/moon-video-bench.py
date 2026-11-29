@@ -41,6 +41,7 @@ HOOK = """
     v.addEventListener('loadstart', keep);
     v.__b = r; window.__bench.push(r);
     v.addEventListener('loadedmetadata', () => { if (r.meta === null) r.meta = performance.now() - r.t0; });
+    v.addEventListener('error', () => { r.error = (v.error && v.error.message) || 'error'; });
     v.addEventListener('playing', () => {
       const now = performance.now();
       if (r.play === null) r.play = now - r.t0;
@@ -182,7 +183,7 @@ def main():
                 if wait:
                     # Like a person: wait until this video really plays.
                     try:
-                        pg.wait_for_function(f"window.__bench.length > {k + 1} && window.__bench[{k + 1}].play !== null", timeout=15000)
+                        pg.wait_for_function(f"(window.__bench.length > {k + 1} && window.__bench[{k + 1}].play !== null) || !!document.querySelector('.bm-viewer__card')", timeout=15000)
                     except Exception:
                         pass
                     pg.wait_for_timeout(interval)
@@ -201,6 +202,7 @@ def main():
                     "started_in_time": r["play"] is not None and (window is None or r["play"] <= window),
                     "on_screen_ms": window, "stalls": r["stalls"], "stalled_ms": round(r["stalled"]),
                     "to_daemon_ms": r.get("to_daemon"), "daemon_sent_ms": r.get("daemon_sent"),
+                    "error": r.get("error") or "",
                 })
 
         # Each interval starts at a different video so later runs are not
@@ -234,6 +236,12 @@ def main():
         tods = f"{fmt(pct(tod, 50))}/{fmt(max(tod) if tod else None)}"
         print(f"{label:<14}{len(rs):>7}{started:>5}/{len(rs):<3}{tods:>19}{fmt(pct(metas, 50)):>10}{fmt(pct(plays, 50)):>10}"
               f"{fmt(pct(plays, 90)):>10}{fmt(max(plays) if plays else None):>10}{sum(r['stalls'] for r in rs):>8}")
+    errs = [r for r in rows if r["error"]]
+    if errs:
+        print(f"\n{len(errs)} videos the browser could not play: " + "; ".join(
+            sorted({r["error"] for r in errs}))[:300])
+        if a.browser == "chromium":
+            print("(Playwright's Chromium has no H.264/AAC; use --browser chrome for the real Chrome)")
     slow = sorted((r for r in rows if r["play_ms"] is not None), key=lambda r: -r["play_ms"])[:5]
     if slow:
         print("\nslowest starts: " + ", ".join(
