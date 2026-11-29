@@ -622,11 +622,27 @@ its trigger: start, files, timer or manual), `GET /api/dirs?path=` and
 picks, so the daemon lists folders itself for the folder picker: only
 directories, no dot-folders, no symlinks, at most 2000 per listing.
 
+**Ring files** (`crates/bring-moon/src/web/files.rs`).
+`GET /api/rings/{ring}/browse?dir=&state=&offset=&limit=` is
+`browse_dir_for` plus `dir_counts_for` (subfolders, a page of files newest
+first, counts per state for the filter); `GET /api/rings/{ring}/thumbs/{thumb}`
+proxies the Ring's JPEG thumbnail (cached as immutable: the id is a hash);
+`GET /api/rings/{ring}/files/{id}/content[?download=1]` streams the file with
+single-range `Range` support (206/416). It reads the local copy when one
+exists with the indexed size, otherwise the Ring in 4 MiB `read_range_for`
+chunks. Ring files are untrusted and share the UI's origin, so content
+responses carry `Content-Security-Policy: sandbox`, and only raster images,
+audio, video, PDF and plain text go inline; HTML, SVG and everything else are
+`application/octet-stream` attachments.
+
 **Web UI** (`crates/bring-moon/web/`, embedded into the binary by `build.rs`).
 Plain ES modules on The Mechanics (vendored CSS + behaviors from the release,
 the same version as Android's submodule), no build step. One page, hash
-routes: a Ring (status, upload progress, watched folders, recent syncs,
-overview, forget), Activity, Pair, Settings (theme: System/Light/Dark/Coffee).
+routes: a Ring with two tabs, Status (progress, watched folders, recent
+syncs, overview, forget) and Files (folders, thumbnail grid or list, state
+filter All/Local/Synced/Remote, full-window viewer with ← →, swipe, details
+and download), then Activity, Pair, Settings (theme:
+System/Light/Dark/Coffee).
 At 900 px and wider it is the sidebar shell with panels side by side; below,
 the sidebar becomes a horizontal bar of Ring tabs and panels stack, as in the
 Android app. It polls `/api/status` every 3 s (1 s while syncing).

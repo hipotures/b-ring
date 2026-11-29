@@ -1,6 +1,7 @@
 // B-Ring desktop UI. Talks only to the local bring-moon daemon; the daemon
 // does the pairing, scanning and uploads. One page, hash routes:
 //   #/ring/<id>   one Ring (folders, overview, recent syncs, forget)
+//   #/ring/<id>/files/<dir>  the Ring's files: folders, thumbnails, preview
 //   #/activity    syncs of all Rings
 //   #/pair        pair a new Ring
 //   #/settings    theme, about
@@ -31,6 +32,14 @@ const PATHS = {
   home: "M2 7.5L8 2l6 5.5M3.5 6.5v7h9v-7",
   copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3",
   check: "M3 8.5l3 3 7-7",
+  file: "M3 1.5h7l3 3v10H3zM10 1.5v3h3",
+  image: "M1.5 2.5h13v11h-13zM1.5 11l4-4 3 3 2-2 4 4M10.5 6h.01",
+  video: "M1.5 3.5h9v9h-9zM10.5 6.5l4-2.5v8l-4-2.5",
+  download: "M8 2v8.5M4.5 7L8 10.5 11.5 7M2.5 13.5h11",
+  grid: "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z",
+  list: "M2 4h12M2 8h12M2 12h12",
+  info: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 7v4.5M8 4.5v.01",
+  x: "M3.5 3.5l9 9M12.5 3.5l-9 9",
 };
 const icon = (name, cls = "") =>
   `<svg class="tm-icon ${cls}" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="${PATHS[name] || PATHS.ring}"/></svg>`;
@@ -234,6 +243,7 @@ function route() {
   let m;
   let next;
   if ((m = h.match(/^#\/ring\/([0-9a-f]+)$/)) && ringById(m[1])) next = ringView(m[1]);
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/files(?:\/(.*))?$/)) && ringById(m[1])) next = filesView(m[1], decodeDir(m[2] || ""));
   else if (h === "#/activity") next = activityView();
   else if (h === "#/pair") next = pairView();
   else if (h === "#/settings") next = settingsView();
@@ -355,6 +365,7 @@ function ringHtml(r) {
       <button class="tm-btn tm-btn--primary" type="button" data-act="add-folder" ${r.has_token ? "" : "disabled"}>${icon("plus", "tm-icon--sm")}Add folder</button>
     </div>
   </header>
+  ${ringTabs(r, "status")}
   ${alerts.join("")}
   ${transfer}
   ${kpis}
@@ -589,6 +600,313 @@ async function addFolder(r) {
     }
   });
   go(places.find((p) => p.label === "Pictures")?.path || null);
+}
+
+/* ---------- Files view ------------------------------------------------ */
+
+const encodeDir = (dir) => dir.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+function decodeDir(s) {
+  try { return s.split("/").filter(Boolean).map(decodeURIComponent).join("/"); } catch { return ""; }
+}
+const filesHref = (ringId, dir = "") => `#/ring/${ringId}/files${dir ? `/${encodeDir(dir)}` : ""}`;
+
+function ringTabs(r, which) {
+  const tab = (id, href, label) =>
+    `<a class="tm-tab" role="tab" href="${href}" aria-selected="${which === id}">${label}</a>`;
+  return `<nav class="tm-tabs bm-tabs" role="tablist" aria-label="${esc(r.name)}">
+    ${tab("status", `#/ring/${r.ring_id}`, "Status")}${tab("files", filesHref(r.ring_id), "Files")}</nav>`;
+}
+
+const FILTERS = [["all", "All"], ["local", "Local"], ["synced", "Synced"], ["remote", "Remote"]];
+const FILTER_TIP = {
+  all: "Every file this computer and the Ring know about",
+  local: "Only on this computer, not uploaded yet",
+  synced: "On this computer and on the Ring",
+  remote: "Only on the Ring",
+};
+const PAGE = 200;
+/* Browsers show these themselves; anything else (HEIC, RAW…) only as a thumbnail. */
+const SHOWABLE = /^image\/(jpeg|png|gif|webp|avif|bmp)$/;
+const pref = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+
+const contentUrl = (ringId, f, download = false) => `/api/rings/${ringId}/files/${f.id}/content${download ? "?download=1" : ""}`;
+const thumbUrl = (ringId, f) => (f.thumb ? `/api/rings/${ringId}/thumbs/${f.thumb}` : null);
+/* Picture for a tile: the Ring's thumbnail, or the local file itself for a
+   small image that was not uploaded yet (no thumbnail exists then). */
+function tileImage(ringId, f) {
+  if (f.thumb) return thumbUrl(ringId, f);
+  if (f.local_path && SHOWABLE.test(f.mime || "") && f.size < 15 << 20) return contentUrl(ringId, f);
+  return null;
+}
+const kind = (f) => ((f.mime || "").startsWith("video/") ? "video" : (f.mime || "").startsWith("image/") ? "image" : "file");
+const STATE_LABEL = { local: "Only here", synced: "Synced", remote: "Only on Ring" };
+const STATE_MARK = { local: "pending", synced: "complete", remote: "none" };
+
+function filesView(ringId, dir) {
+  let root;
+  let data = null;
+  let files = [];
+  let filter = pref("bm-filter", "all");
+  let layout = pref("bm-layout", "grid");
+  let loading = false;
+  let seq = 0;
+  let observer = null;
+
+  async function load(more = false) {
+    if (loading && more) return;
+    loading = true;
+    const my = ++seq;
+    const offset = more ? files.length : 0;
+    const q = new URLSearchParams({ dir, offset, limit: PAGE });
+    if (filter !== "all") q.set("state", filter);
+    try {
+      const d = await api("GET", `/api/rings/${ringId}/browse?${q}`);
+      if (my !== seq) return;
+      data = d;
+      files = more ? files.concat(d.files) : d.files;
+      render();
+    } catch (e) {
+      if (my !== seq) return;
+      root.querySelector("#fv-body").innerHTML = `<div class="tm-state tm-state--error" role="alert"><div class="tm-state__icon">${icon("info")}</div>
+        <h2 class="tm-state__title">Cannot list this folder</h2><p class="tm-state__body">${esc(e.message)}</p></div>`;
+    } finally {
+      if (my === seq) loading = false;
+    }
+  }
+
+  function head(r) {
+    const parts = dir ? dir.split("/") : [];
+    const crumbs = [`<li><a href="${filesHref(ringId)}">${esc(r.name)}</a></li>`]
+      .concat(parts.map((p, i) => i === parts.length - 1
+        ? `<li><span aria-current="page">${esc(p)}</span></li>`
+        : `<li><a href="${filesHref(ringId, parts.slice(0, i + 1).join("/"))}">${esc(p)}</a></li>`));
+    if (!parts.length) crumbs[0] = `<li><span aria-current="page">${esc(r.name)}</span></li>`;
+    return `<header class="tm-page-head">
+      <div class="tm-page-head__text"><div class="tm-eyebrow">Ring files</div>
+        <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
+        ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : ""}</div>
+      <div class="bm-actions">
+        ${parts.length ? `<a class="tm-btn tm-btn--outline" href="${filesHref(ringId, parts.slice(0, -1).join("/"))}">${icon("up", "tm-icon--sm")}Up</a>` : ""}
+        <button class="tm-btn tm-btn--outline" type="button" data-act="reload">${icon("refresh", "tm-icon--sm")}Refresh</button>
+      </div></header>
+      ${ringTabs(r, "files")}
+      <div class="tm-toolbar bm-filebar">
+        <fieldset class="tm-segmented tm-segmented--sm" aria-label="Show files"><legend class="tm-sr-only">Show files</legend>
+          ${FILTERS.map(([id, label]) => `<label class="tm-segmented__option" data-tm-tip="${FILTER_TIP[id]}"><input type="radio" name="fv-filter" value="${id}" ${id === filter ? "checked" : ""}>${label} <span class="tm-num" data-count="${id}"></span></label>`).join("")}
+        </fieldset>
+        <span class="tm-toolbar__spacer"></span>
+        <fieldset class="tm-segmented tm-segmented--sm" aria-label="Layout"><legend class="tm-sr-only">Layout</legend>
+          <label class="tm-segmented__option" data-tm-tip="Thumbnails"><input type="radio" name="fv-layout" value="grid" ${layout === "grid" ? "checked" : ""}>${icon("grid", "tm-icon--sm")}<span class="tm-sr-only">Thumbnails</span></label>
+          <label class="tm-segmented__option" data-tm-tip="List"><input type="radio" name="fv-layout" value="list" ${layout === "list" ? "checked" : ""}>${icon("list", "tm-icon--sm")}<span class="tm-sr-only">List</span></label>
+        </fieldset>
+      </div>
+      <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div>`;
+  }
+
+  function render() {
+    const r = ringById(ringId);
+    for (const [id] of FILTERS) {
+      const el = root.querySelector(`[data-count="${id}"]`);
+      if (el) el.textContent = num(data.counts[id]);
+    }
+    const folders = data.folders.length
+      ? `<ul class="tm-list bm-tree">${data.folders.map((f) => `<li><a class="tm-row tm-row--interactive bm-tree__row" href="${filesHref(ringId, f.path)}">
+          ${icon("folder")}<span class="tm-truncate bm-tree__name">${esc(f.name)}</span>
+          <span class="tm-meta tm-num">${plural(f.files, "file", "files")} · ${bytes(f.bytes)}</span>${icon("chevronRight", "tm-icon--sm bm-dir__go")}</a></li>`).join("")}</ul>`
+      : "";
+    const more = data.total_files > files.length
+      ? `<div class="bm-more" id="fv-more"><button class="tm-btn tm-btn--outline" type="button" data-act="more">Show more (${num(data.total_files - files.length)} left)</button></div>`
+      : "";
+    let list = "";
+    if (files.length) {
+      list = layout === "grid"
+        ? `<ul class="bm-tiles">${files.map((f, i) => tile(f, i)).join("")}</ul>`
+        : `<ul class="tm-list bm-filelist">${files.map((f, i) => fileRow(f, i)).join("")}</ul>`;
+    }
+    const empty = !data.folders.length && !files.length
+      ? `<div class="tm-state"><div class="tm-state__icon">${icon("folder")}</div><h2 class="tm-state__title">${filter === "all" ? "Nothing here yet" : `No ${FILTERS.find(([id]) => id === filter)[1].toLowerCase()} files here`}</h2>
+          <p class="tm-state__body">${filter === "all" ? `Add a watched folder to ${esc(r?.name || "this Ring")} or wait for the next sync.` : "Choose “All” to see every file."}</p></div>`
+      : "";
+    const fileHead = files.length
+      ? `<div class="bm-section-meta tm-meta">${plural(data.total_files, "file", "files")} in this folder${data.folders.length ? ` · ${plural(data.folders.length, "folder", "folders")}` : ""}</div>`
+      : "";
+    $("#fv-body", root).innerHTML = `${folders ? `<section class="tm-panel" aria-label="Folders"><div class="tm-panel__body tm-panel__body--flush">${folders}</div></section>` : ""}${fileHead}${list}${more}${empty}`;
+    watchMore();
+  }
+
+  function tile(f, i) {
+    const img = tileImage(ringId, f);
+    const k = kind(f);
+    return `<li><button type="button" class="bm-tile" data-i="${i}" aria-label="${esc(f.name)}, ${bytes(f.size)}${f.state === "synced" ? "" : `, ${STATE_LABEL[f.state]}`}">
+      <span class="tm-media tm-media--square bm-tile__media">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : `<span class="bm-tile__icon">${icon(k === "video" ? "video" : k === "image" ? "image" : "file", "tm-icon--lg")}<span class="bm-tile__iconname">${esc(f.name)}</span></span>`}
+        ${k === "video" ? `<span class="bm-tile__play">${icon("video", "tm-icon--sm")}</span>` : ""}
+        ${f.state === "local" ? `<span class="tm-badge tm-badge--pending bm-tile__state">${STATE_LABEL.local}</span>` : ""}</span>
+      <span class="bm-tile__name tm-truncate">${esc(f.name)}</span></button></li>`;
+  }
+
+  function fileRow(f, i) {
+    const img = tileImage(ringId, f);
+    const k = kind(f);
+    return `<li><button type="button" class="tm-row tm-row--interactive bm-filerow" data-i="${i}">
+      <span class="bm-filerow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : icon(k === "video" ? "video" : k === "image" ? "image" : "file")}</span>
+      <span class="bm-filerow__name"><span class="tm-truncate">${esc(f.name)}</span>${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
+      <span class="tm-meta tm-num bm-filerow__size">${bytes(f.size)}</span>
+      <span class="tm-meta tm-num bm-filerow__date">${esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span>
+      ${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</button></li>`;
+  }
+
+  function watchMore() {
+    observer?.disconnect();
+    const m = $("#fv-more", root);
+    if (!m || !("IntersectionObserver" in window)) return;
+    observer = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) load(true); }, { rootMargin: "600px" });
+    observer.observe(m);
+  }
+
+  return {
+    mount(main) {
+      const r = ringById(ringId);
+      root = document.createElement("div");
+      root.className = "bm-page";
+      root.innerHTML = head(r);
+      main.append(root);
+      root.addEventListener("change", (e) => {
+        if (e.target.name === "fv-filter") { filter = e.target.value; setPref("bm-filter", filter); load(); }
+        if (e.target.name === "fv-layout") { layout = e.target.value; setPref("bm-layout", layout); render(); }
+      });
+      root.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-i], [data-act]");
+        if (!b) return;
+        if (b.dataset.act === "reload") load();
+        else if (b.dataset.act === "more") load(true);
+        else viewer(ringId, files, +b.dataset.i, {
+          has: () => data.total_files > files.length,
+          load: () => load(true).then(() => files),
+        });
+      });
+      load();
+    },
+    leave() { observer?.disconnect(); seq++; },
+  };
+}
+
+/* Full-window preview: images as they are, other files as a card with
+   download. ← → and swipes move between files, Esc closes. */
+function viewer(ringId, files, start, more) {
+  let i = start;
+  const d = document.createElement("dialog");
+  d.className = "tm-dialog bm-viewer";
+  d.setAttribute("aria-label", "File preview");
+  d.innerHTML = `<div class="bm-viewer__bar">
+      <span class="bm-viewer__title"><span class="tm-truncate" id="vw-name"></span><span class="tm-meta tm-num" id="vw-pos"></span></span>
+      <button class="tm-btn tm-btn--ghost tm-btn--icon" type="button" data-v="info" aria-label="Details" aria-pressed="false" data-tm-tip="Details (i)">${icon("info")}</button>
+      <a class="tm-btn tm-btn--ghost tm-btn--icon" id="vw-dl" aria-label="Download" data-tm-tip="Download">${icon("download")}</a>
+      <button class="tm-btn tm-btn--ghost tm-btn--icon" type="button" data-v="close" aria-label="Close" data-tm-tip="Close (Esc)">${icon("x")}</button></div>
+    <div class="bm-viewer__main">
+      <button class="tm-btn tm-btn--outline tm-btn--icon bm-viewer__nav bm-viewer__prev" type="button" data-v="prev" aria-label="Previous">${icon("chevronLeft")}</button>
+      <div class="bm-viewer__stage" id="vw-stage"></div>
+      <button class="tm-btn tm-btn--outline tm-btn--icon bm-viewer__nav bm-viewer__next" type="button" data-v="next" aria-label="Next">${icon("chevronRight")}</button>
+      <aside class="bm-viewer__info" id="vw-info" hidden></aside>
+    </div>`;
+  document.body.append(d);
+  const trigger = document.activeElement;
+  const stage = $("#vw-stage", d);
+
+  function show() {
+    const f = files[i];
+    $("#vw-name", d).textContent = f.name;
+    $("#vw-pos", d).textContent = `${num(i + 1)} / ${num(files.length)}`;
+    const dl = $("#vw-dl", d);
+    dl.href = contentUrl(ringId, f, true);
+    dl.setAttribute("download", f.name);
+    $("[data-v=prev]", d).disabled = i === 0;
+    $("[data-v=next]", d).disabled = i === files.length - 1 && !more.has();
+    const k = kind(f);
+    if (k === "image" && SHOWABLE.test(f.mime || "")) {
+      const t = thumbUrl(ringId, f);
+      stage.innerHTML = `<img class="bm-viewer__img" alt="${esc(f.name)}" ${t ? `style="background-image:url('${t}')"` : ""}>`;
+      const img = stage.firstElementChild;
+      img.addEventListener("error", () => fallback(f, "This image could not be loaded."), { once: true });
+      img.src = contentUrl(ringId, f);
+    } else if (k === "image" && f.thumb) {
+      stage.innerHTML = `<figure class="bm-viewer__fig"><img class="bm-viewer__img" alt="${esc(f.name)}" src="${thumbUrl(ringId, f)}">
+        <figcaption class="tm-meta">Browsers cannot show ${esc((f.mime || "this type").replace("image/", "").toUpperCase())}; this is the Ring's thumbnail. Download for the original.</figcaption></figure>`;
+    } else {
+      fallback(f, k === "video" ? "Video playback comes in the next version. Download to watch it." : "No preview for this type of file.");
+    }
+    renderInfo(f);
+    // Warm the cache for the next picture.
+    const n = files[i + 1];
+    if (n && kind(n) === "image" && SHOWABLE.test(n.mime || "")) new Image().src = contentUrl(ringId, n);
+  }
+
+  function fallback(f, why) {
+    const t = thumbUrl(ringId, f);
+    stage.innerHTML = `<div class="bm-viewer__card">
+      ${t ? `<img class="bm-viewer__cardimg" alt="" src="${t}">` : `<span class="bm-viewer__cardicon">${icon(kind(f) === "video" ? "video" : "file", "tm-icon--lg")}</span>`}
+      <p class="tm-meta">${esc(why)}</p>
+      <a class="tm-btn tm-btn--primary" href="${contentUrl(ringId, f, true)}" download="${esc(f.name)}">${icon("download", "tm-icon--sm")}Download · ${bytes(f.size)}</a></div>`;
+  }
+
+  function renderInfo(f) {
+    $("#vw-info", d).innerHTML = `<h2 class="tm-label">Details</h2><dl class="bm-kv bm-kv--stack">
+      <dt>Name</dt><dd class="tm-wrap-anywhere">${esc(f.name)}</dd>
+      <dt>On the Ring</dt><dd class="tm-mono tm-wrap-anywhere">${esc(f.ring_path)}</dd>
+      <dt>Size</dt><dd class="tm-num">${bytes(f.size)} (${num(f.size)} B)</dd>
+      <dt>Modified</dt><dd>${esc(new Date(f.mtime * 1000).toLocaleString())}</dd>
+      <dt>Type</dt><dd class="tm-mono">${esc(f.mime || "unknown")}</dd>
+      <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
+      <dt>On this computer</dt><dd class="tm-mono tm-wrap-anywhere">${f.local_path ? esc(tilde(f.local_path)) : '<span class="tm-muted">no copy</span>'}</dd>
+      ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
+    </dl>`;
+  }
+
+  async function go(step) {
+    if (step > 0 && i === files.length - 1) {
+      if (!more.has()) return;
+      files = await more.load();
+    }
+    const j = i + step;
+    if (j < 0 || j >= files.length) return;
+    i = j;
+    show();
+  }
+  function toggleInfo() {
+    const info = $("#vw-info", d);
+    info.hidden = !info.hidden;
+    $("[data-v=info]", d).setAttribute("aria-pressed", String(!info.hidden));
+    setPref("bm-viewer-info", info.hidden ? "0" : "1");
+  }
+
+  d.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-v]");
+    if (!b) return;
+    ({ prev: () => go(-1), next: () => go(1), close: () => d.close(), info: toggleInfo })[b.dataset.v]();
+  });
+  d.addEventListener("keydown", (e) => {
+    if (e.target.closest("input, textarea")) return;
+    if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
+    else if (e.key === "i") toggleInfo();
+  });
+  let touch = null;
+  stage.addEventListener("touchstart", (e) => { touch = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+  stage.addEventListener("touchend", (e) => {
+    if (touch === null) return;
+    const dx = e.changedTouches[0].clientX - touch;
+    if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
+    touch = null;
+  });
+  d.addEventListener("close", () => {
+    d.remove();
+    if (trigger?.isConnected) trigger.focus();
+  });
+  if (pref("bm-viewer-info", "0") === "1") toggleInfo();
+  init(d);
+  show();
+  d.showModal();
+  $("[data-v=close]", d).focus();
 }
 
 /* ---------- Activity view --------------------------------------------- */

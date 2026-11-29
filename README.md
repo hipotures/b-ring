@@ -92,8 +92,9 @@ bring-moon add ~/Pictures     # --as <ring folder> for another place
 bring-moon open               # web UI: pairing, folders, activity
 ```
 
-Pairing, folders (with a folder picker), sync now and the activity log are
-in the web UI too; it works at desktop and phone widths. `bring-moon status`
+Pairing, folders (with a folder picker), sync now, the activity log and a
+browser for the Ring's files (thumbnails, photo viewer, download) are in the
+web UI too; it works at desktop and phone widths. `bring-moon status`
 prints the state in the terminal. Without the daemon, `bring-moon sync`
 runs once and `bring-moon watch` keeps syncing; only one process syncs at a
 time.

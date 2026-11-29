@@ -31,6 +31,8 @@ use serde_json::json;
 use crate::app::{Activity, App, SyncRun, Transfer, Wake, hostname};
 use crate::dirs;
 
+mod files;
+
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
@@ -88,6 +90,9 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/rename", post(rename_ring))
         .route("/api/rings/{ring}/device-name", post(rename_device))
         .route("/api/activity", get(activity))
+        .route("/api/rings/{ring}/browse", get(files::browse))
+        .route("/api/rings/{ring}/thumbs/{thumb}", get(files::thumb))
+        .route("/api/rings/{ring}/files/{id}/content", get(files::content))
         .route("/api/dirs", get(list_dirs))
         .route("/api/places", get(places))
         .fallback(get(asset))
@@ -139,11 +144,11 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP),
-    );
+    // Thumbnails and Ring files set their own caching and a stricter CSP.
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    h.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(CSP));
     resp
 }
 

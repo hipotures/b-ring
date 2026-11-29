@@ -1,0 +1,459 @@
+//! The Ring's files for the browser: folder listings, thumbnails and file
+//! content with HTTP Range (image preview, download, video seeking).
+//!
+//! Content comes from the local copy when this computer has it (same size as
+//! the index says), otherwise from the Ring in chunks through the engine's
+//! pinned session. The browser never talks to the Ring itself.
+//!
+//! Ring files are untrusted: an HTML or SVG file served from this origin could
+//! run script with the session cookie. So every content response carries
+//! `Content-Security-Policy: sandbox` (opaque origin, no script), and only
+//! images, audio, video and PDFs are sent inline; everything else is an
+//! `application/octet-stream` attachment.
+
+use std::io::SeekFrom;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use bring_uniffi::{Entry, EntryState, FolderSummary, StateCounts};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+use super::{ApiError, ApiResult, Web, blocking};
+
+/// Bytes fetched from the Ring per request when streaming a file.
+const CHUNK: u64 = 4 << 20;
+/// Files per listing page at most.
+const MAX_PAGE: u32 = 500;
+const CONTENT_CSP: &str = "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; \
+                           style-src 'unsafe-inline'";
+
+#[derive(Deserialize)]
+pub(super) struct BrowseQuery {
+    #[serde(default)]
+    dir: String,
+    /// `local`, `synced` or `remote`; all when absent.
+    state: Option<String>,
+    #[serde(default)]
+    offset: u32,
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub(super) struct FileDto {
+    id: i64,
+    name: String,
+    ring_path: String,
+    size: u64,
+    /// Unix seconds.
+    mtime: i64,
+    mime: Option<String>,
+    thumb: Option<String>,
+    /// `local`, `synced` or `remote`.
+    state: &'static str,
+    local_path: Option<String>,
+    upload_pending: bool,
+    last_error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct FolderDto {
+    name: String,
+    path: String,
+    files: u64,
+    bytes: u64,
+}
+
+impl From<FolderSummary> for FolderDto {
+    fn from(f: FolderSummary) -> Self {
+        Self {
+            name: f.name,
+            path: f.path,
+            files: f.files,
+            bytes: f.bytes,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct CountsDto {
+    all: u64,
+    local: u64,
+    synced: u64,
+    remote: u64,
+}
+
+#[derive(Serialize)]
+pub(super) struct BrowseDto {
+    dir: String,
+    folders: Vec<FolderDto>,
+    files: Vec<FileDto>,
+    total_files: u64,
+    /// Files under `dir`, subfolders included, per state (for the filter).
+    counts: CountsDto,
+}
+
+fn state_name(s: EntryState) -> &'static str {
+    match s {
+        EntryState::LocalOnly => "local",
+        EntryState::Synced => "synced",
+        EntryState::RemoteOnly => "remote",
+    }
+}
+
+fn parse_state(s: Option<&str>) -> Result<Option<EntryState>, ApiError> {
+    Ok(match s {
+        None | Some("" | "all") => None,
+        Some("local") => Some(EntryState::LocalOnly),
+        Some("synced") => Some(EntryState::Synced),
+        Some("remote") => Some(EntryState::RemoteOnly),
+        Some(other) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("unknown state {other:?}"),
+            ));
+        }
+    })
+}
+
+impl From<Entry> for FileDto {
+    fn from(e: Entry) -> Self {
+        Self {
+            name: e
+                .ring_path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            id: e.id,
+            size: e.size,
+            mtime: e.mtime_ns.div_euclid(1_000_000_000),
+            mime: e.mime,
+            thumb: e.thumb,
+            state: state_name(e.state),
+            local_path: e.local_path,
+            upload_pending: e.upload_pending,
+            last_error: e.last_error,
+            ring_path: e.ring_path,
+        }
+    }
+}
+
+impl From<StateCounts> for CountsDto {
+    fn from(c: StateCounts) -> Self {
+        Self {
+            all: c.all,
+            local: c.local_only,
+            synced: c.synced,
+            remote: c.remote_only,
+        }
+    }
+}
+
+/// One folder: subfolders, a page of its files (newest first) and counts.
+pub(super) async fn browse(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+    Query(q): Query<BrowseQuery>,
+) -> ApiResult<BrowseDto> {
+    let app = web.app.clone();
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        let state = parse_state(q.state.as_deref())?;
+        let dir = q.dir.trim_matches('/').to_owned();
+        let limit = q.limit.unwrap_or(200).clamp(1, MAX_PAGE);
+        let page =
+            app.moon
+                .browse_dir_for(r.ring_id.clone(), dir.clone(), state, q.offset, limit)?;
+        let counts = app.moon.dir_counts_for(r.ring_id, dir.clone())?;
+        Ok(Json(BrowseDto {
+            dir,
+            folders: page.folders.into_iter().map(FolderDto::from).collect(),
+            files: page.files.into_iter().map(FileDto::from).collect(),
+            total_files: page.total_files,
+            counts: counts.into(),
+        }))
+    })
+    .await
+}
+
+/// A thumbnail from the Ring. Its id is a content hash, so it never changes.
+pub(super) async fn thumb(
+    State(web): State<Arc<Web>>,
+    Path((ring, thumb)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let app = web.app.clone();
+    let bytes = blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        Ok(app.moon.thumbnail_for(r.ring_id, thumb)?)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct ContentQuery {
+    /// Any value: send as an attachment (Save as…).
+    download: Option<String>,
+}
+
+enum Source {
+    Local(std::path::PathBuf),
+    Ring { ring_id: String, file_id: i64 },
+}
+
+/// The whole file or the one byte range asked for.
+pub(super) async fn content(
+    State(web): State<Arc<Web>>,
+    Path((ring, id)): Path<(String, i64)>,
+    Query(q): Query<ContentQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let app = web.app.clone();
+    let (entry, source) = blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        let e = app.moon.entry(id)?;
+        if e.ring_id != r.ring_id {
+            return Err(ApiError(StatusCode::NOT_FOUND, "no such file".into()));
+        }
+        let local = e
+            .local_path
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == e.size));
+        let source = match (local, e.remote_file_id) {
+            (Some(p), _) => Source::Local(p),
+            (None, Some(file_id)) => Source::Ring {
+                ring_id: r.ring_id,
+                file_id,
+            },
+            (None, None) => {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "the local copy is gone and the file is not on the Ring yet".into(),
+                ));
+            }
+        };
+        Ok((e, source))
+    })
+    .await?;
+
+    let size = entry.size;
+    let range = match headers.get(header::RANGE).map(|v| v.to_str().unwrap_or("")) {
+        None => None,
+        Some(v) => match parse_range(v, size) {
+            Some(r) => Some(r),
+            None => {
+                return Ok((
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [(header::CONTENT_RANGE, format!("bytes */{size}"))],
+                )
+                    .into_response());
+            }
+        },
+    };
+    let (start, end) = range.unwrap_or((0, size.saturating_sub(1)));
+    let len = if size == 0 { 0 } else { end - start + 1 };
+
+    let body = match source {
+        Source::Local(path) => {
+            let mut f = tokio::fs::File::open(&path)
+                .await
+                .map_err(|e| ApiError(StatusCode::NOT_FOUND, format!("{}: {e}", path.display())))?;
+            f.seek(SeekFrom::Start(start))
+                .await
+                .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Body::from_stream(tokio_util::io::ReaderStream::new(f.take(len)))
+        }
+        Source::Ring { ring_id, file_id } => {
+            let moon = web.app.moon.clone();
+            let stream = futures_util::stream::try_unfold(start, move |pos| {
+                let moon = moon.clone();
+                let ring_id = ring_id.clone();
+                async move {
+                    if pos > end || len == 0 {
+                        return Ok(None);
+                    }
+                    let n = CHUNK.min(end - pos + 1);
+                    let chunk = tokio::task::spawn_blocking(move || {
+                        moon.read_range_for(ring_id, file_id, pos, n)
+                    })
+                    .await
+                    .map_err(std::io::Error::other)?
+                    .map_err(std::io::Error::other)?;
+                    if chunk.is_empty() {
+                        return Err(std::io::Error::other("the Ring sent no data"));
+                    }
+                    let next = pos + chunk.len() as u64;
+                    Ok::<_, std::io::Error>(Some((Bytes::from(chunk), next)))
+                }
+            });
+            Body::from_stream(stream)
+        }
+    };
+
+    let name = entry.ring_path.rsplit('/').next().unwrap_or("file");
+    let mime = entry.mime.as_deref().unwrap_or("application/octet-stream");
+    let inline = q.download.is_none() && is_inline(mime);
+    let mut resp = Response::new(body);
+    *resp.status_mut() = if range.is_some() {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let h = resp.headers_mut();
+    let ct = if inline {
+        mime
+    } else {
+        "application/octet-stream"
+    };
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(ct).unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if range.is_some() {
+        h.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{size}")).expect("ascii"),
+        );
+    }
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition(inline, name)).expect("ascii"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_CSP),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(resp)
+}
+
+/// Types the browser may show in place. Not SVG or HTML: they can carry script.
+fn is_inline(mime: &str) -> bool {
+    let m = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        m.as_str(),
+        "image/jpeg"
+            | "image/png"
+            | "image/gif"
+            | "image/webp"
+            | "image/avif"
+            | "image/bmp"
+            | "application/pdf"
+            | "text/plain"
+    ) || m.starts_with("video/")
+        || m.starts_with("audio/")
+}
+
+/// `inline`/`attachment` with an ASCII fallback and the UTF-8 name (RFC 6266).
+fn disposition(inline: bool, name: &str) -> String {
+    let kind = if inline { "inline" } else { "attachment" };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut enc = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{enc}")
+}
+
+/// One `bytes=` range within `size`, as inclusive `(start, end)`. `None` if it
+/// is malformed, has several ranges or cannot be satisfied.
+fn parse_range(v: &str, size: u64) -> Option<(u64, u64)> {
+    let spec = v.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || size == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    let (start, end) = if a.is_empty() {
+        let n: u64 = b.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        (size.saturating_sub(n), size - 1)
+    } else {
+        let start: u64 = a.parse().ok()?;
+        let end = if b.is_empty() {
+            size - 1
+        } else {
+            b.parse::<u64>().ok()?.min(size - 1)
+        };
+        (start, end)
+    };
+    (start <= end && start < size).then_some((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(parse_range("bytes=900-", 1000), Some((900, 999)));
+        assert_eq!(parse_range("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(parse_range("bytes=-5000", 1000), Some((0, 999)));
+        assert_eq!(parse_range("bytes=500-5000", 1000), Some((500, 999)));
+        assert_eq!(parse_range("bytes=1000-", 1000), None);
+        assert_eq!(parse_range("bytes=5-1", 1000), None);
+        assert_eq!(parse_range("bytes=0-1,5-6", 1000), None);
+        assert_eq!(parse_range("items=0-1", 1000), None);
+        assert_eq!(parse_range("bytes=0-0", 0), None);
+    }
+
+    #[test]
+    fn only_safe_types_inline() {
+        assert!(is_inline("image/jpeg"));
+        assert!(is_inline("video/mp4"));
+        assert!(is_inline("Image/PNG"));
+        assert!(!is_inline("image/svg+xml"));
+        assert!(!is_inline("text/html"));
+        assert!(!is_inline("application/octet-stream"));
+    }
+
+    #[test]
+    fn disposition_keeps_utf8_names() {
+        assert_eq!(
+            disposition(false, "zdjęcie \"1\".jpg"),
+            "attachment; filename=\"zdj_cie _1_.jpg\"; filename*=UTF-8''zdj%C4%99cie%20%221%22.jpg"
+        );
+    }
+}

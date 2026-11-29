@@ -17,11 +17,13 @@ axum.workspace = true
 bring-core.workspace = true
 bring-uniffi.workspace = true
 clap = { workspace = true, features = ["env"] }
+futures-util.workspace = true
 getrandom.workspace = true
 notify-debouncer-full.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
