@@ -2,7 +2,7 @@
 """Pages through the videos of one bring-moon folder in a headless browser
 and measures how fast each one starts.
 
-    uv run --with playwright python dist/moon-video-bench.py '<folder link>'
+    uv run --with playwright python dist/moon-video-bench.py '<folder link>' ['<login link>']
 
 <folder link> is the address of a folder from the bring-moon web UI, e.g.
 http://127.0.0.1:7690/#/ring/<id>/files/s23u/DCIM/Camera . `bring-moon serve`
@@ -72,7 +72,8 @@ def session_token(home):
             return (d / "session.key").read_text().strip()
         if (d / "web.json").exists():
             return json.loads((d / "web.json").read_text())["token"]
-    sys.exit("no bring-moon session key found (session.key / web.json); is `bring-moon serve` running?")
+    sys.exit("no session key in " + ", ".join(str(d) for d in dirs)
+             + "; paste the login link `serve` printed as the second argument")
 
 
 def pct(xs, p):
@@ -87,6 +88,7 @@ def fmt(x):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("link", help="folder address from the web UI")
+    ap.add_argument("login", nargs="?", help="the login link `serve` printed (…/login?t=…); else session.key is used")
     ap.add_argument("--intervals", default="500,300,200,150", help="click intervals in ms")
     ap.add_argument("--clicks", type=int, default=25, help="clicks per interval")
     ap.add_argument("--watch", type=int, default=5, help="videos watched for 3 s at the end")
@@ -99,7 +101,13 @@ def main():
         sys.exit("expected a folder link like http://127.0.0.1:7690/#/ring/<id>/files/<folder>")
     base = a.link[: a.link.index("#")].rstrip("/")
     hash_ = a.link[a.link.index("#"):].split("?")[0]
-    token = session_token(a.home)
+    if a.login:
+        from urllib.parse import parse_qs, urlparse
+        token = (parse_qs(urlparse(a.login).query).get("t") or [""])[0]
+        if not token:
+            sys.exit("the login link has no ?t=…")
+    else:
+        token = session_token(a.home)
 
     subprocess.run([sys.executable, "-m", "playwright", "install", a.browser], check=True,
                    stdout=subprocess.DEVNULL)
