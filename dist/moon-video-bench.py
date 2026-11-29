@@ -180,6 +180,10 @@ def main():
             raise
         if "/login" in pg.url:
             sys.exit("the daemon refused the session key; was serve started with another --home?")
+        # Debug mode makes the daemon time file requests (until it restarts
+        # or debug is turned off in Settings); this browser profile is
+        # throwaway, the setting does not reach yours.
+        pg.evaluate("localStorage.setItem('bm-debug', '1')")
         pg.goto(base + "/" + hash_)
         pg.wait_for_selector(".bm-tile, .bm-filerow", timeout=30000)
         names = pg.eval_on_selector_all(".bm-tile, .bm-filerow", "els => els.map(e => e.title)")

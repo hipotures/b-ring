@@ -54,19 +54,6 @@ function bytes(n) {
 }
 const num = (n) => new Intl.NumberFormat().format(n);
 
-/* Counts the open bring-moon tabs (all answer on one channel). */
-const tabs = "BroadcastChannel" in window ? new BroadcastChannel("bring-moon-tabs") : null;
-tabs?.addEventListener("message", (e) => { if (e.data === "ping") tabs.postMessage("pong"); });
-function countTabs() {
-  if (!tabs) return Promise.resolve(1);
-  return new Promise((resolve) => {
-    let n = 1;
-    const on = (e) => { if (e.data === "pong") n++; };
-    tabs.addEventListener("message", on);
-    tabs.postMessage("ping");
-    setTimeout(() => { tabs.removeEventListener("message", on); resolve(n); }, 200);
-  });
-}
 const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 
 function ago(secs) {
@@ -657,6 +644,10 @@ const PAGE = 200;
 const SHOWABLE = /^image\/(jpeg|png|gif|webp|avif|bmp)$/;
 const pref = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+/* Debug mode (Settings): playback timing in the viewer, and the daemon
+   times file requests. Kept in this browser; the daemon is told on load. */
+const debugOn = () => pref("bm-debug", "0") === "1";
+const tellDebug = () => api("POST", "/api/debug", { on: debugOn() }).catch(() => {});
 
 const contentUrl = (ringId, f, download = false) => `/api/rings/${ringId}/files/${f.id}/content${download ? "?download=1" : ""}`;
 const thumbUrl = (ringId, f) => (f.thumb ? `/api/rings/${ringId}/thumbs/${f.thumb}` : null);
@@ -964,10 +955,12 @@ function viewer(ringId, files, start, more) {
     });
   }
 
-  /* Start time and stalls of the current player, shown in Details. */
+  /* Debug only (Settings): start time, steps and stalls of the current
+     player, shown in Details. */
   let playback = null;
   function watchPlayback(m, f) {
-    const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null, meta: null, url: new URL(contentUrl(ringId, f), location.href).href, memory: memory.has(f.id) };
+    if (!debugOn()) return;
+    const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null, meta: null, url: new URL(contentUrl(ringId, f), location.href).href };
     m.addEventListener("loadedmetadata", () => { pb.meta = performance.now() - pb.t0; }, { once: true });
     // When each step of the start happened, and how long the page itself was
     // busy (a timer that fires late means the tab's main thread was blocked).
@@ -988,9 +981,7 @@ function viewer(ringId, files, start, more) {
       const now = performance.now();
       if (pb.start === null) {
         pb.start = now - pb.t0;
-        if (pb.start >= 500 && !pb.memory) serverTiming(pb, f).then(paint);
-        // The details probe reads the same file; let the video start first.
-        if (!$("#vw-info", d).hidden) loadMedia(f);
+        if (pb.start >= 500) serverTiming(pb, f).then(paint);
       }
       if (pb.since !== null) { pb.stalled += now - pb.since; pb.since = null; }
       paint();
@@ -999,14 +990,13 @@ function viewer(ringId, files, start, more) {
       if (pb.start === null || pb.since !== null) return;
       pb.stalls++; pb.since = performance.now(); paint();
     });
-    m.addEventListener("error", () => { if (!$("#vw-info", d).hidden) loadMedia(f); }, { once: true });
   }
   const browserName = () => (/Firefox\//.test(navigator.userAgent) ? "Firefox" : /Edg\//.test(navigator.userAgent) ? "Edge" : /Chrome\//.test(navigator.userAgent) ? "Chrome" : "browser");
   const ms = (x) => (x < 1000 ? `${Math.round(x)} ms` : `${(x / 1000).toFixed(1)} s`);
   function playbackText(pb) {
     if (pb.start === null) return "starting…";
     const stall = pb.stalls ? ` · ${pb.stalls} stall${pb.stalls > 1 ? "s" : ""} (${ms(pb.stalled + (pb.since !== null ? performance.now() - pb.since : 0))})` : " · no stalls";
-    return `started in ${ms(pb.start)}${pb.memory ? " from memory" : ""}${stall}${pb.start >= 500 ? ` (${timeline(pb)})` : ""}`;
+    return `started in ${ms(pb.start)}${stall}${pb.start >= 500 ? ` (${timeline(pb)})` : ""}`;
   }
   /* The daemon's view of this file's requests (same clock as the page):
      when each reached it and when its first bytes went out. */
@@ -1014,81 +1004,36 @@ function viewer(ringId, files, start, more) {
     try {
       const res = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/timing`);
       const click = performance.timeOrigin + pb.t0;
-      const mine = res.file.filter((r) => r.arrived >= click - 50 && r.client === "browser");
-      pb.server = mine.map((r) => `daemon got ${r.range || "request"} at ${ms(r.arrived - click)}, sent ${r.first_byte != null ? ms(r.arrived - click + r.first_byte) : "-"}`);
-      pb.earlier = res.file.filter((r) => r.arrived < click - 50 && r.client === "browser").length;
-      // What was still open at the daemon while this video's request waited.
-      const got = mine[0]?.arrived;
-      if (got !== undefined && got - click > 300) {
-        const short = (path) => path.replace(/^\/api\/rings\/[^/]+\//, "").replace(/^files\//, "file ");
-        const open = res.all.filter((r) => r.arrived < got - 1 && (r.ended === null || r.ended > click + 100) && r.path !== mine[0].path);
-        pb.blockers = `${open.length} other request${open.length === 1 ? "" : "s"} open while it waited` + (open.length ? ": " + open.slice(0, 8).map((r) =>
-          `${short(r.path)}${r.range ? ` ${r.range}` : ""} (${ms(Math.max(0, r.arrived - click))}–${r.ended === null ? "still open" : ms(r.ended - click)})`).join("; ") : "");
-      }
-      pb.tabs = await countTabs();
+      pb.server = res.filter((r) => r.arrived >= click - 50 && r.client === "browser")
+        .map((r) => `daemon got ${r.range || "request"} at ${ms(r.arrived - click)}, sent ${r.first_byte != null ? ms(r.arrived - click + r.first_byte) : "-"}`);
     } catch { pb.server = ["daemon timing unavailable"]; }
   }
-  /* Where a slow start went: waiting for a free connection to the daemon
-     (browsers open at most 6 per server), the daemon/Ring, or decoding. */
+  /* Where a slow start went: the browser holding the request, the daemon
+     or Ring, or the browser's own media steps (with how long the page's
+     main thread was blocked meanwhile). */
   function timeline(pb) {
     const parts = [browserName()];
-    if (pb.memory) {
-      parts.push(...pb.steps, `page busy up to ${ms(Math.max(0, pb.busy))} at a time`);
-      return parts.join(", ");
-    }
     const e = performance.getEntriesByName(pb.url).find((x) => x.startTime >= pb.t0 - 50);
     if (e && e.requestStart > 0) {
       parts.push(`queued ${ms(e.requestStart - e.startTime)}`);
       if (e.responseStart > 0) parts.push(`first byte ${ms(e.responseStart - pb.t0)}`);
     }
-    if (pb.meta !== null) parts.push(`metadata ${ms(pb.meta)}`);
-    if (pb.server) parts.push(...pb.server, `${pb.earlier} earlier requests for this file`);
-    if (pb.blockers) parts.push(pb.blockers);
-    if (pb.steps.length) parts.push(`steps: ${pb.steps.join(", ")}`, `page busy up to ${ms(Math.max(0, pb.busy))} at a time`);
-    if (pb.tabs > 1) parts.push(`${pb.tabs} bring-moon tabs open (they share 6 connections)`);
+    if (pb.server) parts.push(...pb.server);
+    parts.push(`steps: ${pb.steps.join(", ")}`, `page busy up to ${ms(Math.max(0, pb.busy))} at a time`);
     return parts.join(", ");
   }
 
   /* Warm the start of the next videos on the Ring (the daemon keeps file
      starts in memory), so paging through videos starts them faster. */
   const warmed = new Set();
-  /* The next videos are downloaded whole into this tab's memory while the
-     current one plays, and start from there: no request at all when
-     paging, so nothing can wait for one of the browser's connections.
-     Bigger files only get their start read ahead (into the daemon's cache). */
-  const MEM_MAX = 32 * 1024 * 1024; // per file
-  const MEM_KEEP = 6;               // files kept
-  const memory = new Map();         // id -> blob: URL, oldest first
-  const pending = new Map();        // id -> AbortController
-  const ahead = (from) => files.slice(from + 1, from + 4)
-    .filter((n) => n && !n.local_path && ["video", "audio"].includes(kind(n)));
-  function pruneAhead(from) {
-    const want = new Set(ahead(from).map((n) => n.id));
-    for (const [id, c] of pending) if (!want.has(id)) { c.abort(); pending.delete(id); }
-  }
-  function remember(id, url) {
-    memory.set(id, url);
-    for (const [old, u] of memory) {
-      if (memory.size <= MEM_KEEP) break;
-      if (files[i]?.id === old) continue;
-      memory.delete(old); URL.revokeObjectURL(u);
+  function warmNext() {
+    for (const n of files.slice(i + 1, i + 3)) {
+      if (!n || warmed.has(n.id) || n.local_path || !["video", "audio"].includes(kind(n))) continue;
+      warmed.add(n.id);
+      fetch(contentUrl(ringId, n), { headers: { Range: "bytes=0-262143" }, credentials: "same-origin" })
+        .then((r) => r.arrayBuffer()).catch(() => warmed.delete(n.id));
     }
   }
-  function prefetchNext() {
-    pruneAhead(i);
-    for (const n of ahead(i)) {
-      if (memory.has(n.id) || pending.has(n.id) || warmed.has(n.id)) continue;
-      const c = new AbortController();
-      pending.set(n.id, c);
-      const whole = n.size <= MEM_MAX;
-      fetch(contentUrl(ringId, n), { headers: whole ? {} : { Range: "bytes=0-262143" }, credentials: "same-origin", signal: c.signal })
-        .then((r) => { if (!r.ok) throw new Error(r.status); return whole ? r.blob() : r.arrayBuffer(); })
-        .then((b) => { if (whole) remember(n.id, URL.createObjectURL(b)); else warmed.add(n.id); })
-        .catch(() => {})
-        .finally(() => { if (pending.get(n.id) === c) pending.delete(n.id); });
-    }
-  }
-  const mediaSrc = (f) => memory.get(f.id) || contentUrl(ringId, f);
 
   /* The previous picture (or the last frame of the previous video) stays on
      screen until the next one has something to show, so paging does not
@@ -1173,7 +1118,7 @@ function viewer(ringId, files, start, more) {
       });
       // Some codecs (e.g. HEVC in Firefox) load with sound but no picture.
       v.addEventListener("loadedmetadata", () => { if (!v.videoWidth) { stopMedia(); cannot(); } }, { once: true });
-      v.src = mediaSrc(f);
+      v.src = contentUrl(ringId, f);
     } else if ((f.mime || "").startsWith("audio/")) {
       for (const e of old) e.remove();
       stage.innerHTML = `<div class="bm-viewer__card"><span class="bm-viewer__cardicon">${filePlaceholder(f, "tm-icon--lg")}</span>
@@ -1182,16 +1127,24 @@ function viewer(ringId, files, start, more) {
       keepVolume(a);
       watchPlayback(a, f);
       a.addEventListener("error", () => fallback(f, "This browser cannot play this audio file. Download to listen."), { once: true });
-      a.src = mediaSrc(f);
+      a.src = contentUrl(ringId, f);
     } else {
       fallback(f, "No preview for this type of file.");
     }
     renderInfo(f);
     if (!d.contains(document.activeElement)) stage.focus({ preventScroll: true });
-    pruneAhead(i);
+    // After the current video starts, so the two do not compete.
     const player = $("video, audio", stage);
-    if (player) player.addEventListener("playing", () => { if (files[i] === f) prefetchNext(); }, { once: true });
-    else prefetchNext();
+    if (player) {
+      const begun = () => {
+        if (files[i] !== f) return;
+        started = f.id;
+        warmNext();
+        if (!$("#vw-info", d).hidden) loadMedia(f);
+      };
+      player.addEventListener("playing", begun, { once: true });
+      player.addEventListener("error", begun, { once: true });
+    } else warmNext();
     // Warm the cache for the next picture.
     const n = files[i + 1];
     if (n && kind(n) === "image" && SHOWABLE.test(n.mime || "")) new Image().src = contentUrl(ringId, n);
@@ -1217,18 +1170,33 @@ function viewer(ringId, files, start, more) {
       <a class="tm-btn tm-btn--primary" href="${contentUrl(ringId, f, true)}" download="${esc(f.name)}">${icon("download", "tm-icon--sm")}Download · ${bytes(f.size)}</a></div>`;
   }
 
+  /* Details: the basics, and everything else under "Advanced" (a
+     checkbox, remembered). Debug mode adds where the file is on this
+     computer and the playback timing. */
+  const copyable = (v, copyAs) => `<span class="bm-copyval" role="button" tabindex="0" title="Copy"${copyAs ? ` data-copy="${esc(copyAs)}"` : ""}>${esc(v)}</span>`;
   function renderInfo(f) {
+    const media = ["video", "audio"].includes(kind(f));
+    const adv = pref("bm-info-advanced", "0") === "1";
     $("#vw-info", d).innerHTML = `<h2 class="tm-label">Details</h2><dl class="bm-kv bm-kv--stack">
-      <dt>Name</dt><dd class="tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(f.name)}</span></dd>
-      <dt>On the Ring</dt><dd class="tm-mono tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(f.ring_path)}</span></dd>
-      <dt>Size</dt><dd class="tm-num">${bytes(f.size)} (${num(f.size)} B)</dd>
+      <dt>Name</dt><dd class="tm-wrap-anywhere">${copyable(f.name)}</dd>
+      <dt>Size</dt><dd class="tm-num">${bytes(f.size)}</dd>
+      ${media ? `<dt>Duration</dt><dd class="tm-num" id="vw-duration">…</dd>` : ""}
       <dt>Modified</dt><dd>${esc(new Date(f.mtime * 1000).toLocaleString())}</dd>
       <dt>Type</dt><dd class="tm-mono">${esc(f.mime || "unknown")}</dd>
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
-      <dt>On this computer</dt><dd class="tm-mono tm-wrap-anywhere">${f.local_path ? `<span class="bm-copyval" role="button" tabindex="0" title="Copy" data-copy="${esc(f.local_path)}">${esc(tilde(f.local_path))}</span>` : '<span class="tm-muted">no copy</span>'}</dd>
       ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
-      ${["video", "audio"].includes(kind(f)) ? `<dt>Playback</dt><dd class="tm-mono" id="vw-playback">${playback && playback.id === f.id ? playbackText(playback) : "starting…"}</dd>` : ""}
-    </dl><div id="vw-media"></div>`;
+      ${debugOn() ? `<dt>On this computer</dt><dd class="tm-mono tm-wrap-anywhere">${f.local_path ? copyable(tilde(f.local_path), f.local_path) : '<span class="tm-muted">no copy</span>'}</dd>
+        ${media ? `<dt>Playback</dt><dd class="tm-mono" id="vw-playback">${playback && playback.id === f.id ? playbackText(playback) : "starting…"}</dd>` : ""}` : ""}
+    </dl>
+    <label class="bm-switchrow bm-mt"><input type="checkbox" id="vw-adv" ${adv ? "checked" : ""}><span>Advanced</span></label>
+    <div id="vw-advanced" ${adv ? "" : "hidden"}><dl class="bm-kv bm-kv--stack">
+      <dt>On the Ring</dt><dd class="tm-mono tm-wrap-anywhere">${copyable(f.ring_path)}</dd>
+      <dt>Bytes</dt><dd class="tm-num">${num(f.size)} B</dd></dl><div id="vw-media"></div></div>
+    <div id="vw-copy"></div>`;
+    $("#vw-adv", d).addEventListener("change", (e) => {
+      setPref("bm-info-advanced", e.target.checked ? "1" : "0");
+      $("#vw-advanced", d).hidden = !e.target.checked;
+    });
     if (!$("#vw-info", d).hidden) mediaWhenReady(f);
   }
 
@@ -1236,10 +1204,11 @@ function viewer(ringId, files, start, more) {
      is open; kept per file for this viewer. */
   const mediaCache = new Map();
   let probeAbort = null;
+  let started = null; // id of the file whose player has started (or failed)
   // A playing video's probe waits for its start (see watchPlayback).
   function mediaWhenReady(f) {
     const playing = ["video", "audio"].includes(kind(f)) && $("video, audio", stage);
-    if (!playing || (playback && playback.id === f.id && playback.start !== null) || mediaCache.has(f.id)) loadMedia(f);
+    if (!playing || started === f.id || mediaCache.has(f.id)) loadMedia(f);
     else { const box = $("#vw-media", d); if (box && box.dataset.id !== String(f.id)) box.innerHTML = `<p class="tm-meta">Details after the start…</p>`; }
   }
   async function loadMedia(f) {
@@ -1247,7 +1216,8 @@ function viewer(ringId, files, start, more) {
     if (!box || box.dataset.id === String(f.id)) return;
     box.dataset.id = String(f.id);
     const k = kind(f);
-    if (k === "file") { box.innerHTML = copyBar(); return; }
+    $("#vw-copy", d).innerHTML = copyBar();
+    if (k === "file") return;
     box.innerHTML = `<p class="tm-meta">Reading ${k} details…</p>`;
     let m = mediaCache.get(f.id);
     if (!m) {
@@ -1262,11 +1232,15 @@ function viewer(ringId, files, start, more) {
       }
     }
     if (files[i] !== f || box.dataset.id !== String(f.id)) return;
-    const sections = (m.sections || []).map((s) => `<h2 class="tm-label">${esc(s.title)}</h2><dl class="bm-kv bm-kv--stack">
+    // Duration goes to the basics; the rest stays under Advanced.
+    const dur = $("#vw-duration", d);
+    const duration = (m.sections || []).flatMap((s) => s.rows).find((r) => r.label === "Duration");
+    if (dur) dur.textContent = duration ? duration.value : "unknown";
+    const sections = (m.sections || []).map((s) => ({ ...s, rows: s.rows.filter((r) => r.label !== "Duration") })).filter((s) => s.rows.length).map((s) => `<h2 class="tm-label">${esc(s.title)}</h2><dl class="bm-kv bm-kv--stack">
       ${s.rows.map((r) => `<dt>${esc(r.label)}</dt><dd class="tm-mono tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>`).join("");
     const note = m.error ? `<p class="tm-meta">${esc(m.error)}</p>`
       : m.available === false ? `<p class="tm-meta">Install ffmpeg (ffprobe) for codec, resolution and duration.</p>` : "";
-    box.innerHTML = sections + note + copyBar();
+    box.innerHTML = sections + note;
   }
   const copyBar = () => `<button type="button" class="tm-btn tm-btn--sm bm-copyall">${icon("copy", "tm-icon--sm")}<span>Copy details</span></button>`;
 
@@ -1358,27 +1332,7 @@ function viewer(ringId, files, start, more) {
     if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
     touch = null;
   });
-  /* A viewer in a background tab gives its connection back (browsers share
-     6 per server across all tabs) and resumes where it was. */
-  let parked = null;
-  const onVisibility = () => {
-    const m = $("video, audio", stage);
-    if (document.hidden) {
-      if (!m || !m.getAttribute("src")) return;
-      parked = { m, src: m.getAttribute("src"), time: m.currentTime, play: !m.paused };
-      m.pause(); m.removeAttribute("src"); m.load();
-    } else if (parked) {
-      const p = parked; parked = null;
-      if (!p.m.isConnected) return;
-      p.m.addEventListener("loadedmetadata", () => { p.m.currentTime = p.time; if (p.play) p.m.play().catch(() => {}); }, { once: true });
-      p.m.src = p.src;
-    }
-  };
-  document.addEventListener("visibilitychange", onVisibility);
   d.addEventListener("close", () => {
-    document.removeEventListener("visibilitychange", onVisibility);
-    for (const c of pending.values()) c.abort();
-    for (const u of memory.values()) URL.revokeObjectURL(u);
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("keyup", onKeyUp, true);
     stopMedia();
@@ -1570,6 +1524,10 @@ function settingsView() {
         <div class="tm-panel__body bm-stack">
           <label class="bm-switchrow"><input type="checkbox" class="tm-switch" role="switch" id="autostart"><span>Start bring-moon when I log in</span></label>
           <p class="tm-meta" id="autostart-meta"></p></div></section>
+      <section class="tm-panel" aria-labelledby="h-debug"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-debug">Debug</h2></header>
+        <div class="tm-panel__body bm-stack">
+          <label class="bm-switchrow"><input type="checkbox" class="tm-switch" role="switch" id="debug" ${debugOn() ? "checked" : ""}><span>Measure playback</span></label>
+          <p class="tm-meta">Shows in the viewer's details how long each video took to start and where the time went, and where a file is on this computer. Saved in this browser only.</p></div></section>
       <section class="tm-panel" aria-labelledby="h-about"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-about">About</h2></header>
         <div class="tm-panel__body"><dl class="bm-kv">
           <dt>Daemon</dt><dd class="tm-mono">bring-moon ${esc(s.version)}</dd>
@@ -1581,6 +1539,7 @@ function settingsView() {
         <p class="tm-meta bm-mt">The daemon does the uploads; closing this page does not stop them. After a restart the daemon prints a new link (or run <span class="tm-mono">bring-moon open</span>).</p></div></section>`;
       main.append(root);
       $("#theme", root).addEventListener("change", (e) => window.bmTheme.set(e.target.value));
+      $("#debug", root).addEventListener("change", (e) => { setPref("bm-debug", e.target.checked ? "1" : "0"); tellDebug(); });
       const sw = $("#autostart", root);
       const showStart = (st) => {
         sw.checked = st.enabled;
@@ -1625,6 +1584,7 @@ async function start() {
       await new Promise((r) => setTimeout(r, Math.min(10000, 1000 * (i + 1))));
     }
   }
+  if (debugOn()) tellDebug();
   try { state.history = await api("GET", "/api/activity"); } catch { /* empty */ }
   state.historyAt = Math.max(0, ...state.status.rings.map((r) => r.last_sync?.at || 0));
   route();

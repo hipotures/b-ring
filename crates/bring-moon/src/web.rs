@@ -106,6 +106,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/files/{id}/content", get(files::content))
         .route("/api/rings/{ring}/files/{id}/media", get(media::media))
         .route("/api/rings/{ring}/files/{id}/timing", get(timing))
+        .route("/api/debug", post(debug_set))
         .route("/api/dirs", get(list_dirs))
         .route("/api/places", get(places))
         .route("/api/autostart", get(autostart_get).post(autostart_set))
@@ -119,12 +120,24 @@ pub fn router(web: Arc<Web>) -> Router {
 /// Requests slower than this are logged, to find what makes the UI lag.
 pub(super) const SLOW: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// API requests whose response is still being sent: path and start. Browsers
-/// open at most 6 connections per server, so when a file request arrives
-/// while several are open, the log names them (they kept it waiting).
-static OPEN: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>> =
-    std::sync::Mutex::new(Vec::new());
+/// Debug mode (Settings in the web UI): only then are file requests timed
+/// for the viewer's Playback row. Off after every start.
+static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Deserialize)]
+struct DebugSet {
+    on: bool,
+}
+
+/// `POST /api/debug {"on": bool}`: the page turns timing on or off.
+async fn debug_set(Json(b): Json<DebugSet>) -> Json<serde_json::Value> {
+    DEBUG.store(b.on, std::sync::atomic::Ordering::Relaxed);
+    if !b.on {
+        RECENT.lock().expect("timings").clear();
+    }
+    Json(serde_json::json!({ "on": b.on }))
+}
 
 /// The last file requests with wall-clock times, for the viewer's Playback
 /// row: browser and daemon share the clock, so the page can tell how long
@@ -133,11 +146,10 @@ static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 pub(super) struct Timing {
     #[serde(skip)]
     id: u64,
+    #[serde(skip)]
     path: String,
-    /// Unix ms when the request reached the daemon, and when its response
-    /// was finished or dropped (None while open).
+    /// Unix ms when the request reached the daemon.
     arrived: f64,
-    ended: Option<f64>,
     /// ms from arrival to the response head and to the first body bytes.
     head: Option<f64>,
     first_byte: Option<f64>,
@@ -167,64 +179,18 @@ fn timing_update(id: u64, f: impl FnOnce(&mut Timing)) {
 }
 
 /// `GET /api/rings/{ring}/files/{id}/timing`: the recent requests for the
-/// file's content, and every API request of the last minute (to see what
-/// held the browser's connections while one waited).
-async fn timing(Path((_ring, id)): Path<(String, i64)>) -> Json<serde_json::Value> {
+/// file's content (debug mode only; empty otherwise).
+async fn timing(Path((_ring, id)): Path<(String, i64)>) -> Json<Vec<Timing>> {
     let suffix = format!("/files/{id}/content");
-    let since = now_ms() - 60_000.0;
-    let recent = RECENT.lock().expect("timings");
-    let file: Vec<&Timing> = recent
-        .iter()
-        .filter(|t| t.path.ends_with(&suffix))
-        .collect();
-    let all: Vec<&Timing> = recent
-        .iter()
-        .filter(|t| t.ended.is_none_or(|e| e >= since) && !t.path.ends_with("/timing"))
-        .collect();
-    Json(serde_json::json!({ "file": file, "all": all }))
-}
-
-struct OpenGuard(u64);
-impl Drop for OpenGuard {
-    fn drop(&mut self) {
-        let end = now_ms();
-        timing_update(self.0, |t| t.ended = Some(end));
-        OPEN.lock()
-            .expect("open requests")
-            .retain(|o| o.0 != self.0);
-    }
-}
-
-fn track_open(path: &str) -> OpenGuard {
-    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut open = OPEN.lock().expect("open requests");
-    // Only worth a line when something could hold the browser's
-    // connections: 6 open (the per-server limit) or one open over a second.
-    let now = std::time::Instant::now();
-    let held = open.len() >= 6
-        || open
+    Json(
+        RECENT
+            .lock()
+            .expect("timings")
             .iter()
-            .any(|(_, _, t)| now - *t > std::time::Duration::from_secs(1));
-    if path.ends_with("/content") && held {
-        let list: Vec<String> = open
-            .iter()
-            .map(|(_, p, t)| {
-                format!(
-                    "{} ({} ms)",
-                    p.trim_start_matches("/api/rings/"),
-                    (now - *t).as_millis()
-                )
-            })
-            .collect();
-        eprintln!(
-            "bring-moon: {} requests still open when {} arrived: {}",
-            open.len(),
-            path.trim_start_matches("/api/rings/"),
-            list.join(", ")
-        );
-    }
-    open.push((id, path.to_owned(), std::time::Instant::now()));
-    OpenGuard(id)
+            .filter(|t| t.path.ends_with(&suffix))
+            .cloned()
+            .collect(),
+    )
 }
 
 async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Response {
@@ -250,11 +216,10 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
     let path = req.uri().path().to_owned();
     let method = req.method().clone();
     let started = std::time::Instant::now();
-    let mut resp = if authed && path.starts_with("/api/") {
-        // Open until the whole body is sent or the browser drops it.
-        let open = track_open(&path);
-        let id = open.0;
-        let file = path.ends_with("/content");
+    let timed =
+        authed && path.ends_with("/content") && DEBUG.load(std::sync::atomic::Ordering::Relaxed);
+    let mut resp = if timed {
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
             let h = |n: header::HeaderName| {
                 req.headers()
@@ -264,7 +229,7 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
                     .to_owned()
             };
             let mut recent = RECENT.lock().expect("timings");
-            if recent.len() >= 1000 {
+            if recent.len() >= 300 {
                 recent.pop_front();
             }
             let agent = h(header::USER_AGENT);
@@ -272,7 +237,6 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
                 id,
                 path: path.clone(),
                 arrived: now_ms(),
-                ended: None,
                 head: None,
                 first_byte: None,
                 range: h(header::RANGE),
@@ -284,13 +248,10 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
             });
         }
         let (parts, body) = next.run(req).await.into_parts();
-        if file {
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            timing_update(id, |t| t.head = Some(ms));
-        }
-        let mut first = file;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        timing_update(id, |t| t.head = Some(ms));
+        let mut first = true;
         let body = futures_util::StreamExt::map(body.into_data_stream(), move |chunk| {
-            let _ = &open;
             if first {
                 first = false;
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
