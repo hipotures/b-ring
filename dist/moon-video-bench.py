@@ -170,7 +170,12 @@ def main():
             b = getattr(p, a.browser).launch(headless=not a.show)
         ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
         pg = ctx.new_page()
-        pg.goto(f"{base}/login?t={token}")
+        try:
+            pg.goto(f"{base}/login?t={token}")
+        except Exception as e:
+            if "CONNECTION_REFUSED" in str(e) or "NS_ERROR_CONNECTION_REFUSED" in str(e):
+                sys.exit(f"nothing listens on {base}: start `bring-moon serve` first (in another terminal)")
+            raise
         if "/login" in pg.url:
             sys.exit("the daemon refused the session key; was serve started with another --home?")
         pg.goto(base + "/" + hash_)
