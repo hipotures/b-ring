@@ -1,0 +1,327 @@
+//! The web UI in its own browser window.
+//!
+//! An everyday browser profile (hundreds of tabs, extensions) can make video
+//! starts take seconds, while the same browser with a clean profile starts
+//! them in under 100 ms. So `serve --open` and `open` start an installed
+//! browser on a profile of its own under the data directory: an app window
+//! without tabs or address bar (Chromium family), or a separate Firefox
+//! instance. The profile is kept, so the sign-in cookie and the UI settings
+//! in `localStorage` (theme, layout, filters) survive restarts.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// First window size; afterwards the browser remembers what the user chose.
+const WIDTH: u32 = 1400;
+const HEIGHT: u32 = 900;
+
+/// The browsers `--browser` can name, with where they are looked for.
+const BROWSERS: &[(&str, Kind, &[&str])] = &[
+    (
+        "firefox",
+        Kind::Firefox,
+        &[
+            "firefox",
+            "firefox-esr",
+            "/Applications/Firefox.app/Contents/MacOS/firefox",
+        ],
+    ),
+    (
+        "chrome",
+        Kind::Chromium,
+        &[
+            "google-chrome-stable",
+            "google-chrome",
+            "/opt/google/chrome/chrome",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ],
+    ),
+    (
+        "chromium",
+        Kind::Chromium,
+        &[
+            "chromium",
+            "chromium-browser",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ],
+    ),
+    (
+        "brave",
+        Kind::Chromium,
+        &[
+            "brave-browser",
+            "brave",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ],
+    ),
+    (
+        "edge",
+        Kind::Chromium,
+        &[
+            "microsoft-edge-stable",
+            "microsoft-edge",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ],
+    ),
+    (
+        "vivaldi",
+        Kind::Chromium,
+        &[
+            "vivaldi-stable",
+            "vivaldi",
+            "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+        ],
+    ),
+];
+
+/// Names accepted by `--browser` besides a program path.
+pub const NAMES: &str = "firefox (default), chrome, chromium, brave, edge, vivaldi, default (the desktop's default browser, your own profile), none (only print the link)";
+
+/// Which browser `--browser` asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// One of [`BROWSERS`] by name; Firefox when not given.
+    Named(&'static str),
+    /// The desktop's default browser with the user's own profile.
+    Default,
+    /// Do not open anything; `serve` only prints the link.
+    None,
+    /// This program, treated as Chromium unless its name says Firefox.
+    Path(PathBuf),
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Self::Named("firefox")
+    }
+}
+
+impl std::str::FromStr for Choice {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        let alias = match s.to_lowercase().as_str() {
+            "google-chrome" => "chrome".to_owned(),
+            "msedge" | "microsoft-edge" => "edge".to_owned(),
+            other => other.to_owned(),
+        };
+        if let Some((n, _, _)) = BROWSERS.iter().find(|(n, _, _)| *n == alias) {
+            return Ok(Self::Named(n));
+        }
+        Ok(match alias.as_str() {
+            "default" => Self::Default,
+            "none" | "no" | "off" => Self::None,
+            _ if s.contains('/') => Self::Path(PathBuf::from(s)),
+            _ => return Err(format!("unknown browser {s:?}; use {NAMES}, or a path")),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Chromium,
+    Firefox,
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    if p.is_absolute() {
+        return p.is_file().then(|| p.to_owned());
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|c| c.is_file())
+}
+
+fn kind_of(p: &Path) -> Kind {
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name.contains("firefox") || name.contains("librewolf") || name.contains("waterfox") {
+        Kind::Firefox
+    } else {
+        Kind::Chromium
+    }
+}
+
+/// The program for `choice`, its kind, and the profile folder name.
+fn pick(choice: &Choice) -> Result<(PathBuf, Kind, String), String> {
+    match choice {
+        Choice::Named(name) => {
+            let (_, kind, paths) = BROWSERS.iter().find(|(n, _, _)| n == name).expect("known");
+            paths
+                .iter()
+                .find_map(|p| which(p))
+                .map(|p| (p, *kind, format!("browser-{name}")))
+                .ok_or_else(|| {
+                    let found: Vec<&str> = BROWSERS
+                        .iter()
+                        .filter(|(_, _, ps)| ps.iter().any(|p| which(p).is_some()))
+                        .map(|(n, _, _)| *n)
+                        .collect();
+                    format!(
+                        "{name} is not installed (found: {}); pick another with --browser",
+                        if found.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            found.join(", ")
+                        }
+                    )
+                })
+        }
+        Choice::Path(p) => {
+            let bin =
+                which(&p.to_string_lossy()).ok_or_else(|| format!("{} not found", p.display()))?;
+            let kind = kind_of(&bin);
+            Ok((bin, kind, "browser-custom".into()))
+        }
+        Choice::Default | Choice::None => unreachable!("no own window"),
+    }
+}
+
+/// Command-line arguments for `kind` on `profile`. `first` is true when the
+/// profile does not exist yet (then the window gets its first size).
+fn args(kind: Kind, url: &str, profile: &Path, first: bool) -> Vec<String> {
+    let profile = profile.to_string_lossy().into_owned();
+    match kind {
+        Kind::Chromium => {
+            let mut a = vec![
+                format!("--user-data-dir={profile}"),
+                format!("--app={url}"),
+                "--no-first-run".into(),
+                "--no-default-browser-check".into(),
+            ];
+            if first {
+                a.push(format!("--window-size={WIDTH},{HEIGHT}"));
+            }
+            a
+        }
+        // Firefox keeps one instance per profile: a second `open` adds a
+        // window to the bring-moon instance and never touches the user's
+        // everyday Firefox, which runs on another profile.
+        Kind::Firefox => vec![
+            "--profile".into(),
+            profile,
+            "--new-window".into(),
+            url.into(),
+        ],
+    }
+}
+
+/// Firefox settings for the bring-moon profile: no welcome pages, no
+/// default-browser question, and the last window size kept.
+const USER_JS: &str = r#"user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("startup.homepage_welcome_url", "");
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("browser.tabs.warnOnClose", false);
+"#;
+
+/// Firefox has no window-size flag for normal windows; its saved window
+/// state is seeded instead (only for a new profile).
+fn firefox_size() -> String {
+    format!(
+        r#"{{"chrome://browser/content/browser.xhtml":{{"main-window":{{"width":"{WIDTH}","height":"{HEIGHT}","sizemode":"normal"}}}}}}"#
+    )
+}
+
+/// Opens `url` as `choice` says: a window of the named browser on its own
+/// profile under `data_dir`, the default browser, or nothing. Returns what
+/// was started, for the log.
+pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<String, String> {
+    match choice {
+        Choice::None => return Ok("nothing (--browser none)".into()),
+        Choice::Default => {
+            return default_browser(url).map(|()| "the default browser".into());
+        }
+        _ => {}
+    }
+    let (bin, kind, dir) = pick(choice)?;
+    let profile = data_dir.join(dir);
+    let first = !profile.exists();
+    std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+    if kind == Kind::Firefox {
+        let _ = std::fs::write(profile.join("user.js"), USER_JS);
+        if first {
+            let _ = std::fs::write(profile.join("xulstore.json"), firefox_size());
+        }
+    }
+    spawn(Command::new(&bin).args(args(kind, url, &profile, first)))
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
+    Ok(format!(
+        "{} with its own profile in {}",
+        bin.display(),
+        profile.display()
+    ))
+}
+
+fn default_browser(url: &str) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    spawn(Command::new(opener).arg(url)).map_err(|e| format!("{opener}: {e}"))
+}
+
+/// Starts the browser detached: its own process group, so Ctrl+C on
+/// `serve` does not close the window, and no output in the daemon log.
+fn spawn(cmd: &mut Command) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chromium_app_window_sized_only_first_time() {
+        let p = Path::new("/d/browser");
+        let a = args(Kind::Chromium, "http://x/login?t=1", p, true);
+        assert!(a.contains(&"--app=http://x/login?t=1".to_owned()));
+        assert!(a.contains(&"--user-data-dir=/d/browser".to_owned()));
+        assert!(a.iter().any(|s| s.starts_with("--window-size=")));
+        let a = args(Kind::Chromium, "http://x/", p, false);
+        assert!(!a.iter().any(|s| s.starts_with("--window-size=")));
+    }
+
+    #[test]
+    fn firefox_own_profile_url_last() {
+        let a = args(Kind::Firefox, "http://x/", Path::new("/d/ff"), true);
+        assert_eq!(a, ["--profile", "/d/ff", "--new-window", "http://x/"]);
+        let v: serde_json::Value = serde_json::from_str(&firefox_size()).unwrap();
+        assert_eq!(
+            v["chrome://browser/content/browser.xhtml"]["main-window"]["width"],
+            "1400"
+        );
+    }
+
+    #[test]
+    fn choice_parses() {
+        assert_eq!(Choice::default(), Choice::Named("firefox"));
+        assert_eq!("Chrome".parse::<Choice>().unwrap(), Choice::Named("chrome"));
+        assert_eq!(
+            "google-chrome".parse::<Choice>().unwrap(),
+            Choice::Named("chrome")
+        );
+        assert_eq!("brave".parse::<Choice>().unwrap(), Choice::Named("brave"));
+        assert_eq!("default".parse::<Choice>().unwrap(), Choice::Default);
+        assert_eq!("none".parse::<Choice>().unwrap(), Choice::None);
+        assert_eq!(
+            "/opt/x/chrome".parse::<Choice>().unwrap(),
+            Choice::Path("/opt/x/chrome".into())
+        );
+        assert!("opera".parse::<Choice>().is_err());
+        assert_eq!(kind_of(Path::new("/usr/bin/firefox-esr")), Kind::Firefox);
+        assert_eq!(kind_of(Path::new("/usr/bin/brave")), Kind::Chromium);
+    }
+}

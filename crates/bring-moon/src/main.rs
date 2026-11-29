@@ -15,6 +15,7 @@ mod autostart;
 mod dirs;
 mod tokens;
 mod web;
+mod window;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,17 @@ struct Cli {
     /// `~/Library/Application Support/bring-moon`).
     #[arg(long, global = true, env = "BRING_MOON_HOME", value_name = "DIR")]
     home: Option<PathBuf>,
+    /// Which browser `serve` and `open` start, in a window with its own
+    /// profile (kept under the data directory): firefox (default), chrome,
+    /// chromium, brave, edge, vivaldi, a program path, `default` (the
+    /// desktop's default browser with your own profile) or `none`.
+    #[arg(
+        long,
+        global = true,
+        env = "BRING_MOON_BROWSER",
+        value_name = "BROWSER"
+    )]
+    browser: Option<window::Choice>,
     #[command(subcommand)]
     command: Command,
 }
@@ -56,11 +68,12 @@ enum Command {
         port: u16,
         #[command(flatten)]
         timing: Timing,
-        /// Open the web UI in the browser once it is up.
+        /// Open the web UI window even when not started from a terminal
+        /// (it opens by default when started from one on a desktop).
         #[arg(long)]
         open: bool,
     },
-    /// Open the running daemon's web UI in the browser.
+    /// Open the running daemon's web UI in its own browser window.
     Open,
     /// Pair with a Ring using the code printed by `bring pair` on the Ring.
     Pair {
@@ -151,7 +164,7 @@ fn run(cli: Cli) -> Result<()> {
     let web_info = config_dir.join("web.json");
 
     if let Command::Open = cli.command {
-        return open_ui(&web_info);
+        return open_ui(&web_info, &data_dir, &cli.browser.unwrap_or_default());
     }
     if let Command::Autostart { action } = cli.command {
         return autostart_cmd(action, cli.home.as_deref());
@@ -165,6 +178,8 @@ fn run(cli: Cli) -> Result<()> {
         Command::Serve { port, timing, open } => {
             let _lock = sync_lock(&data_dir)?;
             let setup = autostart::Setup::current(cli.home.as_deref())?;
+            let browser = cli.browser.unwrap_or_default();
+            let open = (open || interactive_desktop()).then_some((browser, data_dir.clone()));
             serve(Arc::new(app), port, &timing, open, &web_info, setup)
         }
         Command::Pair { code, name } => pair(&app, &code, name),
@@ -294,7 +309,7 @@ fn serve(
     app: Arc<App>,
     port: u16,
     timing: &Timing,
-    open: bool,
+    open: Option<(window::Choice, PathBuf)>,
     info_path: &Path,
     autostart: autostart::Setup,
 ) -> Result<()> {
@@ -335,8 +350,11 @@ fn serve(
         login_url(&info)
     );
     eprintln!("(the browser stays signed in across restarts; Ctrl+C stops the daemon)");
-    if open {
-        launch_browser(&login_url(&info));
+    if let Some((browser, data_dir)) = open {
+        match window::open(&login_url(&info), &data_dir, &browser) {
+            Ok(what) => eprintln!("bring-moon: opened {what}"),
+            Err(e) => eprintln!("bring-moon: no window: {e}"),
+        }
     }
     let served = rt.block_on(async move {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -411,30 +429,25 @@ fn login_url(info: &WebInfo) -> String {
     format!("{}/login?t={}", info.url, info.token)
 }
 
-fn open_ui(info_path: &Path) -> Result<()> {
+fn open_ui(info_path: &Path, data_dir: &Path, browser: &window::Choice) -> Result<()> {
     let bytes = std::fs::read(info_path).map_err(
         |_| "the daemon is not running; start it with `bring-moon serve` (or the systemd unit)",
     )?;
     let info: WebInfo = serde_json::from_slice(&bytes)?;
     let url = login_url(&info);
-    println!("Open this link in your browser: {url}");
-    launch_browser(&url);
+    println!("Link: {url}");
+    println!("Opened {}", window::open(&url, data_dir, browser)?);
     Ok(())
 }
 
-/// Hands `url` to the desktop's default browser; false if that failed.
-fn launch_browser(url: &str) -> bool {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(opener)
-        .arg(url)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_ok()
+/// Started by hand on a desktop (not by systemd or launchd), so a window
+/// can be opened.
+fn interactive_desktop() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
+        && (cfg!(target_os = "macos")
+            || std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some())
 }
 
 fn pair(app: &App, code: &str, name: Option<String>) -> Result<()> {
