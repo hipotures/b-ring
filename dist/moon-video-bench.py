@@ -6,7 +6,7 @@ and measures how fast each one starts.
 
 <folder link> is the address of a folder from the bring-moon web UI, e.g.
 http://127.0.0.1:7690/#/ring/<id>/files/s23u/DCIM/Camera . `bring-moon serve`
-must be running; the session key is read from its web.json. The first run
+must be running; the session key is read from session.key (or web.json). The first run
 downloads the browser (~90 MB, once).
 
 For each click interval (default 500, 300, 200, 150 ms) it presses → that
@@ -58,17 +58,21 @@ COLLECT = "window.__bench.map(({el, ...r}) => r)"
 VIDEO_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp", ".avi")
 
 
-def web_json(home):
+def session_token(home):
+    """The web session key: session.key (kept across restarts), else the
+    running daemon's web.json."""
     if home:
-        cands = [pathlib.Path(home) / "web.json"]
+        dirs = [pathlib.Path(home)]
     else:
         h = pathlib.Path.home()
         xdg = os.environ.get("XDG_CONFIG_HOME") or str(h / ".config")
-        cands = [pathlib.Path(xdg) / "bring-moon/web.json", h / "Library/Application Support/bring-moon/web.json"]
-    for c in cands:
-        if c.exists():
-            return json.loads(c.read_text())
-    sys.exit("bring-moon is not running (no web.json); start it with `bring-moon serve`.")
+        dirs = [pathlib.Path(xdg) / "bring-moon", h / "Library/Application Support/bring-moon"]
+    for d in dirs:
+        if (d / "session.key").exists():
+            return (d / "session.key").read_text().strip()
+        if (d / "web.json").exists():
+            return json.loads((d / "web.json").read_text())["token"]
+    sys.exit("no bring-moon session key found (session.key / web.json); is `bring-moon serve` running?")
 
 
 def pct(xs, p):
@@ -91,11 +95,11 @@ def main():
     ap.add_argument("--show", action="store_true", help="show the browser window")
     a = ap.parse_args()
 
-    info = web_json(a.home)
-    base = info["url"]
-    if not a.link.startswith(base) or "#/ring/" not in a.link:
-        sys.exit(f"expected a folder link from {base}/#/ring/…")
+    if "#/ring/" not in a.link:
+        sys.exit("expected a folder link like http://127.0.0.1:7690/#/ring/<id>/files/<folder>")
+    base = a.link[: a.link.index("#")].rstrip("/")
     hash_ = a.link[a.link.index("#"):].split("?")[0]
+    token = session_token(a.home)
 
     subprocess.run([sys.executable, "-m", "playwright", "install", a.browser], check=True,
                    stdout=subprocess.DEVNULL)
@@ -106,7 +110,9 @@ def main():
         b = getattr(p, a.browser).launch(headless=not a.show)
         ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
         pg = ctx.new_page()
-        pg.goto(f"{base}/login?t={info['token']}")
+        pg.goto(f"{base}/login?t={token}")
+        if "/login" in pg.url:
+            sys.exit("the daemon refused the session key; was serve started with another --home?")
         pg.goto(base + "/" + hash_)
         pg.wait_for_selector(".bm-tile, .bm-filerow", timeout=30000)
         names = pg.eval_on_selector_all(".bm-tile, .bm-filerow", "els => els.map(e => e.title)")

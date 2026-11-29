@@ -362,7 +362,14 @@ fn serve(
     });
     // Stop a running upload at the next chunk; the engine resumes it later.
     app.moon.cancel();
-    let _ = std::fs::remove_file(info_path);
+    // Another `serve` (other port) may have written its own since.
+    if std::fs::read(info_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<WebInfo>(&b).ok())
+        .is_some_and(|w| w.url == url)
+    {
+        let _ = std::fs::remove_file(info_path);
+    }
     rt.shutdown_timeout(Duration::from_secs(2));
     served?;
     Ok(())
