@@ -198,8 +198,14 @@ impl Drop for OpenGuard {
 fn track_open(path: &str) -> OpenGuard {
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut open = OPEN.lock().expect("open requests");
-    if path.ends_with("/content") && open.len() >= 3 {
-        let now = std::time::Instant::now();
+    // Only worth a line when something could hold the browser's
+    // connections: 6 open (the per-server limit) or one open over a second.
+    let now = std::time::Instant::now();
+    let held = open.len() >= 6
+        || open
+            .iter()
+            .any(|(_, _, t)| now - *t > std::time::Duration::from_secs(1));
+    if path.ends_with("/content") && held {
         let list: Vec<String> = open
             .iter()
             .map(|(_, p, t)| {
