@@ -125,6 +125,8 @@ def main():
     ap.add_argument("login", nargs="?", help="the login link `serve` printed (…/login?t=…); else session.key is used")
     ap.add_argument("--intervals", default="500,300,200,150", help="click intervals in ms")
     ap.add_argument("--clicks", type=int, default=25, help="clicks per interval")
+    ap.add_argument("--open-wait", type=int, default=20,
+                    help="first open this many videos one by one, waiting up to 15 s for each to play (0 = skip)")
     ap.add_argument("--watch", type=int, default=5, help="videos watched for 3 s at the end")
     ap.add_argument("--browser", default="firefox", choices=["firefox", "chromium", "chrome"],
                     help="chrome = the installed Google Chrome")
@@ -168,16 +170,25 @@ def main():
             sys.exit("no videos on the first page of this folder")
         print(f"{len(vids)} videos on the first page of {hash_}; browser {a.browser}")
 
-        def run(label, interval, clicks, start_name):
+        def run(label, interval, clicks, start_name, wait=False):
             pg.goto(base + "/" + hash_ + "?open=" + start_name)
             pg.wait_for_selector(".bm-viewer", timeout=30000)
             pg.evaluate(HOOK)
             pg.wait_for_timeout(interval)
-            for _ in range(clicks):
+            for k in range(clicks):
                 if pg.locator("[data-v=next]").is_disabled():
                     break
                 pg.keyboard.press("ArrowRight")
-                pg.wait_for_timeout(interval)
+                if wait:
+                    # Like a person: wait until this video really plays.
+                    try:
+                        pg.wait_for_function(f"window.__bench.length > {k + 1} && window.__bench[{k + 1}].play !== null", timeout=15000)
+                    except Exception:
+                        pass
+                    pg.wait_for_timeout(interval)
+                    print(f"    {k + 1}/{clicks}", end="\r", flush=True)
+                else:
+                    pg.wait_for_timeout(interval)
             pg.wait_for_timeout(300)
             # The first video existed before the hook: its times would be short.
             data = pg.evaluate(COLLECT)[1:]
@@ -194,6 +205,9 @@ def main():
 
         # Each interval starts at a different video so later runs are not
         # served from what earlier runs already read.
+        if a.open_wait:
+            print(f"  opening {a.open_wait} videos one by one, waiting for each to play …", flush=True)
+            run("open+wait", 500, a.open_wait, vids[0], wait=True)
         step = max(1, len(vids) // (len(a.intervals.split(",")) + 1))
         for k, iv in enumerate(int(x) for x in a.intervals.split(",")):
             start = vids[min(k * step, len(vids) - 1)]
