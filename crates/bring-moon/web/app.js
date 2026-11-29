@@ -672,6 +672,8 @@ const SOURCES = {
   "com.reddit.frontpage": "Reddit", "com.zhiliaoapp.musically": "TikTok", "com.snapchat.android": "Snapchat",
   "com.google.android.youtube": "YouTube", "com.android.chrome": "Chrome", "org.mozilla.firefox": "Firefox",
   "com.sec.android.app.sbrowser": "Samsung Internet", "com.android.providers.downloads": "Downloads",
+  "com.android.providers.downloads.ui": "Downloads", "com.google.android.apps.docs": "Google Drive",
+  "com.openai.chatgpt": "ChatGPT", "dji.mimo": "DJI Mimo", "com.sec.android.app.voicenote": "Voice Recorder",
   "com.sec.android.app.camera": "Camera", "com.google.android.GoogleCamera": "Camera",
   "com.samsung.android.app.smartcapture": "Screenshot", "com.android.systemui": "Screenshot",
   "com.google.android.apps.photos": "Google Photos",
