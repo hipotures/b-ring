@@ -205,3 +205,13 @@ html, .tm-main { scrollbar-gutter: stable; }
 @media (max-width: 899px) { .bm-tile__iconname { display: block; } }
 .bm-crumbs a { display: inline-flex; align-items: center; gap: var(--tm-space-1); }
 .bm-switchrow { display: inline-flex; align-items: center; gap: var(--tm-space-2); cursor: pointer; }
+/* File-type glyphs are filled Material shapes, not strokes. */
+.tm-icon.bm-glyph { fill: currentColor; stroke: none; }
+.bm-ext { font-family: var(--tm-font-mono); font-size: var(--tm-text-2xs); letter-spacing: .04em; color: var(--tm-text-3); }
+.bm-viewer__cardicon { display: grid; justify-items: center; gap: var(--tm-space-1); }
+/* Names cut in the middle of the stem; the extension always shows. */
+.bm-fname { display: flex; min-width: 0; }
+.bm-fname__stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-fname__ext { flex: none; white-space: nowrap; }
+.bm-tile__icon .bm-glyph, .bm-viewer__cardicon .bm-glyph { color: var(--tm-text-2); }
+.bm-tile__icon .bm-glyph { width: clamp(1.75rem, 22%, 3rem); height: auto; aspect-ratio: 1; }

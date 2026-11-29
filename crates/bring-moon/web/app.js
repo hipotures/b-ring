@@ -651,7 +651,66 @@ function tileImage(ringId, f) {
   if (f.local_path && SHOWABLE.test(f.mime || "") && f.size < 15 << 20) return contentUrl(ringId, f);
   return null;
 }
-const kind = (f) => ((f.mime || "").startsWith("video/") ? "video" : (f.mime || "").startsWith("image/") ? "image" : "file");
+/* Material Symbols (outlined) file-type glyphs, 24×24, the same paths as
+   Android's ui/FileIcons.kt (Apache-2.0, fonts.google.com/icons). */
+const FILE_GLYPHS = {
+  image: "M21 19V5C21 3.9 20.1 3 19 3H5C3.9 3 3 3.9 3 5V19C3 20.1 3.9 21 5 21H19C20.1 21 21 20.1 21 19ZM19 19H5V5H19V19ZM8.5 13.5L11 16.51L14.5 12L19 18H5L8.5 13.5Z",
+  video: "M4 6.47L5.76 10H20V18H4V6.47M22 4H18L20 8H17L15 4H13L15 8H12L10 4H8L10 8H7L5 4H4C2.9 4 2.01 4.9 2.01 6L2 18C2 19.1 2.9 20 4 20H20C21.1 20 22 19.1 22 18V4Z",
+  audio: "M12 3V13.55C11.41 13.21 10.73 13 10 13C7.79 13 6 14.79 6 17C6 19.21 7.79 21 10 21C12.21 21 14 19.21 14 17V7H18V3H12ZM10 19C8.9 19 8 18.1 8 17C8 15.9 8.9 15 10 15C11.1 15 12 15.9 12 17C12 18.1 11.1 19 10 19Z",
+  document: "M8 16H16V18H8ZM8 12H16V14H8ZM14 2H6C4.9 2 4 2.9 4 4V20C4 21.1 4.89 22 5.99 22H18C19.1 22 20 21.1 20 20V8L14 2ZM18 20H6V4H13V9H18V20Z",
+  archive: "M20 2H4C3 2 2 2.9 2 4V7.01C2 7.73 2.43 8.35 3 8.7V20C3 21.1 4.1 22 5 22H19C19.9 22 21 21.1 21 20V8.7C21.57 8.35 22 7.73 22 7.01V4C22 2.9 21 2 20 2ZM19 20H5V9H19V20ZM20 7H4V4H20V7ZM9 12H15V14H9Z",
+  code: "M9.4 16.6L4.8 12L9.4 7.4L8 6L2 12L8 18L9.4 16.6ZM14.6 16.6L19.2 12L14.6 7.4L16 6L22 12L16 18L14.6 16.6Z",
+  generic: "M14 2H6C4.9 2 4.01 2.9 4.01 4L4 20C4 21.1 4.89 22 5.99 22H18C19.1 22 20 21.1 20 20V8L14 2ZM18 20H6V4H13V9H18V20Z",
+};
+
+/* File types as on Android (media/MediaKind.kt, ui/FileIcons.kt): by MIME
+   type when the Ring sent one, else by extension. */
+const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "dng"]);
+const VIDEO_EXT = new Set(["mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi", "ts"]);
+const AUDIO_EXT = new Set(["mp3", "m4a", "aac", "ogg", "opus", "flac", "wav", "amr"]);
+const DOC_EXT = new Set(["pdf", "doc", "docx", "odt", "rtf", "txt", "md", "csv", "xls", "xlsx", "ods", "ppt", "pptx", "epub"]);
+const ARCHIVE_EXT = new Set(["zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "apk"]);
+const ARCHIVE_MIME = new Set(["application/zip", "application/gzip", "application/zstd", "application/x-tar", "application/x-7z-compressed"]);
+const CODE_EXT = new Set(["kt", "kts", "java", "rs", "py", "js", "ts", "tsx", "jsx", "json", "toml", "yaml", "yml", "xml", "html", "css", "sh", "sql", "gpx", "c", "cpp", "h", "go"]);
+
+function extOf(name) {
+  const base = name.split("/").pop();
+  const dot = base.lastIndexOf(".");
+  return dot <= 0 ? "" : base.slice(dot + 1).toLowerCase();
+}
+/* "image", "video", "audio" or "file". */
+function kind(f) {
+  const m = f.mime || "";
+  if (m.startsWith("image/")) return "image";
+  if (m.startsWith("video/")) return "video";
+  if (m.startsWith("audio/")) return "audio";
+  if (m && m !== "application/octet-stream") return "file";
+  const e = extOf(f.name);
+  return IMAGE_EXT.has(e) ? "image" : VIDEO_EXT.has(e) ? "video" : AUDIO_EXT.has(e) ? "audio" : "file";
+}
+function glyphName(f) {
+  const k = kind(f);
+  if (k !== "file") return k;
+  const m = f.mime || "";
+  const e = extOf(f.name);
+  if (m === "application/pdf" || m === "application/epub+zip" || m.startsWith("text/") || DOC_EXT.has(e)) return "document";
+  if (ARCHIVE_EXT.has(e) || ARCHIVE_MIME.has(m)) return "archive";
+  if (CODE_EXT.has(e)) return "code";
+  return "generic";
+}
+const fileGlyph = (f, cls = "") =>
+  `<svg class="tm-icon bm-glyph ${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${FILE_GLYPHS[glyphName(f)]}"/></svg>`;
+/* Type glyph with the extension under it, as on Android's placeholder tiles. */
+const filePlaceholder = (f, cls = "") => {
+  const e = extOf(f.name).slice(0, 4).toUpperCase();
+  return `${fileGlyph(f, cls)}${e ? `<span class="bm-ext">${esc(e)}</span>` : ""}`;
+};
+/* A file name that keeps its extension visible when the rest is cut short. */
+function fileName(name) {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || name.length - dot > 8) return `<span class="bm-fname"><span class="bm-fname__stem">${esc(name)}</span></span>`;
+  return `<span class="bm-fname"><span class="bm-fname__stem">${esc(name.slice(0, dot))}</span><span class="bm-fname__ext">${esc(name.slice(dot))}</span></span>`;
+}
 const STATE_LABEL = { local: "Only here", synced: "Synced", remote: "Only on Ring" };
 const STATE_MARK = { local: "pending", synced: "complete", remote: "none" };
 
@@ -753,19 +812,19 @@ function filesView(ringId, dir) {
   function tile(f, i) {
     const img = tileImage(ringId, f);
     const k = kind(f);
-    return `<li><button type="button" class="bm-tile" data-i="${i}" aria-label="${esc(f.name)}, ${bytes(f.size)}${f.state === "synced" ? "" : `, ${STATE_LABEL[f.state]}`}">
-      <span class="tm-media tm-media--square bm-tile__media">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : `<span class="bm-tile__icon">${icon(k === "video" ? "video" : k === "image" ? "image" : "file", "tm-icon--lg")}<span class="bm-tile__iconname">${esc(f.name)}</span></span>`}
+    return `<li><button type="button" class="bm-tile" data-i="${i}" title="${esc(f.name)}" aria-label="${esc(f.name)}, ${bytes(f.size)}${f.state === "synced" ? "" : `, ${STATE_LABEL[f.state]}`}">
+      <span class="tm-media tm-media--square bm-tile__media">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : `<span class="bm-tile__icon">${filePlaceholder(f, "tm-icon--lg")}<span class="bm-tile__iconname">${esc(f.name)}</span></span>`}
         ${k === "video" ? `<span class="bm-tile__play">${icon("video", "tm-icon--sm")}</span>` : ""}
         ${f.state === "local" ? `<span class="tm-badge tm-badge--pending bm-tile__state">${STATE_LABEL.local}</span>` : ""}</span>
-      <span class="bm-tile__name tm-truncate">${esc(f.name)}</span></button></li>`;
+      <span class="bm-tile__name">${fileName(f.name)}</span></button></li>`;
   }
 
   function fileRow(f, i) {
     const img = tileImage(ringId, f);
     const k = kind(f);
-    return `<li><button type="button" class="tm-row tm-row--interactive bm-filerow" data-i="${i}">
-      <span class="bm-filerow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : icon(k === "video" ? "video" : k === "image" ? "image" : "file")}</span>
-      <span class="bm-filerow__name"><span class="tm-truncate">${esc(f.name)}</span>${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
+    return `<li><button type="button" class="tm-row tm-row--interactive bm-filerow" data-i="${i}" title="${esc(f.name)}">
+      <span class="bm-filerow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : fileGlyph(f)}</span>
+      <span class="bm-filerow__name">${fileName(f.name)}${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
       <span class="tm-meta tm-num bm-filerow__size">${bytes(f.size)}</span>
       <span class="tm-meta tm-num bm-filerow__date">${esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span>
       ${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</button></li>`;
@@ -882,7 +941,7 @@ function viewer(ringId, files, start, more) {
       v.addEventListener("loadedmetadata", () => { if (!v.videoWidth) { stopMedia(); cannot(); } }, { once: true });
       v.src = contentUrl(ringId, f);
     } else if ((f.mime || "").startsWith("audio/")) {
-      stage.innerHTML = `<div class="bm-viewer__card"><span class="bm-viewer__cardicon">${icon("file", "tm-icon--lg")}</span>
+      stage.innerHTML = `<div class="bm-viewer__card"><span class="bm-viewer__cardicon">${filePlaceholder(f, "tm-icon--lg")}</span>
         <audio controls autoplay preload="metadata" aria-label="${esc(f.name)}"></audio></div>`;
       const a = $("audio", stage);
       a.addEventListener("error", () => fallback(f, "This browser cannot play this audio file. Download to listen."), { once: true });
@@ -899,7 +958,7 @@ function viewer(ringId, files, start, more) {
   function fallback(f, why) {
     const t = thumbUrl(ringId, f);
     stage.innerHTML = `<div class="bm-viewer__card">
-      ${t ? `<img class="bm-viewer__cardimg" alt="" src="${t}">` : `<span class="bm-viewer__cardicon">${icon(kind(f) === "video" ? "video" : "file", "tm-icon--lg")}</span>`}
+      ${t ? `<img class="bm-viewer__cardimg" alt="" src="${t}">` : `<span class="bm-viewer__cardicon">${filePlaceholder(f, "tm-icon--lg")}</span>`}
       <p class="tm-meta">${esc(why)}</p>
       <a class="tm-btn tm-btn--primary" href="${contentUrl(ringId, f, true)}" download="${esc(f.name)}">${icon("download", "tm-icon--sm")}Download · ${bytes(f.size)}</a></div>`;
   }
