@@ -924,10 +924,18 @@ function viewer(ringId, files, start, more) {
 
   /* Volume and mute carry over from file to file (and across visits). */
   function keepVolume(m) {
-    const v = Number(pref("bm-volume", "0.5"));
-    m.volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
-    m.muted = pref("bm-muted", "0") === "1";
+    const apply = () => {
+      const v = Number(pref("bm-volume", "0.5"));
+      m.volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
+      m.muted = pref("bm-muted", "0") === "1";
+    };
+    apply();
+    // Some browsers reset the volume while loading; set it again then, and
+    // only remember changes made once the player is running.
+    let ready = false;
+    m.addEventListener("loadedmetadata", () => { apply(); setTimeout(() => { ready = true; }, 0); }, { once: true });
     m.addEventListener("volumechange", () => {
+      if (!ready) return;
       setPref("bm-volume", String(m.volume));
       setPref("bm-muted", m.muted ? "1" : "0");
     });
@@ -1088,24 +1096,25 @@ function viewer(ringId, files, start, more) {
     if (!b) return;
     ({ prev: () => go(-1), next: () => go(1), close: () => d.close(), info: toggleInfo })[b.dataset.v]();
   });
+  // Capture phase: runs before a focused player or button sees the key, so
+  // ←/→ always page and Space always plays/pauses (a clicked video would
+  // otherwise take the arrows for seeking, and a focused button would take
+  // Space as a click).
   d.addEventListener("keydown", (e) => {
-    if (e.target.closest("input, textarea")) return;
-    // Space plays/pauses even when a header button has focus (it would
-    // otherwise "click" it, e.g. close the viewer); the player itself
-    // handles Space on its own.
-    if (e.key === " " && !e.target.closest("video, audio, .bm-copyval")) {
-      const m = $("video, audio", stage);
-      if (m) { e.preventDefault(); if (m.paused) m.play(); else m.pause(); return; }
-    }
-    if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
-    else if (e.key === "i") toggleInfo();
-  });
+    if (e.target.closest("input, textarea") || e.altKey || e.ctrlKey || e.metaKey) return;
+    const m = $("video, audio", stage);
+    if (e.key === " " && m && !e.target.closest(".bm-copyval")) {
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) { if (m.paused) m.play(); else m.pause(); }
+    } else if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); go(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); go(1); }
+    else if (e.key === "i" && !e.shiftKey) toggleInfo();
+  }, true);
   // A focused button fires its click on Space *up*; keep that from closing
   // the viewer or paging while a player is open.
   d.addEventListener("keyup", (e) => {
-    if (e.key === " " && e.target.closest("button") && $("video, audio", stage)) e.preventDefault();
-  });
+    if (e.key === " " && $("video, audio", stage)) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
   let touch = null;
   // Swipes on a player are scrubbing, not paging.
   stage.addEventListener("touchstart", (e) => { touch = e.touches.length === 1 && !e.target.closest("video, audio") ? e.touches[0].clientX : null; }, { passive: true });
