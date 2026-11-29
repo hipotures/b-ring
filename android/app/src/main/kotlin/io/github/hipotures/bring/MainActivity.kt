@@ -40,7 +40,7 @@ import io.github.hipotures.bring.ui.BringTheme
 import io.github.hipotures.bring.ui.RingBar
 import io.github.hipotures.bring.ui.RingSwitcher
 import io.github.hipotures.bring.ui.TopStrip
-import io.github.hipotures.bring.viewer.ViewerScreen
+import io.github.hipotures.bring.viewer.ViewerPager
 import kotlinx.coroutines.flow.MutableStateFlow
 import themechanics.compose.Tm
 
@@ -111,6 +111,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
         dir = ""
     }
     var viewing by rememberSaveable { mutableStateOf<Long?>(null) }
+    var viewingAll by rememberSaveable { mutableStateOf<LongArray?>(null) }
     var pickingFolder by rememberSaveable { mutableStateOf(false) }
     val route by vm.route.collectAsStateWithLifecycle()
     val routes by vm.routes.collectAsStateWithLifecycle()
@@ -187,6 +188,8 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                     onShow = vm::showDir,
                     onOpen = {
                         viewing = it.id
+                        // The files listed in this folder, for next / previous.
+                        viewingAll = browse?.files?.map { f -> f.id }?.toLongArray()
                         screen = Screen.VIEW
                     },
                     header = {
@@ -220,8 +223,10 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
             Screen.VIEW -> {
                 TopStrip("", route, sync, onBack = { screen = Screen.HOME })
                 viewing?.let {
-                    ViewerScreen(
-                        it,
+                    val ids = viewingAll?.toList()?.takeIf { all -> it in all } ?: listOf(it)
+                    ViewerPager(
+                        ids,
+                        ids.indexOf(it),
                         route,
                         uploading = sync.path.takeIf { sync.running && sync.ringId == active.ringId },
                     )

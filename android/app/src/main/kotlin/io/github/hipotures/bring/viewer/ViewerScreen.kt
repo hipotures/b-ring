@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +49,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
@@ -75,9 +89,50 @@ import themechanics.compose.Tm
 import themechanics.compose.TmDimens
 import java.io.File
 
+/**
+ * The files of a folder, one at a time, from [start]: swipe, tap near an edge or use the arrows
+ * for the next / previous one. Swiping is off while a picture is zoomed in (the arrows still go).
+ */
+@Composable
+fun ViewerPager(ids: List<Long>, start: Int, route: RouteStatus, uploading: String? = null) {
+    val pager = rememberPagerState(initialPage = start.coerceIn(0, (ids.size - 1).coerceAtLeast(0))) { ids.size }
+    val scope = rememberCoroutineScope()
+    var zoomed by remember { mutableStateOf(false) }
+    LaunchedEffect(pager.currentPage) { zoomed = false }
+    HorizontalPager(
+        pager,
+        Modifier.fillMaxSize(),
+        userScrollEnabled = !zoomed,
+        key = { ids[it] },
+    ) { page ->
+        val active = page == pager.currentPage
+        ViewerScreen(
+            ids[page],
+            route,
+            uploading,
+            active = active,
+            hasPrev = page > 0,
+            hasNext = page < ids.size - 1,
+            onStep = { d -> scope.launch { pager.animateScrollToPage((page + d).coerceIn(0, ids.size - 1)) } },
+            onZoomed = { if (active) zoomed = it },
+        )
+    }
+}
+
 /** One file: media fills the screen, a compact info bar below. */
 @Composable
-fun ViewerScreen(entryId: Long, route: RouteStatus, uploading: String? = null) {
+fun ViewerScreen(
+    entryId: Long,
+    route: RouteStatus,
+    uploading: String? = null,
+    /** On screen (a page next to it is not: its zoom goes back to the whole picture). */
+    active: Boolean = true,
+    hasPrev: Boolean = false,
+    hasNext: Boolean = false,
+    /** Go to the previous (-1) or next (+1) file. */
+    onStep: ((Int) -> Unit)? = null,
+    onZoomed: (Boolean) -> Unit = {},
+) {
     val context = LocalContext.current
     var entry by remember { mutableStateOf<Entry?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -105,24 +160,67 @@ fun ViewerScreen(entryId: Long, route: RouteStatus, uploading: String? = null) {
     BackHandler(enabled = media && details) { details = false }
     Column(Modifier.fillMaxSize()) {
         when {
-            kind == MediaKind.IMAGE && playable -> Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
-                ZoomableImage(local ?: RingImage(e.ringId, e.remoteFileId!!, e.blake3, e.size), onDoubleTap = { details = !details })
+            kind == MediaKind.IMAGE && playable -> Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color.Black)) {
+                ZoomableImage(
+                    local ?: RingImage(e.ringId, e.remoteFileId!!, e.blake3, e.size),
+                    active = active,
+                    onEdgeTap = { d -> if ((d < 0 && hasPrev) || (d > 0 && hasNext)) onStep?.invoke(d) },
+                    onZoomed = onZoomed,
+                )
+                StepArrows(hasPrev, hasNext, onStep)
             }
             (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) && playable ->
-                Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) { MediaPlayer(e, local) }
+                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color.Black)) { MediaPlayer(e, local) }
             else -> {}
         }
         InfoBar(e, name, kind, local, route, media, details, { details = it }, e.ringPath == uploading, if (media) Modifier else Modifier.weight(1f))
     }
 }
 
+/** Previous / next arrows at the middle of the sides, above the picture (also when zoomed in). */
 @Composable
-/** Pinch to zoom; double tap shows or hides the details (and resets the zoom). */
-private fun ZoomableImage(model: Any, onDoubleTap: () -> Unit) {
+private fun BoxScope.StepArrows(hasPrev: Boolean, hasNext: Boolean, onStep: ((Int) -> Unit)?) {
+    if (onStep == null) return
+    @Composable
+    fun Arrow(icon: ImageVector, desc: String, align: Alignment, d: Int) = Box(
+        Modifier
+            .align(align)
+            .padding(TmDimens.space2)
+            .size(44.dp)
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable { onStep(d) },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, desc, Modifier.size(28.dp), tint = Color.White) }
+    if (hasPrev) Arrow(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous", Alignment.CenterStart, -1)
+    if (hasNext) Arrow(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next", Alignment.CenterEnd, 1)
+}
+
+/**
+ * Pinch to zoom, drag to move when zoomed in; double tap zooms in at that point or back out.
+ * Not zoomed in, a tap near the left / right edge goes to the previous / next file and a
+ * one-finger swipe is left to the pager.
+ */
+@Composable
+private fun ZoomableImage(model: Any, active: Boolean, onEdgeTap: (Int) -> Unit, onZoomed: (Boolean) -> Unit) {
+    // The gesture handlers live as long as the picture; they call the latest callbacks.
+    val edgeTap by rememberUpdatedState(onEdgeTap)
+    val zoomedNow by rememberUpdatedState(onZoomed)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var loading by remember { mutableStateOf(true) }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    fun clamp(o: Offset, s: Float): Offset {
+        val mx = box.width * (s - 1f) / 2f
+        val my = box.height * (s - 1f) / 2f
+        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+    }
+    fun set(s: Float, o: Offset) {
+        scale = s
+        offset = if (s == 1f) Offset.Zero else clamp(o, s)
+        zoomedNow(s > 1f)
+    }
+    LaunchedEffect(active) { if (!active) set(1f, Offset.Zero) }
+    Box(Modifier.fillMaxSize().onSizeChanged { box = it }, contentAlignment = Alignment.Center) {
         AsyncImage(
             model = model,
             contentDescription = null,
@@ -131,16 +229,40 @@ private fun ZoomableImage(model: Any, onDoubleTap: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = {
-                        scale = 1f
-                        offset = Offset.Zero
-                        onDoubleTap()
-                    })
+                    detectTapGestures(
+                        onDoubleTap = { at ->
+                            if (scale > 1f) {
+                                set(1f, Offset.Zero)
+                            } else {
+                                // Keep the tapped point under the finger.
+                                val c = Offset(size.width / 2f, size.height / 2f)
+                                set(DOUBLE_TAP_ZOOM, (at - c) * (1f - DOUBLE_TAP_ZOOM))
+                            }
+                        },
+                        onTap = { at ->
+                            if (scale == 1f) {
+                                when {
+                                    at.x < size.width * EDGE -> edgeTap(-1)
+                                    at.x > size.width * (1f - EDGE) -> edgeTap(1)
+                                }
+                            }
+                        },
+                    )
                 }
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 8f)
-                        offset = if (scale == 1f) Offset.Zero else offset + pan
+                    // Two fingers zoom; one finger moves only a zoomed-in picture (else the pager
+                    // gets the swipe).
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val fingers = event.changes.count { it.pressed }
+                            if (fingers > 1 || scale > 1f) {
+                                val s = (scale * event.calculateZoom()).coerceIn(1f, 8f)
+                                set(s, offset + event.calculatePan())
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
                 .graphicsLayer {
@@ -153,6 +275,12 @@ private fun ZoomableImage(model: Any, onDoubleTap: () -> Unit) {
         if (loading) CircularProgressIndicator(color = Tm.colors.accent, trackColor = Tm.colors.line3, strokeCap = StrokeCap.Butt)
     }
 }
+
+/** Share of the width at each side where a tap goes to the previous / next file. */
+private const val EDGE = 0.2f
+
+/** Zoom of a double tap. */
+private const val DOUBLE_TAP_ZOOM = 2.5f
 
 /**
  * Name (one line, cut at the end) and "Open with…"; state, size and date;
