@@ -222,3 +222,4 @@ html, .tm-main { scrollbar-gutter: stable; }
 #vw-info .bm-copyall { margin-top: var(--tm-space-3); }
 #vw-info .bm-copyall.is-copied { border-color: var(--tm-success); }
 #vw-media > h2 { margin-top: var(--tm-space-4); }
+.bm-viewer__stage:focus { outline: none; }

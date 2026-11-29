@@ -893,7 +893,7 @@ function viewer(ringId, files, start, more) {
       <button class="tm-btn tm-btn--ghost tm-btn--icon" type="button" data-v="close" aria-label="Close" data-tm-tip="Close (Esc)">${icon("x")}</button></div>
     <div class="bm-viewer__main">
       <button class="tm-btn tm-btn--outline tm-btn--icon bm-viewer__nav bm-viewer__prev" type="button" data-v="prev" aria-label="Previous">${icon("chevronLeft")}</button>
-      <div class="bm-viewer__stage" id="vw-stage"></div>
+      <div class="bm-viewer__stage" id="vw-stage" tabindex="-1"></div>
       <button class="tm-btn tm-btn--outline tm-btn--icon bm-viewer__nav bm-viewer__next" type="button" data-v="next" aria-label="Next">${icon("chevronRight")}</button>
       <aside class="bm-viewer__info" id="vw-info" hidden></aside>
     </div>`;
@@ -1077,13 +1077,21 @@ function viewer(ringId, files, start, more) {
   });
   d.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea")) return;
-    if (e.key === " " && !e.target.closest("button, a, video, audio")) {
+    // Space plays/pauses even when a header button has focus (it would
+    // otherwise "click" it, e.g. close the viewer); the player itself
+    // handles Space on its own.
+    if (e.key === " " && !e.target.closest("video, audio, .bm-copyval")) {
       const m = $("video, audio", stage);
       if (m) { e.preventDefault(); if (m.paused) m.play(); else m.pause(); return; }
     }
     if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
     else if (e.key === "i") toggleInfo();
+  });
+  // A focused button fires its click on Space *up*; keep that from closing
+  // the viewer or paging while a player is open.
+  d.addEventListener("keyup", (e) => {
+    if (e.key === " " && e.target.closest("button") && $("video, audio", stage)) e.preventDefault();
   });
   let touch = null;
   // Swipes on a player are scrubbing, not paging.
@@ -1103,7 +1111,7 @@ function viewer(ringId, files, start, more) {
   init(d);
   show();
   d.showModal();
-  $("[data-v=close]", d).focus();
+  stage.focus({ preventScroll: true });
 }
 
 /* ---------- Activity view --------------------------------------------- */
