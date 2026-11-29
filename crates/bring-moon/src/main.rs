@@ -277,7 +277,11 @@ fn serve(app: Arc<App>, port: u16, timing: &Timing, open: bool, info_path: &Path
             }
         })?;
 
-    eprintln!("bring-moon: web UI on {url} (run `bring-moon open`)");
+    eprintln!(
+        "bring-moon: running. Open this link in your browser:\n\n    {}\n",
+        login_url(&info)
+    );
+    eprintln!("(the link changes on every start; Ctrl+C stops the daemon)");
     if open {
         launch_browser(&login_url(&info));
     }
@@ -319,9 +323,8 @@ fn open_ui(info_path: &Path) -> Result<()> {
     )?;
     let info: WebInfo = serde_json::from_slice(&bytes)?;
     let url = login_url(&info);
-    if !launch_browser(&url) {
-        println!("Open this link in your browser: {url}");
-    }
+    println!("Open this link in your browser: {url}");
+    launch_browser(&url);
     Ok(())
 }
 
