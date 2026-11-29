@@ -14,7 +14,10 @@ pub enum Role {
     Moon,
 }
 
-const RING_MIGRATIONS: &[&str] = &[include_str!("ring/0001_init.sql")];
+const RING_MIGRATIONS: &[&str] = &[
+    include_str!("ring/0001_init.sql"),
+    include_str!("ring/0002_source.sql"),
+];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
     include_str!("moon/0002_multi_ring.sql"),
@@ -22,6 +25,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0004_entry_offload.sql"),
     include_str!("moon/0005_dir_stats.sql"),
     include_str!("moon/0006_find.sql"),
+    include_str!("moon/0007_source.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

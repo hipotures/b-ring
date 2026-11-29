@@ -64,6 +64,10 @@ pub struct IndexEntry {
     pub thumb: Option<Blake3Hash>,
     pub deleted: bool,
     pub seq: i64,
+    /// Where the file came from (see [`CreateUploadRequest::source`]).
+    /// Older Rings do not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// `GET /index?since=&limit=`
@@ -118,6 +122,11 @@ pub struct CreateUploadRequest {
     pub blake3: Blake3Hash,
     /// Defaults to 8 MiB.
     pub chunk_size: Option<u64>,
+    /// Where the file came from, if the Moon knows: the Android app that
+    /// created it ("com.twitter.android") or the address it was downloaded
+    /// from ("https://…"). Older Moons do not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Lifecycle of an upload on the Ring.

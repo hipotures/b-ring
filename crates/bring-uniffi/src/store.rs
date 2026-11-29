@@ -298,10 +298,12 @@ pub struct EntryRow {
     pub state: FileState,
     pub suppressed: bool,
     pub offload_after_upload: bool,
+    pub source: Option<String>,
 }
 
 pub const ENTRY_COLS: &str = "id, ring_id, ring_path, local_path, remote_file_id, size, mtime_ns, \
-                              mime, blake3, thumb_blake3, state, suppressed, offload_after_upload";
+                              mime, blake3, thumb_blake3, state, suppressed, offload_after_upload, \
+                              source";
 
 pub fn entry_from_row(r: &Row<'_>) -> rusqlite::Result<EntryRow> {
     Ok(EntryRow {
@@ -318,6 +320,7 @@ pub fn entry_from_row(r: &Row<'_>) -> rusqlite::Result<EntryRow> {
         state: r.get(10)?,
         suppressed: r.get(11)?,
         offload_after_upload: r.get(12)?,
+        source: r.get(13)?,
     })
 }
 

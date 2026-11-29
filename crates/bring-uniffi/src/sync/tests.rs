@@ -42,6 +42,7 @@ fn remote(id: i64, path: &str, content: &[u8], deleted: bool) -> IndexEntry {
         thumb: Some(hash_bytes(b"thumb")),
         deleted,
         seq: id,
+        source: None,
     }
 }
 

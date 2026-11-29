@@ -142,6 +142,7 @@ object DemoData {
                 suppressed = false,
                 uploadPending = state == EntryState.LOCAL_ONLY,
                 lastError = null,
+                source = null,
             )
         }
 

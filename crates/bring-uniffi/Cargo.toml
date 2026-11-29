@@ -25,6 +25,7 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 bring-core.workspace = true
 getrandom.workspace = true
+libc.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true

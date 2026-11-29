@@ -145,7 +145,8 @@ pub fn upsert_scanned(conn: &Connection, path: &RelPath, stat: DiskStat) -> Resu
             conn.execute(
                 "UPDATE files SET size = ?1, mtime_ns = ?2, mime = ?3, blake3 = NULL,
                    thumb_blake3 = NULL, deleted = 0, seq = ?4,
-                   origin_device_id = CASE WHEN deleted = 1 THEN NULL ELSE origin_device_id END
+                   origin_device_id = CASE WHEN deleted = 1 THEN NULL ELSE origin_device_id END,
+                   source = CASE WHEN deleted = 1 THEN NULL ELSE source END
                  WHERE id = ?5",
                 params![stat.size, stat.mtime_ns, mime, seq, row.id],
             )?;
@@ -247,7 +248,7 @@ pub fn index_since(
 ) -> Result<(Vec<IndexEntry>, bool), DbError> {
     let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
-                f.thumb_blake3, f.deleted, f.seq
+                f.thumb_blake3, f.deleted, f.seq, f.source
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
          WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
     )?;
@@ -265,6 +266,7 @@ pub fn index_since(
                 thumb: r.get(8)?,
                 deleted: r.get(9)?,
                 seq: r.get(10)?,
+                source: r.get(11)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

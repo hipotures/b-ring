@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import io.github.hipotures.bring.FileSources
 import io.github.hipotures.bring.bring
 import io.github.hipotures.bring.browser.crumbs
 import io.github.hipotures.bring.browser.parentOf
@@ -199,7 +200,8 @@ class ShareActivity : ComponentActivity() {
                 contentResolver.openInputStream(uri)?.use { input ->
                     dest.outputStream().use { input.copyTo(it) }
                 } ?: error("cannot read $uri")
-                bring.moon.enqueueUploadRemoteFor(ring.ringId, dest.path, "$targetFolder/$name")
+                val source = FileSources.ofShared(contentResolver, uri, referrer, packageName)
+                bring.moon.enqueueUploadRemoteFor(ring.ringId, dest.path, "$targetFolder/$name", source)
                 queued++
             } catch (e: Exception) {
                 lastError = e.describe()

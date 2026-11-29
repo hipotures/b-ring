@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
+import io.github.hipotures.bring.FileSources
 import io.github.hipotures.bring.bring
 import io.github.hipotures.bring.describe
 import io.github.hipotures.bring.ffi.Entry
@@ -240,6 +241,10 @@ private fun InfoBar(
                     KeyValue("Size", "${formatBytes(e.size)} (${e.size} B)")
                     KeyValue("Modified", formatMtime(e.mtimeNs))
                     KeyValue("Type", e.mime ?: extensionOf(name).ifEmpty { "?" })
+                    e.source?.let { s ->
+                        val label = FileSources.label(s)
+                        KeyValue("Source", if (label == s) s else "$label · $s", copy = true)
+                    }
                     e.blake3?.let { KeyValue("BLAKE3", it, copy = true) }
                     e.lastError?.let { KeyValue("Error", it) }
                     if (e.suppressed) KeyValue("Note", "Held: removed on the Ring, never uploaded again")

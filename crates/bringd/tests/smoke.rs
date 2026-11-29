@@ -148,6 +148,7 @@ async fn binary_end_to_end() {
         mtime_ns: None,
         blake3: hash_bytes(&content),
         chunk_size: Some(transfer::MIN_CHUNK_SIZE),
+        source: None,
     };
     let created: CreateUploadResponse = http
         .post(format!("{base}/api/v1/uploads"))

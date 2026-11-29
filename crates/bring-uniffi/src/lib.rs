@@ -144,6 +144,9 @@ pub struct Entry {
     pub suppressed: bool,
     pub upload_pending: bool,
     pub last_error: Option<String>,
+    /// Where the file came from: the Android app that created it (a package
+    /// name) or the address it was downloaded from (`https://…`).
+    pub source: Option<String>,
 }
 
 /// A subfolder in a folder listing, with the totals of everything beneath it.
@@ -252,6 +255,14 @@ pub struct MediaSource {
     pub tls_cert_sha256: Option<String>,
 }
 
+/// Tells where a local file came from, asked right before it is uploaded.
+/// Android answers from MediaStore (the app that created the file).
+#[uniffi::export(with_foreign)]
+pub trait SourceLookup: Send + Sync {
+    /// The package name of the app that created `local_path`, or `None`.
+    fn source_of(&self, local_path: String) -> Option<String>;
+}
+
 /// Progress of the current upload; called from the syncing thread.
 #[uniffi::export(with_foreign)]
 pub trait TransferListener: Send + Sync {
@@ -325,6 +336,7 @@ pub struct Moon {
     /// Serialises sync operations (scan, index, outbox).
     work: Mutex<()>,
     cancel: AtomicBool,
+    sources: Mutex<Option<Arc<dyn SourceLookup>>>,
 }
 
 impl Moon {
@@ -432,7 +444,7 @@ impl Moon {
         ))?;
         let rows = stmt.query_map(args, |r| {
             let e = store::entry_from_row(r)?;
-            let rid: [u8; 16] = r.get(13)?;
+            let rid: [u8; 16] = r.get(14)?;
             Ok(Entry {
                 id: e.id,
                 ring_id: hex_encode(&rid),
@@ -446,8 +458,9 @@ impl Moon {
                 thumb: e.thumb.map(|h| h.to_hex()),
                 state: e.state.into(),
                 suppressed: e.suppressed,
-                upload_pending: r.get(14)?,
-                last_error: r.get(15)?,
+                upload_pending: r.get(15)?,
+                last_error: r.get(16)?,
+                source: e.source,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -579,6 +592,7 @@ impl Moon {
             policy: Mutex::default(),
             work: Mutex::default(),
             cancel: AtomicBool::new(false),
+            sources: Mutex::new(None),
         }))
     }
 
@@ -871,6 +885,7 @@ impl Moon {
         local_path: &str,
         ring_path: &str,
         offload_after_upload: bool,
+        source: Option<String>,
     ) -> Result<Entry, MoonError> {
         let _w = self.work();
         let ring = self.ring_row(ring_id)?;
@@ -909,6 +924,9 @@ impl Moon {
                             [id],
                         )?;
                     }
+                    if let Some(s) = sync::clean_source(source.as_deref()) {
+                        db.execute("UPDATE entries SET source = ?1 WHERE id = ?2", params![s, id])?;
+                    }
                     id
                 }
             }
@@ -923,19 +941,27 @@ impl Moon {
         local_path: String,
         ring_path: String,
     ) -> Result<Entry, MoonError> {
-        self.enqueue_upload_inner(&ring_id, &local_path, &ring_path, false)
+        self.enqueue_upload_inner(&ring_id, &local_path, &ring_path, false, None)
     }
 
     /// Queues one file outside watched folders (e.g. Share Sheet) for `ring_id`
     /// and deletes its staged local copy right after a verified ACK so it stays
-    /// `remote-only` on the Ring regardless of file size.
+    /// `remote-only` on the Ring regardless of file size. `source` is where
+    /// it came from (the app that shared it), if known.
     pub fn enqueue_upload_remote_for(
         &self,
         ring_id: String,
         local_path: String,
         ring_path: String,
+        source: Option<String>,
     ) -> Result<Entry, MoonError> {
-        self.enqueue_upload_inner(&ring_id, &local_path, &ring_path, true)
+        self.enqueue_upload_inner(&ring_id, &local_path, &ring_path, true, source)
+    }
+
+    /// Sets (or clears) who answers "where did this file come from" before
+    /// an upload. Without one, only extended attributes are read.
+    pub fn set_source_lookup(&self, lookup: Option<Arc<dyn SourceLookup>>) {
+        *self.sources.lock().expect("sources lock") = lookup;
     }
 
     pub fn enqueue_upload(

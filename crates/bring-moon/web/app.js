@@ -662,6 +662,38 @@ const fileDir = (f) => f.ring_path.slice(0, Math.max(0, f.ring_path.length - f.n
 /* Its folder, with the file picked out. */
 const showHref = (ringId, f) => `${filesHref(ringId, fileDir(f))}?show=${encodeURIComponent(f.name)}`;
 
+/* Where a file came from: the Android app that created it (a package name)
+   or the address it was downloaded from. Same names as the Android app
+   (android/.../FileSources.kt). */
+const SOURCES = {
+  "com.twitter.android": "X (Twitter)", "com.instagram.android": "Instagram",
+  "com.facebook.katana": "Facebook", "com.facebook.orca": "Messenger", "com.whatsapp": "WhatsApp",
+  "org.telegram.messenger": "Telegram", "org.thoughtcrime.securesms": "Signal", "com.discord": "Discord",
+  "com.reddit.frontpage": "Reddit", "com.zhiliaoapp.musically": "TikTok", "com.snapchat.android": "Snapchat",
+  "com.google.android.youtube": "YouTube", "com.android.chrome": "Chrome", "org.mozilla.firefox": "Firefox",
+  "com.sec.android.app.sbrowser": "Samsung Internet", "com.android.providers.downloads": "Downloads",
+  "com.sec.android.app.camera": "Camera", "com.google.android.GoogleCamera": "Camera",
+  "com.samsung.android.app.smartcapture": "Screenshot", "com.android.systemui": "Screenshot",
+  "com.google.android.apps.photos": "Google Photos",
+};
+const SOURCE_HOSTS = [["twimg.com", "X (Twitter)"], ["x.com", "X (Twitter)"], ["twitter.com", "X (Twitter)"],
+  ["cdninstagram.com", "Instagram"], ["instagram.com", "Instagram"], ["fbcdn.net", "Facebook"],
+  ["redd.it", "Reddit"], ["reddit.com", "Reddit"], ["youtube.com", "YouTube"], ["googlevideo.com", "YouTube"]];
+function sourceLabel(s) {
+  if (s.includes("://")) {
+    let host = "";
+    try { host = new URL(s).hostname.replace(/^www\./, ""); } catch { return s; }
+    return SOURCE_HOSTS.find(([h]) => host === h || host.endsWith(`.${h}`))?.[1] || host;
+  }
+  return SOURCES[s] || s;
+}
+function sourceHtml(s) {
+  const label = sourceLabel(s);
+  const web = /^https?:\/\//.test(s);
+  return `${web ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer" title="${esc(s)}">${esc(label)}</a>` : esc(label)}`
+    + (label !== s && !web ? ` <span class="tm-meta"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(s)}</span></span>` : "");
+}
+
 /* Right-click menu of a file: one popover for the page, placed at the
    pointer (or under the file for the keyboard's menu key). */
 function fileMenu(ringId, f, at, actions) {
@@ -1382,6 +1414,7 @@ function viewer(ringId, files, start, more) {
       ${media ? `<dt>Duration</dt><dd class="tm-num" id="vw-duration">…</dd>` : ""}
       <dt>Modified</dt><dd>${esc(new Date(f.mtime * 1000).toLocaleString())}</dd>
       <dt>Type</dt><dd>${esc(f.mime || "unknown")}</dd>
+      ${f.source ? `<dt>Source</dt><dd class="tm-wrap-anywhere">${sourceHtml(f.source)}</dd>` : ""}
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
       ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
       ${debugOn() ? `<dt>On this computer</dt><dd class="tm-wrap-anywhere">${f.local_path ? copyable(tilde(f.local_path), f.local_path) : '<span class="tm-muted">no copy</span>'}</dd>

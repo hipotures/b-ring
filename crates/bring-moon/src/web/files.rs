@@ -72,6 +72,8 @@ pub(super) struct FileDto {
     local_path: Option<String>,
     upload_pending: bool,
     last_error: Option<String>,
+    /// Android app package or download address (see `Entry::source`).
+    source: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -181,6 +183,7 @@ impl From<Entry> for FileDto {
             local_path: e.local_path,
             upload_pending: e.upload_pending,
             last_error: e.last_error,
+            source: e.source,
             ring_path: e.ring_path,
         }
     }

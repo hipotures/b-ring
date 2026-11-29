@@ -424,11 +424,48 @@ fn fake_moon_full_cycle() {
             st.ring_id.clone(),
             staged.to_str().unwrap().into(),
             "Custom/Sub/note.txt".into(),
+            Some("com.twitter.android".into()),
+        )
+        .unwrap();
+    // A second one without a known app but with a download address in its
+    // extended attributes (as curl --xattr leaves it), when the file system
+    // takes user attributes.
+    let dl = staged_dir.join("GaB3xYzW4AAbcdE.jpg");
+    std::fs::write(&dl, b"not really a jpeg").unwrap();
+    let url = "https://pbs.twimg.com/media/GaB3xYzW4AAbcdE.jpg";
+    // (python3 sets it: this crate forbids the unsafe a direct call needs.)
+    let has_xattr = std::process::Command::new("python3")
+        .args(["-c", "import os,sys; os.setxattr(sys.argv[1], 'user.xdg.origin.url', sys.argv[2].encode())"])
+        .arg(&dl)
+        .arg(url)
+        .status()
+        .is_ok_and(|s| s.success());
+    let dl_share = moon
+        .enqueue_upload_remote_for(
+            st.ring_id.clone(),
+            dl.to_str().unwrap().into(),
+            "Custom/Sub/GaB3xYzW4AAbcdE.jpg".into(),
+            None,
         )
         .unwrap();
     let sr = moon.run_sync(None).unwrap();
-    assert_eq!((sr.outbox.uploaded, sr.outbox.offloaded), (1, 1), "{sr:?}");
+    assert_eq!((sr.outbox.uploaded, sr.outbox.offloaded), (2, 2), "{sr:?}");
+    // The source went to the Ring and came back in its index (a new Moon
+    // pairing would see the same).
+    moon.sync_index_for(st.ring_id.clone()).unwrap();
     let after_share = moon.entry(remote_share.id).unwrap();
+    assert_eq!(after_share.source.as_deref(), Some("com.twitter.android"));
+    if has_xattr {
+        assert_eq!(moon.entry(dl_share.id).unwrap().source.as_deref(), Some(url));
+    } else {
+        eprintln!("no user xattrs on this file system: download-address check skipped");
+    }
+    let ring_sources: Vec<(String, Option<String>)> = {
+        let c = rusqlite::Connection::open(d.join("data/ring.db")).unwrap();
+        let mut s = c.prepare("SELECT path, source FROM files WHERE path LIKE 'Custom/Sub/%' ORDER BY path").unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(ring_sources[1], ("Custom/Sub/note.txt".into(), Some("com.twitter.android".into())));
     assert_eq!(after_share.state, EntryState::RemoteOnly);
     assert_eq!(after_share.local_path, None);
     assert!(!staged.exists(), "staged share copy must be deleted after ACK");

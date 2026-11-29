@@ -121,6 +121,7 @@ struct UploadRow {
     expected: Blake3Hash,
     state: UploadState,
     result_file_id: Option<i64>,
+    source: Option<String>,
 }
 
 impl UploadRow {
@@ -133,7 +134,7 @@ impl UploadRow {
 }
 
 const UPLOAD_COLS: &str = "id, target_path, size, mtime_ns, chunk_size, chunk_count, \
-                           expected_blake3, state, result_file_id";
+                           expected_blake3, state, result_file_id, source";
 
 fn upload_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UploadRow> {
     let state: String = r.get(7)?;
@@ -147,6 +148,7 @@ fn upload_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UploadRow> {
         expected: r.get(6)?,
         state: UploadState::parse(&state).unwrap_or(UploadState::Failed),
         result_file_id: r.get(8)?,
+        source: r.get(9)?,
     })
 }
 
@@ -367,8 +369,8 @@ pub fn create(
     let now = now_secs();
     conn.execute(
         "INSERT INTO uploads (id, device_id, client_key, target_path, size, mtime_ns, chunk_size,
-           chunk_count, expected_blake3, state, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'open', ?10, ?10)",
+           chunk_count, expected_blake3, state, created_at, updated_at, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'open', ?10, ?10, ?11)",
         params![
             id,
             dev.id,
@@ -379,7 +381,8 @@ pub fn create(
             plan.chunk_size,
             plan.chunk_count(),
             req.blake3,
-            now
+            now,
+            clean_source(req.source.as_deref())
         ],
     )
     .map_err(DbError::from)?;
@@ -535,6 +538,12 @@ fn place(
     Err(conflict("no free name for this file"))
 }
 
+/// A source as sent by a Moon: trimmed, at most 2 KiB, no control characters.
+fn clean_source(s: Option<&str>) -> Option<String> {
+    let s = s?.trim();
+    (!s.is_empty() && s.len() <= 2048 && !s.chars().any(char::is_control)).then(|| s.to_owned())
+}
+
 /// Writes the committed file's index row. Returns the row.
 fn record_file(
     conn: &Connection,
@@ -542,15 +551,17 @@ fn record_file(
     stat: DiskStat,
     blake3: Blake3Hash,
     device_id: i64,
+    source: Option<&str>,
 ) -> Result<FileRow, DbError> {
     let seq = db::next_seq(conn)?;
     conn.execute(
-        "INSERT INTO files (path, folder, size, mtime_ns, mime, blake3, origin_device_id, seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO files (path, folder, size, mtime_ns, mime, blake3, origin_device_id, seq, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (path) DO UPDATE SET
            size = excluded.size, mtime_ns = excluded.mtime_ns, mime = excluded.mime,
            blake3 = excluded.blake3, thumb_blake3 = NULL,
-           origin_device_id = excluded.origin_device_id, deleted = 0, seq = excluded.seq",
+           origin_device_id = excluded.origin_device_id, deleted = 0, seq = excluded.seq,
+           source = excluded.source",
         params![
             path,
             path.folder(),
@@ -559,7 +570,8 @@ fn record_file(
             store::guess_mime(path),
             blake3,
             device_id,
-            seq
+            seq,
+            source
         ],
     )?;
     Ok(store::file_by_path(conn, path)?.expect("row just written"))
@@ -642,7 +654,7 @@ pub fn commit(up: &Uploads, dev: &AuthDevice, id: &str) -> Result<Committed, Api
         Placed::Linked(path) => {
             let meta = std::fs::symlink_metadata(path.to_fs_path(&up.root)).map_err(io_err)?;
             (
-                record_file(&tx, &path, DiskStat::of(&meta), u.expected, dev.id)?,
+                record_file(&tx, &path, DiskStat::of(&meta), u.expected, dev.id, u.source.as_deref())?,
                 true,
             )
         }

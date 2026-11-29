@@ -33,6 +33,7 @@ fn request(path: &str, content: &[u8]) -> CreateUploadRequest {
         mtime_ns: Some(MTIME_NS),
         blake3: hash_bytes(content),
         chunk_size: Some(CHUNK),
+        source: None,
     }
 }
 

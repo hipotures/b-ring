@@ -505,6 +505,41 @@ pub(crate) fn apply_scan(
 // Delta sync
 // ---------------------------------------------------------------------------
 
+/// A source worth keeping: trimmed, at most 2 KiB, no control characters.
+pub(crate) fn clean_source(s: Option<&str>) -> Option<String> {
+    let s = s?.trim();
+    (!s.is_empty() && s.len() <= 2048 && !s.chars().any(char::is_control)).then(|| s.to_owned())
+}
+
+/// The download address in the file's extended attributes (freedesktop
+/// names): written by curl/wget `--xattr`, yt-dlp `--xattrs`, KDE and some
+/// browsers. Lost when the file is copied without them (plain `cp`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn xattr_source(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    for name in [c"user.xdg.origin.url", c"user.xdg.referrer.url"] {
+        let mut buf = vec![0u8; 2048];
+        // SAFETY: both strings are NUL-terminated and `buf` is writable for
+        // its whole length.
+        let n = unsafe {
+            libc::getxattr(c_path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+        };
+        if n > 0 {
+            buf.truncate(n as usize);
+            if let Some(s) = clean_source(std::str::from_utf8(&buf).ok()) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn xattr_source(_path: &Path) -> Option<String> {
+    None
+}
+
 /// Applies one index entry from a Ring. True when it brings a file this
 /// device did not know (or new content for a remote-only one).
 pub(crate) fn apply_index_entry(
@@ -544,10 +579,11 @@ pub(crate) fn apply_index_entry(
         None => {
             c.execute(
                 "INSERT INTO entries (ring_id, ring_path, remote_file_id, size, mtime_ns, mime,
-                   blake3, thumb_blake3, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only')",
+                   blake3, thumb_blake3, state, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only', ?9)",
                 params![
-                    ring_db_id, e.path, e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb
+                    ring_db_id, e.path, e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb,
+                    e.source
                 ],
             )?;
         }
@@ -555,17 +591,17 @@ pub(crate) fn apply_index_entry(
             FileState::RemoteOnly => {
                 c.execute(
                     "UPDATE entries SET remote_file_id = ?1, size = ?2, mtime_ns = ?3, mime = ?4,
-                       blake3 = ?5, thumb_blake3 = ?6
+                       blake3 = ?5, thumb_blake3 = ?6, source = ?8
                      WHERE id = ?7",
-                    params![e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb, r.id],
+                    params![e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb, r.id, e.source],
                 )?;
             }
             FileState::Synced if e.blake3.is_none() || e.blake3 == r.blake3 => {
                 c.execute(
                     "UPDATE entries SET remote_file_id = ?1, mime = COALESCE(?2, mime),
-                       thumb_blake3 = ?3
+                       thumb_blake3 = ?3, source = COALESCE(?5, source)
                      WHERE id = ?4",
-                    params![e.id, e.mime, e.thumb, r.id],
+                    params![e.id, e.mime, e.thumb, r.id, e.source],
                 )?;
             }
             // The desktop replaced the version we have: same as a Ring-side
@@ -1002,6 +1038,19 @@ impl Moon {
         })
     }
 
+    /// Where the file of `job` came from: what we already know (e.g. the app
+    /// that shared it), else the platform's answer, else the download
+    /// address a browser or downloader left in its extended attributes.
+    fn source_of(&self, job: &Job) -> Option<String> {
+        if let Some(s) = &job.entry.source {
+            return Some(s.clone());
+        }
+        let lookup = self.sources.lock().expect("sources lock").clone();
+        lookup
+            .and_then(|l| clean_source(l.source_of(job.local.clone()).as_deref()))
+            .or_else(|| xattr_source(Path::new(&job.local)))
+    }
+
     /// Sends the file (resuming if possible) and returns the Ring's ACK.
     async fn upload(
         &self,
@@ -1042,12 +1091,20 @@ impl Moon {
             None => {
                 let path = RelPath::new(&job.entry.ring_path)
                     .map_err(|e| MoonError::invalid(format!("{}: {e}", job.entry.ring_path)))?;
+                let source = self.source_of(job);
+                if source.is_some() && source != job.entry.source {
+                    self.db().execute(
+                        "UPDATE entries SET source = ?1 WHERE id = ?2",
+                        params![source, entry_id],
+                    )?;
+                }
                 let req = CreateUploadRequest {
                     path,
                     size: job.snapshot.size,
                     mtime_ns: Some(job.snapshot.mtime_ns),
                     blake3: job.snapshot.blake3,
                     chunk_size: None,
+                    source,
                 };
                 match s
                     .json::<CreateUploadResponse>(s.post("/uploads").json(&req))
