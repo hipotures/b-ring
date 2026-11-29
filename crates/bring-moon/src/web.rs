@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
+use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::Uri;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -117,6 +118,48 @@ pub fn router(web: Arc<Web>) -> Router {
 /// Requests slower than this are logged, to find what makes the UI lag.
 pub(super) const SLOW: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// API requests whose response is still being sent: path and start. Browsers
+/// open at most 6 connections per server, so when a file request arrives
+/// while several are open, the log names them (they kept it waiting).
+static OPEN: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct OpenGuard(u64);
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        OPEN.lock()
+            .expect("open requests")
+            .retain(|o| o.0 != self.0);
+    }
+}
+
+fn track_open(path: &str) -> OpenGuard {
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut open = OPEN.lock().expect("open requests");
+    if path.ends_with("/content") && open.len() >= 3 {
+        let now = std::time::Instant::now();
+        let list: Vec<String> = open
+            .iter()
+            .map(|(_, p, t)| {
+                format!(
+                    "{} ({} ms)",
+                    p.trim_start_matches("/api/rings/"),
+                    (now - *t).as_millis()
+                )
+            })
+            .collect();
+        eprintln!(
+            "bring-moon: {} requests still open when {} arrived: {}",
+            open.len(),
+            path.trim_start_matches("/api/rings/"),
+            list.join(", ")
+        );
+    }
+    open.push((id, path.to_owned(), std::time::Instant::now()));
+    OpenGuard(id)
+}
+
 async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
@@ -140,7 +183,16 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
     let path = req.uri().path().to_owned();
     let method = req.method().clone();
     let started = std::time::Instant::now();
-    let mut resp = if authed || path == "/login" {
+    let mut resp = if authed && path.starts_with("/api/") {
+        // Open until the whole body is sent or the browser drops it.
+        let open = track_open(&path);
+        let (parts, body) = next.run(req).await.into_parts();
+        let body = futures_util::StreamExt::map(body.into_data_stream(), move |chunk| {
+            let _ = &open;
+            chunk
+        });
+        Response::from_parts(parts, Body::from_stream(body))
+    } else if authed || path == "/login" {
         next.run(req).await
     } else if path.starts_with("/api/") {
         ApiError(StatusCode::UNAUTHORIZED, "not logged in".into()).into_response()
