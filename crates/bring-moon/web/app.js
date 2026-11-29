@@ -250,6 +250,25 @@ function renderChrome() {
 
 /* ---------- Router ---------------------------------------------------- */
 
+/* The top bar's back arrow goes one level up, like an app: Ring settings
+   -> its files, a folder -> its parent. Pages from the menu have no arrow. */
+function upArrow(h) {
+  let m;
+  let to = "";
+  let tip = "";
+  if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/))) {
+    to = filesHref(m[1]); tip = `Back to ${ringById(m[1])?.name || "files"}`;
+  } else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/files\/(.+)$/))) {
+    const parts = decodeDir(m[2]).split("/").filter(Boolean);
+    parts.pop();
+    to = filesHref(m[1], parts.join("/"));
+    tip = `Back to ${parts.at(-1) || ringById(m[1])?.name || "files"}`;
+  }
+  const a = $("#nav-up");
+  a.hidden = !to;
+  if (to) { a.href = to; a.setAttribute("aria-label", tip); a.dataset.tmTip = tip; }
+}
+
 function route() {
   const s = state.status;
   // "#/ring/<id>/files/<dir>?open=<name>" opens that file's preview.
@@ -265,6 +284,7 @@ function route() {
     history.replaceState(history.state, "", s.rings.length ? `#/ring/${s.rings[0].ring_id}` : "#/pair");
     return route();
   }
+  upArrow(h);
   view?.leave?.();
   view = next;
   const main = $("#main");
@@ -276,34 +296,9 @@ function route() {
   window.scrollTo(0, 0);
 }
 route.first = true;
-window.addEventListener("hashchange", () => { histStep(); if (state.status) route(); });
+window.addEventListener("hashchange", () => { if (state.status) route(); });
 
-/* Back/forward arrows in the top bar (the app window has no browser
-   toolbar). Each history entry gets its position in history.state, so the
-   arrows know whether there is somewhere to go. */
-const HIST_MAX = "bm-hist-max";
-function histStep() {
-  let n = history.state?.n;
-  if (n === undefined) {
-    // A new entry (a link or a typed address): one past the entry we left.
-    n = histStep.at + 1;
-    history.replaceState({ ...(history.state || {}), n }, "");
-    try { sessionStorage.setItem(HIST_MAX, String(n)); } catch { /* none */ }
-  }
-  histStep.at = n;
-  let max = n;
-  try { max = Math.max(n, Number(sessionStorage.getItem(HIST_MAX)) || 0); } catch { /* none */ }
-  $("#nav-back").disabled = n <= 0;
-  $("#nav-fwd").disabled = n >= max;
-}
-histStep.at = -1;
-if (history.state?.n === undefined) {
-  history.replaceState({ ...(history.state || {}), n: 0 }, "");
-  try { sessionStorage.setItem(HIST_MAX, "0"); } catch { /* none */ }
-}
-histStep();
-$("#nav-back").addEventListener("click", () => history.back());
-$("#nav-fwd").addEventListener("click", () => history.forward());
+
 
 /* Re-renders `root`; the focused control (by data-act / data-id) keeps focus. */
 function replaceKeepingFocus(root, html) {
@@ -807,7 +802,6 @@ function filesView(ringId, dir, open = null) {
         <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
         ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : `<p class="tm-meta-row" id="fv-meta">${ringMeta(r)}</p>`}</div>
       <div class="bm-actions">
-        ${parts.length ? `<a class="tm-btn tm-btn--outline" href="${filesHref(ringId, parts.slice(0, -1).join("/"))}">${icon("up", "tm-icon--sm")}Up</a>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
       <div id="fv-status">${ringAlerts(r, true)}</div>

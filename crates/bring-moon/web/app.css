@@ -233,6 +233,3 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-viewer__held { pointer-events: none; }
 .bm-viewer__stage > .bm-viewer__held ~ * { position: relative; z-index: 1; }
 
-/* Back/forward in the top bar. */
-.bm-histnav { display: inline-flex; gap: var(--tm-space-1); margin-inline-end: var(--tm-space-1); }
-.bm-histnav .tm-btn:disabled { opacity: .35; }
