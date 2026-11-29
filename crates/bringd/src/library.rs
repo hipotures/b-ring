@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use bring_core::RelPath;
-use bring_core::api::{EXTERNAL_DIR, LibraryError, LibraryInfo};
+use bring_core::api::{DeviceFolder, EXTERNAL_DIR, LibraryError, LibraryInfo, LibraryMount};
 use bring_core::db::{self, DbError};
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{info, warn};
@@ -58,9 +58,20 @@ fn invalid(msg: impl Into<String>) -> LibraryErr {
     LibraryErr::Invalid(msg.into())
 }
 
-/// `external/<name>/`
-fn prefix_of(name: &str) -> String {
-    format!("{EXTERNAL_DIR}/{name}/")
+/// Where a library's rows start: `<mount>/`, or `external/<name>/` for one
+/// attached before libraries went into devices' folders.
+fn prefix_of(name: &str, mount: Option<&str>) -> String {
+    match mount {
+        Some(m) => format!("{m}/"),
+        None => format!("{EXTERNAL_DIR}/{name}/"),
+    }
+}
+
+/// `prefix_of` without the trailing `/`.
+fn ring_path_of(name: &str, mount: Option<&str>) -> String {
+    let mut p = prefix_of(name, mount);
+    p.pop();
+    p
 }
 
 /// Handle to the scanning thread.
@@ -159,6 +170,8 @@ struct Lib {
     root: PathBuf,
     started: i64,
     cursor: Option<String>,
+    /// Where its rows start (`<mount>/`).
+    prefix: String,
 }
 
 enum Job {
@@ -171,13 +184,16 @@ enum Job {
 fn next_job(c: &Connection) -> Result<Option<Job>, DbError> {
     let scan = c
         .query_row(
-            "SELECT id, name, root, scan_started_at, scan_cursor FROM libraries
+            "SELECT id, name, root, scan_started_at, scan_cursor, mount FROM libraries
              WHERE state = 'scanning' ORDER BY id LIMIT 1",
             [],
             |r| {
+                let name: String = r.get(1)?;
+                let mount: Option<String> = r.get(5)?;
                 Ok(Lib {
                     id: r.get(0)?,
-                    name: r.get(1)?,
+                    prefix: prefix_of(&name, mount.as_deref()),
+                    name,
                     root: PathBuf::from(r.get::<_, String>(2)?),
                     started: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
                     cursor: r.get(4)?,
@@ -332,7 +348,7 @@ struct Scan<'a> {
 
 /// Scans one library to the end (or until it is removed or restarted).
 fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
-    let prefix = prefix_of(&lib.name);
+    let prefix = lib.prefix.clone();
     // Safety net for an unmounted disk: an empty or missing folder must not
     // tombstone the whole library.
     let live: i64 = db.lock().query_row(
@@ -373,7 +389,8 @@ fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
         hand,
         to_hand: Vec::new(),
         lib,
-        end: format!("{EXTERNAL_DIR}/{}0", lib.name),
+        // Everything under "a/b/" sorts before "a/b0" ('0' follows '/').
+        end: format!("{}0", &prefix[..prefix.len() - 1]),
         prefix,
         resume: lib.cursor.clone(),
         rows: VecDeque::new(),
@@ -673,7 +690,7 @@ impl Scan<'_> {
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
                             params![
                                 path,
-                                EXTERNAL_DIR,
+                                self.lib.prefix.split('/').next().unwrap_or_default(),
                                 stat.size,
                                 stat.mtime_ns,
                                 store::guess_mime(path),
@@ -750,14 +767,15 @@ fn key(name: &str, is_dir: bool) -> String {
 // ---------------------------------------------------------------------------
 
 const INFO_COLS: &str = "id, name, root, state, created_at, scan_started_at, scan_finished_at,
-    dirs, files, bytes, added, changed, removed, errors, last_error";
+    dirs, files, bytes, added, changed, removed, errors, last_error, mount";
 
 fn info_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, LibraryInfo)> {
     let name: String = r.get(1)?;
+    let mount: Option<String> = r.get(15)?;
     Ok((
         r.get(0)?,
         LibraryInfo {
-            ring_path: format!("{EXTERNAL_DIR}/{name}"),
+            ring_path: ring_path_of(&name, mount.as_deref()),
             name,
             root: r.get(2)?,
             state: r.get(3)?,
@@ -772,20 +790,8 @@ fn info_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, LibraryInfo)> {
             removed: r.get(12)?,
             errors: r.get(13)?,
             last_error: r.get(14)?,
-            devices: Vec::new(),
         },
     ))
-}
-
-fn with_devices(c: &Connection, id: i64, mut info: LibraryInfo) -> Result<LibraryInfo, DbError> {
-    info.devices = c
-        .prepare(
-            "SELECT d.slug FROM library_devices ld JOIN devices d ON d.id = ld.device_id
-             WHERE ld.library_id = ?1 AND d.revoked_at IS NULL ORDER BY d.slug",
-        )?
-        .query_map([id], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    Ok(info)
 }
 
 /// All libraries except removed ones.
@@ -796,9 +802,81 @@ pub fn list(c: &Connection) -> Result<Vec<LibraryInfo>, DbError> {
         ))?
         .query_map([], info_row)?
         .collect::<Result<_, _>>()?;
-    rows.into_iter()
-        .map(|(id, i)| with_devices(c, id, i))
-        .collect()
+    Ok(rows.into_iter().map(|(_, i)| i).collect())
+}
+
+/// Where every library is attached, also those being detached (their rows
+/// are still there).
+pub fn mounts(c: &Connection) -> Result<Vec<LibraryMount>, DbError> {
+    Ok(c.prepare("SELECT name, root, mount FROM libraries ORDER BY name")?
+        .query_map([], |r| {
+            let name: String = r.get(0)?;
+            let mount: Option<String> = r.get(2)?;
+            Ok(LibraryMount {
+                ring_path: ring_path_of(&name, mount.as_deref()),
+                name,
+                root: r.get(1)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The library attached at `path` or above it, if any.
+pub fn mounted_at(c: &Connection, path: &str) -> Result<Option<String>, DbError> {
+    Ok(mounts(c)?
+        .into_iter()
+        .find(|m| path == m.ring_path || path.starts_with(&format!("{}/", m.ring_path)))
+        .map(|m| m.name))
+}
+
+/// A library attached inside the folder of the device `slug`, if any.
+pub fn on_device(c: &Connection, slug: &str) -> Result<Option<String>, DbError> {
+    Ok(mounts(c)?
+        .into_iter()
+        .find(|m| m.ring_path.starts_with(&format!("{slug}/")))
+        .map(|m| m.name))
+}
+
+/// Stores the folders `device` uploads from, replacing what it sent before.
+pub fn set_device_folders(
+    c: &mut Connection,
+    device: i64,
+    folders: &[DeviceFolder],
+) -> Result<(), DbError> {
+    let tx = c.transaction()?;
+    tx.execute("DELETE FROM device_folders WHERE device_id = ?1", [device])?;
+    for f in folders {
+        tx.execute(
+            "INSERT OR REPLACE INTO device_folders (device_id, local_dir, ring_folder)
+             VALUES (?1, ?2, ?3)",
+            params![device, f.local_dir, f.ring_folder],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// This computer's name, as its Moon names itself by default (see
+/// bring-moon's `hostname`).
+pub fn this_host() -> Option<String> {
+    let run = |cmd: &str, args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new(cmd).args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).ok())
+            .flatten()
+            .map(|s| s.trim().to_owned())
+    };
+    let name = if cfg!(target_os = "macos") {
+        run("scutil", &["--get", "ComputerName"])
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .map(|s| s.trim().to_owned())
+    };
+    name.filter(|s| !s.is_empty())
+        .or_else(|| run("uname", &["-n"]).map(|s| s.trim_end_matches(".local").to_owned()))
+        .filter(|s| !s.is_empty())
 }
 
 fn by_name(c: &Connection, name: &str) -> Result<Option<(i64, LibraryInfo)>, DbError> {
@@ -817,16 +895,31 @@ fn active(c: &Connection, name: &str) -> Result<(i64, LibraryInfo), LibraryErr> 
     }
 }
 
-/// Registers a library and queues its first scan. `name` becomes a path
-/// segment (lower case letters, digits and dashes).
+/// Where to attach a library: into whose folder, and what is "home" there.
+pub struct Place<'a> {
+    /// Device (slug or id); `None`: the one named like `host`.
+    pub to: Option<&'a str>,
+    /// This computer's name.
+    pub host: Option<&'a str>,
+    /// A folder under it goes in under its path from here
+    /// (`~/Photos/2024` -> `<device>/Photos/2024`); others by their name.
+    pub home: Option<&'a Path>,
+}
+
+/// Attaches a library and queues its first scan. It goes into a device's
+/// folder (`<device>/<path under home>`), where every device sees it. Its
+/// `name` (default: the folder's name) names it in commands.
+///
+/// Refused when it would overlap: the Ring folder, another library, a
+/// folder some Moon uploads from (and frees after uploading), where that
+/// Moon's files go on the Ring, or files already on the Ring there.
 pub fn add(
     c: &Connection,
-    name: &str,
+    name: Option<&str>,
     root: &str,
     ring_root: &Path,
-    devices: &[String],
+    place: &Place,
 ) -> Result<LibraryInfo, LibraryErr> {
-    let slug = devices::slugify(name);
     let root = Path::new(root);
     if !root.is_absolute() {
         return Err(invalid("give the folder as an absolute path"));
@@ -847,26 +940,96 @@ pub fn add(
             ring_root.display()
         )));
     }
-    for other in list(c)? {
-        let o = Path::new(&other.root);
-        if other.name != slug && (root.starts_with(o) || o.starts_with(&root)) {
+    let base = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| invalid("cannot attach the root folder"))?;
+    let slug = devices::slugify(name.unwrap_or(&base));
+    if slug.is_empty() {
+        return Err(invalid("give the library a name with --name"));
+    }
+    // Into whose folder.
+    let dev = match place.to {
+        Some(d) => devices::find(c, d)?
+            .filter(|d| d.revoked_at.is_none())
+            .ok_or_else(|| invalid(format!("no device {d:?} (see `bring devices`)")))?,
+        None => {
+            let host = place.host.map(devices::slugify).unwrap_or_default();
+            devices::find(c, &host)?
+                .filter(|d| d.revoked_at.is_none() && !host.is_empty())
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "no device named like this computer ({host:?}); say whose folder it goes into with --to DEVICE (see `bring devices`)"
+                    ))
+                })?
+        }
+    };
+    let rel = place
+        .home
+        .and_then(|h| h.canonicalize().ok())
+        .and_then(|h| root.strip_prefix(h).ok().map(Path::to_owned))
+        .filter(|r| !r.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from(&base));
+    let mount = format!("{}/{}", dev.slug, rel.to_string_lossy());
+    let mount = RelPath::new(&mount)
+        .map_err(|e| invalid(format!("{mount:?} cannot be a place on the Ring: {e}")))?
+        .as_str()
+        .to_owned();
+    let root_s = root.to_string_lossy().into_owned();
+    let lib_overlap = |o: &LibraryMount| {
+        bring_core::api::paths_overlap(&root_s, &o.root)
+            || bring_core::api::paths_overlap(&mount, &o.ring_path)
+    };
+    if let Some(o) = mounts(c)?.into_iter().find(lib_overlap) {
+        return Err(invalid(format!(
+            "{} ({mount}) overlaps library {:?} ({}, {})",
+            root.display(),
+            o.name,
+            o.root,
+            o.ring_path
+        )));
+    }
+    // A folder a Moon uploads from (and frees after uploading), or where
+    // its files go: attaching would empty it, or mix with its uploads.
+    let folders: Vec<(String, String, String)> = c
+        .prepare(
+            "SELECT d.slug, f.local_dir, f.ring_folder FROM device_folders f
+             JOIN devices d ON d.id = f.device_id WHERE d.revoked_at IS NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (who, local, ring) in folders {
+        if bring_core::api::paths_overlap(&root_s, &local) {
             return Err(invalid(format!(
-                "{} overlaps library {:?} ({})",
-                root.display(),
-                other.name,
-                other.root
+                "{} overlaps {local}, a folder {who} uploads from (and frees after uploading); a library is never touched, so it cannot be both",
+                root.display()
+            )));
+        }
+        if bring_core::api::paths_overlap(&mount, &ring) {
+            return Err(invalid(format!(
+                "{mount} overlaps {ring}, where {who} uploads {local}; attach it elsewhere (--to, or move the folder)"
             )));
         }
     }
-    let mut device_ids = Vec::new();
-    for d in devices {
-        let dev = devices::find(c, d)?
-            .filter(|d| d.revoked_at.is_none())
-            .ok_or_else(|| invalid(format!("no device {d:?} (see `bring devices`)")))?;
-        device_ids.push(dev.id);
+    // Files the Ring keeps there already, on its disk or in its index.
+    if ring_root.join(&mount).exists() {
+        return Err(invalid(format!(
+            "{} exists in the Ring folder; a library cannot go there",
+            ring_root.join(&mount).display()
+        )));
+    }
+    let taken: Option<String> = c
+        .query_row(
+            "SELECT path FROM files WHERE deleted = 0 AND (path = ?1 OR (path >= ?2 AND path < ?3)) LIMIT 1",
+            params![mount, format!("{mount}/"), format!("{mount}0")],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(p) = taken {
+        return Err(invalid(format!("the Ring has files at {mount} already ({p})")));
     }
     let now = devices::now_secs();
-    let id = match by_name(c, &slug)? {
+    match by_name(c, &slug)? {
         Some((_, i)) if i.state != "removed" => {
             return Err(invalid(format!("library {slug:?} exists (at {})", i.root)));
         }
@@ -877,58 +1040,14 @@ pub fn add(
         }
         None => {
             c.execute(
-                "INSERT INTO libraries (name, root, created_at, state, scan_started_at)
-                 VALUES (?1, ?2, ?3, 'scanning', ?3)",
-                params![slug, root.to_string_lossy(), now],
+                "INSERT INTO libraries (name, root, created_at, state, scan_started_at, mount)
+                 VALUES (?1, ?2, ?3, 'scanning', ?3, ?4)",
+                params![slug, root_s, now, mount],
             )?;
-            c.last_insert_rowid()
         }
-    };
-    for dev in device_ids {
-        c.execute(
-            "INSERT OR IGNORE INTO library_devices (library_id, device_id) VALUES (?1, ?2)",
-            params![id, dev],
-        )?;
     }
-    info!(library = %slug, root = %root.display(), "library attached");
-    let (id, info) = active(c, &slug)?;
-    Ok(with_devices(c, id, info)?)
-}
-
-/// Gives one more device a library's files. Rows it was not sent before
-/// get new `seq`s, so its next index sync fetches them.
-pub fn share(c: &mut Connection, name: &str, device: &str) -> Result<LibraryInfo, LibraryErr> {
-    let (id, _) = active(c, name)?;
-    let dev = devices::find(c, device)?
-        .filter(|d| d.revoked_at.is_none())
-        .ok_or_else(|| invalid(format!("no device {device:?} (see `bring devices`)")))?;
-    let tx = c.transaction()?;
-    let new = tx.execute(
-        "INSERT OR IGNORE INTO library_devices (library_id, device_id) VALUES (?1, ?2)",
-        params![id, dev.id],
-    )?;
-    if new > 0 {
-        // `base + id` is unique and above every seq handed out so far.
-        let base: i64 = tx.query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| {
-            r.get(0)
-        })?;
-        let max_id: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(id), 0) FROM files WHERE library_id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "UPDATE files SET seq = ?1 + id WHERE library_id = ?2",
-            params![base, id],
-        )?;
-        tx.execute(
-            "UPDATE meta SET value = ?1 WHERE key = 'next_seq'",
-            [base + max_id + 1],
-        )?;
-    }
-    tx.commit()?;
-    let (id, info) = active(c, name)?;
-    Ok(with_devices(c, id, info)?)
+    info!(library = %slug, root = %root.display(), at = %mount, "library attached");
+    Ok(active(c, &slug)?.1)
 }
 
 /// Starts the scan over (a running one stops at its next batch).
@@ -941,21 +1060,19 @@ pub fn rescan(c: &Connection, name: &str) -> Result<LibraryInfo, LibraryErr> {
          WHERE id = ?2",
         params![devices::now_secs(), id],
     )?;
-    let (id, info) = active(c, name)?;
-    Ok(with_devices(c, id, info)?)
+    Ok(active(c, name)?.1)
 }
 
-/// Starts a new scan of every library `device` gets that is not being
-/// scanned already ("Sync now" on that device: files added to the folder
-/// show up). Returns how many were started.
-pub fn rescan_for_device(c: &Connection, device: i64) -> Result<usize, DbError> {
+/// Starts a new scan of every library not being scanned already (a
+/// device's "Sync now": files added to the folders show up). Returns how
+/// many were started.
+pub fn rescan_all(c: &Connection) -> Result<usize, DbError> {
     Ok(c.execute(
         "UPDATE libraries SET state = 'scanning', scan_started_at = ?1, scan_finished_at = NULL,
            scan_cursor = NULL, dirs = 0, files = 0, bytes = 0, added = 0, changed = 0,
            removed = 0, errors = 0, last_error = NULL
-         WHERE state IN ('done', 'failed')
-           AND id IN (SELECT library_id FROM library_devices WHERE device_id = ?2)",
-        params![devices::now_secs(), device],
+         WHERE state IN ('done', 'failed')",
+        params![devices::now_secs()],
     )?)
 }
 
@@ -998,15 +1115,15 @@ pub fn disk_path(
     let Some(lib) = row.library_id else {
         return Ok(Some(row.path.to_fs_path(ring_root)));
     };
-    let found: Option<(String, String)> = c
+    let found: Option<(String, String, Option<String>)> = c
         .query_row(
-            "SELECT name, root FROM libraries WHERE id = ?1 AND state != 'removed'",
+            "SELECT name, root, mount FROM libraries WHERE id = ?1 AND state != 'removed'",
             [lib],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(found.and_then(|(name, root)| {
-        let rel = row.path.as_str().strip_prefix(&prefix_of(&name))?;
+    Ok(found.and_then(|(name, root, mount)| {
+        let rel = row.path.as_str().strip_prefix(&prefix_of(&name, mount.as_deref()))?;
         Some(Path::new(&root).join(rel))
     }))
 }

@@ -815,10 +815,10 @@ const tellDebug = () => api("POST", "/api/debug", { on: debugOn() }).catch(() =>
 // The Ring keeps a screen preview of every picture but SVG (drawn as is).
 const previewUrl = (ringId, f) => (f.state !== "local" && kind(f) === "image" && f.mime !== "image/svg+xml" ? `/api/rings/${ringId}/files/${f.id}/preview` : null);
 const contentUrl = (ringId, f, download = false) => `/api/rings/${ringId}/files/${f.id}/content${download ? "?download=1" : ""}`;
-// Files of external libraries get their thumbnails when first shown: the
-// Ring makes them on request.
+// A file only on the Ring without a thumbnail yet (a library's, say) gets
+// one when first shown: the Ring makes it on request.
 const thumbUrl = (ringId, f) => (f.thumb ? `/api/rings/${ringId}/thumbs/${f.thumb}`
-  : f.ring_path?.startsWith("external/") && /^(image|video)\//.test(f.mime || "") ? `/api/rings/${ringId}/files/${f.id}/thumb`
+  : f.state === "remote" && /^(image|video)\//.test(f.mime || "") ? `/api/rings/${ringId}/files/${f.id}/thumb`
   : null);
 /* Picture for a tile: the Ring's thumbnail, or the local file itself for a
    small image that was not uploaded yet (no thumbnail exists then). */
@@ -1020,7 +1020,7 @@ function filesView(ringId, dir, open = null, show = null) {
     const found = data.found;
     const folders = data.folders.length
       ? `<ul class="tm-list bm-tree">${data.folders.map((f) => `<li><a class="tm-row tm-row--interactive bm-tree__row" href="${filesHref(ringId, f.path)}">
-          ${icon("folder")}<span class="tm-truncate bm-tree__name">${esc(f.name)}</span>
+          ${icon("folder", f.library ? "bm-folder--full" : "")}<span class="tm-truncate bm-tree__name">${esc(f.name)}</span>
           <span class="tm-meta tm-num">${plural(f.files, "file", "files")} · ${bytes(f.bytes)}</span>${icon("chevronRight", "tm-icon--sm bm-dir__go")}</a></li>`).join("")}</ul>`
       : "";
     const more = data.total_files > files.length

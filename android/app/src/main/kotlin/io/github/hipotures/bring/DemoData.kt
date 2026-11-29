@@ -100,7 +100,7 @@ object DemoData {
         )
         val files = rows.filterIsInstance<DirRow.File<Entry>>().map { it.item }
         val folders = rows.filterIsInstance<DirRow.Folder>()
-            .map { FolderSummary(it.name, it.path, it.files.toULong(), it.bytes.toULong()) }
+            .map { FolderSummary(it.name, it.path, it.files.toULong(), it.bytes.toULong(), it.library) }
         val prefix = if (dir.isEmpty()) "" else "$dir/"
         val under = all.filter { it.ringPath.startsWith(prefix) }
         val counts = StateCounts(

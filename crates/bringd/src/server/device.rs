@@ -20,6 +20,16 @@ pub async fn rename(
         .to_owned();
     let old_slug = dev.slug.clone();
     let id = dev.id;
+    let slug = dev.slug.clone();
+    if let Some(lib) = state
+        .db
+        .call(move |c| crate::library::on_device(c, &slug))
+        .await?
+    {
+        return Err(ApiError::bad_request(format!(
+            "library {lib:?} is attached in this device's folder; detach it on the Ring first"
+        )));
+    }
     let updated = state
         .db
         .call(move |c| devices::rename(c, id, &clean))

@@ -160,6 +160,9 @@ pub struct FolderSummary {
     pub path: String,
     pub files: u64,
     pub bytes: u64,
+    /// A library attached on the Ring, or a folder in one: indexed in
+    /// place, never uploaded to or freed.
+    pub library: bool,
 }
 
 /// One folder of the Ring: its subfolders plus one page of the files directly in it.
@@ -297,6 +300,10 @@ impl Session {
 
     pub(crate) fn patch(&self, path: &str) -> RequestBuilder {
         self.http.patch(self.url(path)).bearer_auth(&self.token)
+    }
+
+    pub(crate) fn put(&self, path: &str) -> RequestBuilder {
+        self.http.put(self.url(path)).bearer_auth(&self.token)
     }
 
     pub(crate) fn http_delete(&self, path: &str) -> RequestBuilder {
@@ -806,6 +813,20 @@ impl Moon {
         if ring_folder.folder() == ".bring" {
             return Err(MoonError::invalid(".bring is reserved"));
         }
+        // The Ring's libraries, fresh when it can be reached: a folder that
+        // overlaps one would be emptied (uploading frees the files) or mix
+        // with it.
+        let mounts = match self.session_for(&ring_id) {
+            Ok(s) => self.rt.block_on(self.report_folders(&s)),
+            Err(e) => Err(e),
+        }
+        .or_else(|_| store::ring_mounts(&self.db(), ring.id))?;
+        if let Some(m) = store::mount_overlap(&mounts, &local_dir, ring_folder.as_str()) {
+            return Err(MoonError::invalid(format!(
+                "{local_dir} (to {ring_folder}) overlaps library {:?}: {} on the Ring's computer, {} on the Ring; a library is never uploaded or freed",
+                m.name, m.root, m.ring_path
+            )));
+        }
         let db = self.db();
         db.execute(
             "INSERT INTO watched_folders (ring_id, local_dir, ring_folder, enabled)
@@ -814,11 +835,18 @@ impl Moon {
                ring_folder = excluded.ring_folder, enabled = 1",
             params![ring.id, local_dir, ring_folder.as_str()],
         )?;
-        store::watched_folders(&db, ring.id)?
+        let added = store::watched_folders(&db, ring.id)?
             .into_iter()
             .find(|f| f.local_dir == local_dir)
-            .ok_or_else(|| MoonError::storage("watched folder vanished"))
+            .ok_or_else(|| MoonError::storage("watched folder vanished"))?;
+        drop(db);
+        // Tell the Ring now, so a library is not attached over it.
+        if let Ok(s) = self.session_for(&ring_id) {
+            let _ = self.rt.block_on(self.report_folders(&s));
+        }
+        Ok(added)
     }
+
 
     pub fn add_watched_folder(
         &self,
@@ -1063,6 +1091,9 @@ impl Moon {
         self.cancel.store(false, Ordering::Relaxed);
         let s = self.session_for(&ring_id)?;
         self.rt.block_on(async {
+            // Best effort: a Ring before libraries in devices' folders has
+            // no `/folders`; the mounts stored last stay.
+            let _ = self.report_folders(&s).await;
             let mut index = self.sync_index_inner(&s).await?;
             let scan = self.scan_local_inner(s.ring.id)?;
             let (outbox, uploaded_ids) = self.process_outbox_tracked(&s, listener.as_ref()).await?;
@@ -1181,11 +1212,16 @@ impl Moon {
              GROUP BY seg HAVING SUM(c) > 0 ORDER BY seg COLLATE NOCASE"
         ))?;
         let start = prefix.chars().count() as i64 + 1;
+        let mounts = store::ring_mounts(&db, ring.id)?;
         let folders = stmt
             .query_map(params![ring.id, start, prefix, upper], |r| {
                 let name: String = r.get(0)?;
+                let path = format!("{prefix}{name}");
                 Ok(FolderSummary {
-                    path: format!("{prefix}{name}"),
+                    library: mounts.iter().any(|m| {
+                        path == m.ring_path || path.starts_with(&format!("{}/", m.ring_path))
+                    }),
+                    path,
                     name,
                     files: r.get::<_, i64>(1)?.max(0) as u64,
                     bytes: r.get::<_, i64>(2)?.max(0) as u64,

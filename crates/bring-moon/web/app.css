@@ -287,3 +287,7 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-libs__line { overflow-wrap: anywhere; }
 .bm-libs__err { color: var(--tm-danger); }
 .bm-libs__bar { width: 100%; }
+
+/* A library's folder: full (its files stay where they are), where a synced
+   folder is an outline (its files leave the source). */
+.tm-icon.bm-folder--full { fill: currentColor; }

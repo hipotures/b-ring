@@ -521,6 +521,29 @@ val FolderGlyph: ImageVector by lazy {
     }.build()
 }
 
+/**
+ * [FolderGlyph] filled: a library of the Ring, indexed in place (its files stay where they are),
+ * where a synced folder is an outline (its files leave the source).
+ */
+val FullFolderGlyph: ImageVector by lazy {
+    ImageVector.Builder("folder_full", 24.dp, 24.dp, 24f, 24f).apply {
+        path(
+            fill = SolidColor(Color.Black),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineJoin = StrokeJoin.Miter,
+        ) {
+            moveTo(3f, 5f)
+            lineTo(10f, 5f)
+            lineTo(12f, 7.5f)
+            lineTo(21f, 7.5f)
+            lineTo(21f, 19f)
+            lineTo(3f, 19f)
+            close()
+        }
+    }.build()
+}
+
 /** [FolderGlyph] with a plus inside: "add a watched folder", distinct from the bare Add Ring `+`. */
 val NewFolderGlyph: ImageVector by lazy {
     ImageVector.Builder("new_folder", 24.dp, 24.dp, 24f, 24f).apply {

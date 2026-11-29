@@ -2,10 +2,22 @@ use super::*;
 use bring_core::db::Role;
 use std::fs;
 
+/// The library's folder: `<home>/photos`.
+struct LibDir(tempfile::TempDir, PathBuf);
+
+impl LibDir {
+    fn path(&self) -> &Path {
+        &self.1
+    }
+    fn home(&self) -> &Path {
+        self.0.path()
+    }
+}
+
 struct T {
     db: Db,
     ring: tempfile::TempDir,
-    lib: tempfile::TempDir,
+    lib: LibDir,
     /// What the scans handed to the hasher.
     handed: std::sync::Mutex<Vec<String>>,
     thumbs: Option<ThumbStore>,
@@ -15,7 +27,12 @@ fn setup() -> T {
     T {
         db: Db::from_conn(db::open_in_memory(Role::Ring).unwrap()),
         ring: tempfile::tempdir().unwrap(),
-        lib: tempfile::tempdir().unwrap(),
+        lib: {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("photos");
+            fs::create_dir(&dir).unwrap();
+            LibDir(home, dir)
+        },
         handed: Default::default(),
         thumbs: None,
     }
@@ -28,16 +45,26 @@ fn write(root: &Path, rel: &str, body: &str) {
 }
 
 impl T {
-    fn add(&self, devices: &[&str]) -> LibraryInfo {
-        let devs: Vec<String> = devices.iter().map(|s| s.to_string()).collect();
+    /// Attaches the library into the folder of "desk" (this computer).
+    fn add(&self) -> LibraryInfo {
+        if devices::find(&self.db.lock(), "desk").unwrap().is_none() {
+            self.device("desk");
+        }
+        self.attach(Some("Photos"), self.lib.path()).unwrap()
+    }
+
+    fn attach(&self, name: Option<&str>, root: &Path) -> Result<LibraryInfo, LibraryErr> {
         add(
             &self.db.lock(),
-            "Photos",
-            self.lib.path().to_str().unwrap(),
+            name,
+            root.to_str().unwrap(),
             self.ring.path(),
-            &devs,
+            &Place {
+                to: None,
+                host: Some("Desk"),
+                home: Some(self.lib.home()),
+            },
         )
-        .unwrap()
     }
 
     /// Runs every queued job to the end, like the thread does.
@@ -107,17 +134,17 @@ fn scan_indexes_in_place_and_finishes() {
     write(t.lib.path(), "2020/sub/b.jpg", "bbb");
     write(t.lib.path(), "2020-x/c.mp4", "c");
     write(t.lib.path(), "top.txt", "t");
-    let i = t.add(&[]);
+    let i = t.add();
     assert_eq!((i.name.as_str(), i.state.as_str()), ("photos", "scanning"));
-    assert_eq!(i.ring_path, "external/photos");
+    assert_eq!(i.ring_path, "desk/photos");
     t.run();
     assert_eq!(
         t.live(),
         [
-            "external/photos/2020-x/c.mp4",
-            "external/photos/2020/a.jpg",
-            "external/photos/2020/sub/b.jpg",
-            "external/photos/top.txt",
+            "desk/photos/2020-x/c.mp4",
+            "desk/photos/2020/a.jpg",
+            "desk/photos/2020/sub/b.jpg",
+            "desk/photos/top.txt",
         ]
     );
     let i = t.info();
@@ -129,7 +156,7 @@ fn scan_indexes_in_place_and_finishes() {
         .db
         .lock()
         .query_row(
-            "SELECT blake3, added_at, mime FROM files WHERE path = 'external/photos/2020/a.jpg'",
+            "SELECT blake3, added_at, mime FROM files WHERE path = 'desk/photos/2020/a.jpg'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -150,9 +177,9 @@ fn rescan_adds_changes_and_tombstones() {
     write(t.lib.path(), "a.jpg", "a");
     write(t.lib.path(), "d/b.jpg", "b");
     write(t.lib.path(), "d/c.jpg", "c");
-    t.add(&[]);
+    t.add();
     t.run();
-    let seq_a = t.seq_of("external/photos/a.jpg");
+    let seq_a = t.seq_of("desk/photos/a.jpg");
     fs::remove_file(t.lib.path().join("d/b.jpg")).unwrap();
     write(t.lib.path(), "d/c.jpg", "changed");
     write(t.lib.path(), "e.jpg", "e");
@@ -161,15 +188,15 @@ fn rescan_adds_changes_and_tombstones() {
     assert_eq!(
         t.live(),
         [
-            "external/photos/a.jpg",
-            "external/photos/d/c.jpg",
-            "external/photos/e.jpg"
+            "desk/photos/a.jpg",
+            "desk/photos/d/c.jpg",
+            "desk/photos/e.jpg"
         ]
     );
     let i = t.info();
     assert_eq!((i.added, i.changed, i.removed, i.files), (1, 1, 1, 3));
     // Unchanged rows keep their seq: the Moons fetch nothing for them.
-    assert_eq!(t.seq_of("external/photos/a.jpg"), seq_a);
+    assert_eq!(t.seq_of("desk/photos/a.jpg"), seq_a);
     // A file that comes back is live again.
     write(t.lib.path(), "d/b.jpg", "b");
     rescan(&t.db.lock(), "photos").unwrap();
@@ -184,7 +211,7 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
     for n in 0..30 {
         write(t.lib.path(), &format!("d{}/f{n:02}.jpg", n % 3), "x");
     }
-    t.add(&[]);
+    t.add();
     // As if the daemon stopped after d0/: rows and counters up to there
     // are saved, the cursor points at its last file.
     let lib = match next_job(&t.db.lock()).unwrap() {
@@ -202,11 +229,11 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
             hand: &hand,
             to_hand: Vec::new(),
             lib: &lib,
-            prefix: prefix_of(&lib.name),
-            end: format!("{EXTERNAL_DIR}/{}0", lib.name),
+            prefix: lib.prefix.clone(),
+            end: "desk/photos0".into(),
             resume: None,
             rows: VecDeque::new(),
-            rows_after: prefix_of(&lib.name),
+            rows_after: lib.prefix.clone(),
             rows_done: false,
             ops: Vec::new(),
             delta: Delta::default(),
@@ -226,7 +253,7 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
             .query_row("SELECT scan_cursor FROM libraries", [], |r| r.get(0))
             .unwrap();
     assert_eq!(cursor, "d0/f27.jpg");
-    let first = t.seq_of("external/photos/d0/f00.jpg");
+    let first = t.seq_of("desk/photos/d0/f00.jpg");
     t.run();
     let i = t.info();
     assert_eq!(
@@ -235,14 +262,14 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
     );
     assert_eq!(t.live().len(), 30);
     // d0 was not walked again.
-    assert_eq!(t.seq_of("external/photos/d0/f00.jpg"), first);
+    assert_eq!(t.seq_of("desk/photos/d0/f00.jpg"), first);
 }
 
 #[test]
 fn an_empty_or_missing_folder_does_not_wipe_the_library() {
     let t = setup();
     write(t.lib.path(), "a.jpg", "a");
-    t.add(&[]);
+    t.add();
     t.run();
     fs::remove_file(t.lib.path().join("a.jpg")).unwrap();
     rescan(&t.db.lock(), "photos").unwrap();
@@ -264,7 +291,7 @@ fn an_unreadable_folder_is_an_error_not_a_deletion() {
     let t = setup();
     write(t.lib.path(), "ok/a.jpg", "a");
     write(t.lib.path(), "locked/b.jpg", "b");
-    t.add(&[]);
+    t.add();
     t.run();
     let locked = t.lib.path().join("locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
@@ -285,72 +312,122 @@ fn an_unreadable_folder_is_an_error_not_a_deletion() {
 }
 
 #[test]
-fn only_chosen_devices_get_the_files() {
+fn every_device_gets_the_files_inside_the_computers_folder() {
     let t = setup();
-    let desk = t.device("desk");
     let phone = t.device("phone");
-    {
-        let c = t.db.lock();
-        let seq = db::next_seq(&c).unwrap();
-        c.execute(
-            "INSERT INTO files (path, folder, size, mtime_ns, seq) VALUES ('phone/own.jpg', 'phone', 1, 1, ?1)",
-            [seq],
-        )
-        .unwrap();
-    }
     write(t.lib.path(), "a.jpg", "a");
-    t.add(&["desk"]);
+    let i = t.add();
+    assert_eq!(i.ring_path, "desk/photos");
     t.run();
     let c = t.db.lock();
-    let paths = |dev| -> Vec<String> {
-        store::index_since(&c, 0, 100, dev)
-            .unwrap()
-            .0
-            .into_iter()
-            .map(|e| e.path.to_string())
-            .collect()
-    };
-    assert_eq!(paths(desk), ["phone/own.jpg", "external/photos/a.jpg"]);
-    assert_eq!(paths(phone), ["phone/own.jpg"]);
-    assert!(store::has_changes(&c, 1, desk).unwrap());
-    assert!(!store::has_changes(&c, 1, phone).unwrap());
-    drop(c);
-    // Shared later: the phone now gets them, above its old cursor.
-    let cursor = store::max_seq(&mut t.db.lock()).unwrap();
-    share(&mut t.db.lock(), "photos", "phone").unwrap();
-    let c = t.db.lock();
-    assert!(store::has_changes(&c, cursor, phone).unwrap());
-    drop(c);
-    let c = t.db.lock();
-    let got: Vec<String> = store::index_since(&c, cursor, 100, phone)
+    let got: Vec<String> = store::index_since(&c, 0, 100, phone)
         .unwrap()
         .0
         .into_iter()
         .map(|e| e.path.to_string())
         .collect();
-    assert_eq!(got, ["external/photos/a.jpg"]);
-    assert!(
-        db::next_seq(&c).unwrap() > store::index_since(&c, cursor, 100, phone).unwrap().0[0].seq
-    );
+    assert_eq!(got, ["desk/photos/a.jpg"]);
+    let folder: String = c
+        .query_row("SELECT folder FROM files WHERE path = 'desk/photos/a.jpg'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(folder, "desk");
+    // The Ring folder's scanner leaves it alone, though desk/ is on its disk.
+    fs::create_dir_all(t.ring.path().join("desk")).unwrap();
+    drop(c);
+    crate::scanner::reconcile(t.ring.path(), &t.db, Some(&RelPath::new("desk").unwrap())).unwrap();
+    crate::scanner::reconcile(t.ring.path(), &t.db, None).unwrap();
+    assert_eq!(t.live(), ["desk/photos/a.jpg"]);
+    // Nobody uploads into it, and the device is not renamed under it.
+    let c = t.db.lock();
+    assert_eq!(mounted_at(&c, "desk/photos/b.jpg").unwrap().as_deref(), Some("photos"));
+    assert_eq!(mounted_at(&c, "desk/photos").unwrap().as_deref(), Some("photos"));
+    assert_eq!(mounted_at(&c, "desk/photos2/b.jpg").unwrap(), None);
+    assert_eq!(on_device(&c, "desk").unwrap().as_deref(), Some("photos"));
+    assert_eq!(on_device(&c, "phone").unwrap(), None);
+}
+
+#[test]
+fn attaching_where_a_moon_uploads_from_or_to_is_refused() {
+    let t = setup();
+    let desk = t.device("desk");
+    let lib = t.lib.path().to_str().unwrap().to_owned();
+    let folder = |local: &str, ring: &str| DeviceFolder {
+        local_dir: local.into(),
+        ring_folder: ring.into(),
+    };
+    for (local, ring) in [
+        // The same folder, one inside it, one around it.
+        (lib.clone(), "desk/up".to_owned()),
+        (format!("{lib}/2020"), "desk/up".to_owned()),
+        (t.lib.home().to_str().unwrap().to_owned(), "desk/up".to_owned()),
+        // Its files would land where the library goes, or around it.
+        ("/elsewhere".to_owned(), "desk/photos".to_owned()),
+        ("/elsewhere".to_owned(), "desk".to_owned()),
+        ("/elsewhere".to_owned(), "desk/photos/sub".to_owned()),
+    ] {
+        set_device_folders(&mut t.db.lock(), desk, &[folder(&local, &ring)]).unwrap();
+        let e = t.attach(None, t.lib.path()).unwrap_err().to_string();
+        assert!(e.contains("overlaps"), "{local} -> {ring}: {e}");
+    }
+    // Next to it is fine.
+    set_device_folders(
+        &mut t.db.lock(),
+        desk,
+        &[folder(&format!("{lib}-2"), "desk/photos-2")],
+    )
+    .unwrap();
+    assert_eq!(t.attach(None, t.lib.path()).unwrap().ring_path, "desk/photos");
+}
+
+#[test]
+fn attaching_over_the_rings_own_files_is_refused() {
+    let t = setup();
+    t.device("desk");
+    // On the Ring's disk.
+    fs::create_dir_all(t.ring.path().join("desk/photos")).unwrap();
+    assert!(t.attach(None, t.lib.path()).unwrap_err().to_string().contains("exists"));
+    fs::remove_dir(t.ring.path().join("desk/photos")).unwrap();
+    // In the index.
+    let c = t.db.lock();
+    let seq = db::next_seq(&c).unwrap();
+    c.execute(
+        "INSERT INTO files (path, folder, size, mtime_ns, seq) VALUES ('desk/photos/x.jpg', 'desk', 1, 1, ?1)",
+        [seq],
+    )
+    .unwrap();
+    drop(c);
+    assert!(t.attach(None, t.lib.path()).unwrap_err().to_string().contains("has files"));
+    // Without a device named like this computer, it asks where.
+    let c = t.db.lock();
+    let e = add(&c, None, t.lib.path().to_str().unwrap(), t.ring.path(), &Place { to: None, host: Some("other"), home: None })
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("--to"), "{e}");
+    // Outside home: by the folder's name, into the chosen device's folder.
+    c.execute("DELETE FROM files", []).unwrap();
+    let i = add(&c, None, t.lib.path().to_str().unwrap(), t.ring.path(), &Place { to: Some("desk"), host: None, home: Some(Path::new("/nonexistent")) })
+        .unwrap();
+    assert_eq!(i.ring_path, "desk/photos");
 }
 
 #[test]
 fn remove_tombstones_and_names_are_checked() {
     let t = setup();
     write(t.lib.path(), "a.jpg", "a");
-    t.add(&[]);
+    t.add();
     t.run();
     let c = t.db.lock();
     // Same name, overlapping folders, the Ring folder, a relative path.
     let lib = t.lib.path().to_str().unwrap();
-    assert!(add(&c, "photos", "/", t.ring.path(), &[]).is_err());
-    assert!(add(&c, "other", lib, t.ring.path(), &[]).is_err());
-    assert!(add(&c, "x", t.ring.path().to_str().unwrap(), t.ring.path(), &[]).is_err());
-    assert!(add(&c, "x", "rel/dir", t.ring.path(), &[]).is_err());
-    assert!(add(&c, "x", "/tmp", t.ring.path(), &["nobody".into()]).is_err());
+    let p = |to| Place { to, host: Some("desk"), home: None };
+    assert!(add(&c, Some("photos"), "/", t.ring.path(), &p(None)).is_err());
+    assert!(add(&c, Some("other"), lib, t.ring.path(), &p(None)).is_err());
+    assert!(add(&c, Some("x"), t.ring.path().to_str().unwrap(), t.ring.path(), &p(None)).is_err());
+    assert!(add(&c, Some("x"), "rel/dir", t.ring.path(), &p(None)).is_err());
+    assert!(add(&c, Some("x"), "/tmp", t.ring.path(), &p(Some("nobody"))).is_err());
     remove(&c, "photos").unwrap();
     // Not attached again until it is cleared.
-    assert!(add(&c, "photos", lib, t.ring.path(), &[]).is_err());
+    assert!(add(&c, Some("photos"), lib, t.ring.path(), &p(None)).is_err());
     drop(c);
     t.run();
     assert!(t.live().is_empty());
@@ -358,9 +435,9 @@ fn remove_tombstones_and_names_are_checked() {
     // The folder itself is untouched.
     assert!(t.lib.path().join("a.jpg").is_file());
     // Attached again: the rows come back.
-    t.add(&[]);
+    t.add();
     t.run();
-    assert_eq!(t.live(), ["external/photos/a.jpg"]);
+    assert_eq!(t.live(), ["desk/photos/a.jpg"]);
 }
 
 #[test]
@@ -373,14 +450,14 @@ fn detach_clears_rows_previews_thumbnails_and_the_library() {
     write(t.lib.path(), "b.jpg", "b");
     write(t.ring.path(), "x.jpg", "x");
     t.device("phone");
-    t.add(&["phone"]);
+    t.add();
     t.run();
     let c = t.db.lock();
     // a.jpg has its own thumbnail, b.jpg shares one with a Ring file.
     let own = [1u8; 32];
     let shared = [2u8; 32];
-    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'external/photos/a.jpg'", [&own[..]]).unwrap();
-    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'external/photos/b.jpg'", [&shared[..]]).unwrap();
+    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'desk/photos/a.jpg'", [&own[..]]).unwrap();
+    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'desk/photos/b.jpg'", [&shared[..]]).unwrap();
     let seq = db::next_seq(&c).unwrap();
     c.execute(
         "INSERT INTO files (path, folder, size, mtime_ns, thumb_blake3, seq) VALUES ('phone/x.jpg', 'phone', 1, 1, ?1, ?2)",
@@ -417,7 +494,7 @@ fn detach_clears_rows_previews_thumbnails_and_the_library() {
     // library; the library, its device list and errors are gone.
     let (n, tied, newer): (i64, i64, i64) = c
         .query_row(
-            "SELECT COUNT(*), COUNT(library_id), SUM(seq > ?1) FROM files WHERE path LIKE 'external/%' AND deleted = 1",
+            "SELECT COUNT(*), COUNT(library_id), SUM(seq > ?1) FROM files WHERE path LIKE 'desk/photos/%' AND deleted = 1",
             [before],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -441,7 +518,7 @@ fn scan_hands_files_to_the_hasher_until_they_are_done() {
     write(t.lib.path(), "a.jpg", "a");
     write(t.lib.path(), "b.jpg", "b");
     write(t.lib.path(), "notes.txt", "n");
-    t.add(&[]);
+    t.add();
     t.run();
     let taken = |t: &T| std::mem::take(&mut *t.handed.lock().unwrap());
     // Everything new goes to the hasher (hash; thumbnail and preview where
@@ -449,21 +526,21 @@ fn scan_hands_files_to_the_hasher_until_they_are_done() {
     assert_eq!(
         taken(&t),
         [
-            "external/photos/a.jpg",
-            "external/photos/b.jpg",
-            "external/photos/notes.txt"
+            "desk/photos/a.jpg",
+            "desk/photos/b.jpg",
+            "desk/photos/notes.txt"
         ]
     );
     // The hasher did a.jpg and notes.txt; b.jpg is still missing its thumbnail.
     let c = t.db.lock();
-    c.execute("UPDATE files SET blake3 = x'0101010101010101010101010101010101010101010101010101010101010101', thumb_blake3 = x'0101010101010101010101010101010101010101010101010101010101010101' WHERE path = 'external/photos/a.jpg'", []).unwrap();
-    c.execute("UPDATE files SET blake3 = x'0202020202020202020202020202020202020202020202020202020202020202' WHERE path IN ('external/photos/b.jpg', 'external/photos/notes.txt')", []).unwrap();
+    c.execute("UPDATE files SET blake3 = x'0101010101010101010101010101010101010101010101010101010101010101', thumb_blake3 = x'0101010101010101010101010101010101010101010101010101010101010101' WHERE path = 'desk/photos/a.jpg'", []).unwrap();
+    c.execute("UPDATE files SET blake3 = x'0202020202020202020202020202020202020202020202020202020202020202' WHERE path IN ('desk/photos/b.jpg', 'desk/photos/notes.txt')", []).unwrap();
     drop(c);
     rescan(&t.db.lock(), "photos").unwrap();
     t.run();
     assert_eq!(
         taken(&t),
-        ["external/photos/b.jpg"],
+        ["desk/photos/b.jpg"],
         "only what is unfinished"
     );
     // A changed file goes again.
@@ -473,6 +550,6 @@ fn scan_hands_files_to_the_hasher_until_they_are_done() {
     t.run();
     assert_eq!(
         taken(&t),
-        ["external/photos/a.jpg", "external/photos/b.jpg"]
+        ["desk/photos/a.jpg", "desk/photos/b.jpg"]
     );
 }

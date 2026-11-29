@@ -65,6 +65,7 @@ import io.github.hipotures.bring.ui.BadgeChip
 import io.github.hipotures.bring.ui.FileIcons
 import io.github.hipotures.bring.ui.NewFolderGlyph
 import io.github.hipotures.bring.ui.FolderGlyph
+import io.github.hipotures.bring.ui.FullFolderGlyph
 import io.github.hipotures.bring.ui.RowDivider
 import io.github.hipotures.bring.ui.Segmented
 import io.github.hipotures.bring.ui.badgesFor
@@ -116,7 +117,7 @@ fun BrowserScreen(
             emptyList()
         } else {
             val folders = if (filter == Filter.ALL) withWatchedFolders(browse.folders, dir, watchedFolders) else browse.folders
-            folders.map { DirRow.Folder(it.name, it.path, it.files.toInt(), it.bytes.toLong()) } +
+            folders.map { DirRow.Folder(it.name, it.path, it.files.toInt(), it.bytes.toLong(), it.library) } +
                 browse.files.map { DirRow.File(it, it.ringPath.substringAfterLast('/')) }
         }
     }
@@ -371,7 +372,12 @@ private fun FolderRow(row: DirRow.Folder, onClick: () -> Unit) {
         onClick,
         leading = {
             MediaSquare {
-                Icon(FolderGlyph, null, Modifier.size(TmDimens.iconLg), tint = Tm.colors.text2)
+                Icon(
+                    if (row.library) FullFolderGlyph else FolderGlyph,
+                    null,
+                    Modifier.size(TmDimens.iconLg),
+                    tint = Tm.colors.text2,
+                )
             }
         },
     ) {

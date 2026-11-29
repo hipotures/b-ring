@@ -2,7 +2,14 @@ package io.github.hipotures.bring.browser
 
 /** One row of a folder view. */
 sealed interface DirRow<out T> {
-    data class Folder(val name: String, val path: String, val files: Int, val bytes: Long) : DirRow<Nothing>
+    data class Folder(
+        val name: String,
+        val path: String,
+        val files: Int,
+        val bytes: Long,
+        /** A library of the Ring (or a folder in one). */
+        val library: Boolean = false,
+    ) : DirRow<Nothing>
     data class File<T>(val item: T, val name: String) : DirRow<T>
 }
 

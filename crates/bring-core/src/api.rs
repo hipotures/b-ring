@@ -83,7 +83,8 @@ pub const EXTERNAL_DIR: &str = "external";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryInfo {
     pub name: String,
-    /// Where its files are on the Ring: `external/<name>`.
+    /// Where its files are on the Ring: `<device>/<path>` (or
+    /// `external/<name>` for one attached before that).
     pub ring_path: String,
     /// The folder on the Ring's computer.
     pub root: String,
@@ -101,9 +102,47 @@ pub struct LibraryInfo {
     pub removed: u64,
     pub errors: u64,
     pub last_error: Option<String>,
-    /// Slugs of the devices that get its files.
-    #[serde(default)]
-    pub devices: Vec<String>,
+}
+
+/// A folder a Moon uploads from (and frees after uploading).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceFolder {
+    /// Absolute folder on the device.
+    pub local_dir: String,
+    /// Where its files go on the Ring.
+    pub ring_folder: String,
+}
+
+/// `PUT /folders`: the device's folders, all of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoldersReport {
+    pub folders: Vec<DeviceFolder>,
+}
+
+/// Where a library is attached: its place on the Ring and its folder on
+/// the Ring's computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryMount {
+    pub name: String,
+    pub ring_path: String,
+    pub root: String,
+}
+
+/// Reply to `PUT /folders`: the libraries, which no folder may overlap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoldersReply {
+    pub libraries: Vec<LibraryMount>,
+}
+
+/// Whether two paths (`/`-separated, no trailing `/`) are the same, or one
+/// is inside the other.
+pub fn paths_overlap(a: &str, b: &str) -> bool {
+    let within = |inner: &str, outer: &str| {
+        inner == outer || (inner.starts_with(outer) && inner.as_bytes().get(outer.len()) == Some(&b'/'))
+            || outer.is_empty()
+            || outer == "/"
+    };
+    within(a, b) || within(b, a)
 }
 
 /// A file or folder of a library that could not be read.

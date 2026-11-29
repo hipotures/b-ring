@@ -94,16 +94,34 @@ pub async fn libraries(
     Ok(Json(state.db.call(|c| crate::library::list(c)).await?))
 }
 
-/// `POST /libraries/rescan` — look again at the folders of the libraries
-/// this device gets (its "Sync now"); the scans run in the background and
-/// their changes reach the device through `/index/wait`.
+/// `PUT /folders` — the folders this device uploads from (and frees after
+/// uploading), all of them; the reply says where the libraries are, which
+/// none of them may overlap. A library is not attached over any of them.
+pub async fn folders(
+    State(state): State<AppState>,
+    Extension(dev): Extension<AuthDevice>,
+    Json(req): Json<bring_core::api::FoldersReport>,
+) -> Result<Json<bring_core::api::FoldersReply>, ApiError> {
+    let libraries = state
+        .db
+        .call(move |c| {
+            crate::library::set_device_folders(c, dev.id, &req.folders)?;
+            crate::library::mounts(c)
+        })
+        .await?;
+    Ok(Json(bring_core::api::FoldersReply { libraries }))
+}
+
+/// `POST /libraries/rescan` — look again at the libraries' folders (a
+/// device's "Sync now"); the scans run in the background and their changes
+/// reach the devices through `/index/wait`.
 pub async fn rescan_libraries(
     State(state): State<AppState>,
     Extension(dev): Extension<AuthDevice>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let started = state
         .db
-        .call(move |c| crate::library::rescan_for_device(c, dev.id))
+        .call(|c| crate::library::rescan_all(c))
         .await?;
     if started > 0 {
         state.libraries.wake();

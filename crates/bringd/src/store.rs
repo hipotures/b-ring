@@ -139,6 +139,12 @@ pub fn guess_mime(path: &RelPath) -> Option<String> {
 pub fn upsert_scanned(conn: &Connection, path: &RelPath, stat: DiskStat) -> Result<bool, DbError> {
     let mime = guess_mime(path);
     match file_by_path(conn, path)? {
+        // A library's file: the Ring folder has a file at the same place
+        // (attaching refuses that; something put it there later).
+        Some(row) if row.library_id.is_some() => {
+            tracing::warn!(path = %path, "a file in the Ring folder where a library is attached; left out");
+            Ok(false)
+        }
         Some(row) if !row.deleted && row.stat() == stat => Ok(row.blake3.is_none()
             || (row.thumb.is_none() && crate::thumbs::is_thumbable(row.mime.as_deref()))),
         Some(row) => {
@@ -188,8 +194,8 @@ pub fn set_added(conn: &Connection, id: i64, added_at: i64) -> Result<(), DbErro
     Ok(())
 }
 
-/// Live paths at `dir` or below it (`None` = the whole Ring folder; external
-/// libraries are not in it).
+/// Live paths of the Ring folder at `dir` or below it (`None` = all of it);
+/// libraries' rows are not in it, even where they are attached inside it.
 pub fn live_paths_within(
     conn: &Connection,
     dir: Option<&RelPath>,
@@ -209,7 +215,7 @@ pub fn live_paths_within(
             let lo = format!("{dir}/");
             let hi = format!("{dir}0");
             let mut stmt = conn.prepare(
-                "SELECT path FROM files WHERE deleted = 0
+                "SELECT path FROM files WHERE deleted = 0 AND library_id IS NULL
                    AND (path = ?1 OR (path >= ?2 AND path < ?3))",
             )?;
             for p in stmt.query_map(params![dir, lo, hi], |r| r.get(0))? {
@@ -220,11 +226,12 @@ pub fn live_paths_within(
     Ok(out)
 }
 
-/// Marks a live file as deleted. Returns `true` if a row changed.
+/// Marks a live file of the Ring folder as deleted (never a library's).
+/// Returns `true` if a row changed.
 pub fn tombstone(conn: &Connection, path: &RelPath) -> Result<bool, DbError> {
     let live: Option<i64> = conn
         .query_row(
-            "SELECT id FROM files WHERE path = ?1 AND deleted = 0",
+            "SELECT id FROM files WHERE path = ?1 AND deleted = 0 AND library_id IS NULL",
             [path],
             |r| r.get(0),
         )
@@ -271,24 +278,13 @@ pub fn max_seq(conn: &mut Connection) -> Result<i64, DbError> {
     Ok(conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM files", [], |r| r.get(0))?)
 }
 
-/// Rows `device` gets: everything but the files of libraries not shared
-/// with it.
-fn visible(device_param: &str) -> String {
-    format!(
-        "(f.library_id IS NULL OR f.library_id IN
-           (SELECT library_id FROM library_devices WHERE device_id = {device_param}))"
-    )
-}
-
-/// Whether `device` has rows newer than `since`.
-pub fn has_changes(conn: &Connection, since: i64, device: i64) -> Result<bool, DbError> {
+/// Whether there are rows newer than `since` (every device gets every row,
+/// libraries' too).
+pub fn has_changes(conn: &Connection, since: i64, _device: i64) -> Result<bool, DbError> {
     Ok(conn
         .query_row(
-            &format!(
-                "SELECT 1 FROM files f WHERE f.seq > ?1 AND {} LIMIT 1",
-                visible("?2")
-            ),
-            params![since, device],
+            "SELECT 1 FROM files f WHERE f.seq > ?1 LIMIT 1",
+            params![since],
             |_| Ok(()),
         )
         .optional()?
@@ -301,17 +297,16 @@ pub fn index_since(
     conn: &Connection,
     since: i64,
     limit: u32,
-    device: i64,
+    _device: i64,
 ) -> Result<(Vec<IndexEntry>, bool), DbError> {
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
                 f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
-         WHERE f.seq > ?1 AND {} ORDER BY f.seq LIMIT ?2",
-        visible("?3")
-    ))?;
+         WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
+    )?;
     let mut entries = stmt
-        .query_map(params![since, i64::from(limit) + 1, device], |r| {
+        .query_map(params![since, i64::from(limit) + 1], |r| {
             Ok(IndexEntry {
                 id: r.get(0)?,
                 path: r.get(1)?,

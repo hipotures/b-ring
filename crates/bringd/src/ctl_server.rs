@@ -168,11 +168,27 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
                     .await;
                 }
             };
+            // Moving its folder would leave a library attached in it behind.
+            let key = device.clone();
+            let blocked = db
+                .call(move |c| -> Result<Option<String>, DbError> {
+                    let Some(d) = devices::find(c, &key)? else {
+                        return Ok(None);
+                    };
+                    Ok(crate::library::on_device(c, &d.slug)?.map(|lib| {
+                        format!("library {lib:?} is attached in {}'s folder; detach it first", d.slug)
+                    }))
+                })
+                .await;
+            if let Ok(Some(message)) = blocked {
+                return send(&mut w, &CtlEvent::Error { message }).await;
+            }
             let renamed = db
                 .call(move |c| -> Result<Option<(String, Device)>, DbError> {
                     let Some(d) = devices::find(c, &device)? else {
                         return Ok(None);
                     };
+
                     let old_slug = d.slug.clone();
                     let updated = devices::rename(c, d.id, &clean)?.expect("exists");
                     Ok(Some((old_slug, updated)))
@@ -211,24 +227,23 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
                 Err(e) => Err(e),
             }
         }
-        CtlRequest::LibraryAdd {
-            name,
-            root,
-            devices,
-        } => {
+        CtlRequest::LibraryAdd { name, root, to } => {
             let ring_root = ctx.ring_root.clone();
             let r = library_call(&db, move |c| {
-                crate::library::add(c, &name, &root, &ring_root, &devices).map(|l| vec![l])
+                let host = crate::library::this_host();
+                let home = std::env::home_dir();
+                let place = crate::library::Place {
+                    to: to.as_deref(),
+                    host: host.as_deref(),
+                    home: home.as_deref(),
+                };
+                crate::library::add(c, name.as_deref(), &root, &ring_root, &place).map(|l| vec![l])
             })
             .await;
             ctx.libraries.wake();
             Ok(r)
         }
         CtlRequest::Libraries => Ok(library_call(&db, |c| Ok(crate::library::list(c)?)).await),
-        CtlRequest::LibraryShare { name, device } => Ok(library_call(&db, move |c| {
-            crate::library::share(c, &name, &device).map(|l| vec![l])
-        })
-        .await),
         CtlRequest::LibraryRescan { name } => {
             let r = library_call(&db, move |c| {
                 crate::library::rescan(c, &name).map(|l| vec![l])

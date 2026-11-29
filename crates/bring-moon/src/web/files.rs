@@ -87,6 +87,8 @@ pub(super) struct FolderDto {
     path: String,
     files: u64,
     bytes: u64,
+    /// A library of the Ring (or a folder in one): shown with a full folder.
+    library: bool,
 }
 
 impl From<FolderSummary> for FolderDto {
@@ -96,6 +98,7 @@ impl From<FolderSummary> for FolderDto {
             path: f.path,
             files: f.files,
             bytes: f.bytes,
+            library: f.library,
         }
     }
 }

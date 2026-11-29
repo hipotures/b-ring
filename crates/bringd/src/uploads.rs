@@ -311,6 +311,13 @@ pub fn create(
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let key = transfer::client_key(&req.path, req.size, &req.blake3);
     let conn = up.db.lock();
+    // A library is read only, and attached where no device uploads.
+    if let Some(lib) = crate::library::mounted_at(&conn, req.path.as_str())? {
+        return Err(ApiError::bad_request(format!(
+            "{} is in library {lib:?}, which is read only",
+            req.path
+        )));
+    }
 
     // 1. Same content already at the requested path.
     if let Some(row) = store::file_by_path(&conn, &req.path)?

@@ -19,6 +19,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0002_source.sql"),
     include_str!("ring/0003_added.sql"),
     include_str!("ring/0004_libraries.sql"),
+    include_str!("ring/0005_library_mounts.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -30,6 +31,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0007_source.sql"),
     include_str!("moon/0008_added.sql"),
     include_str!("moon/0009_added_at.sql"),
+    include_str!("moon/0010_ring_mounts.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -160,6 +162,7 @@ mod tests {
         assert_eq!(
             tables(&conn),
             [
+                "device_folders",
                 "devices",
                 "files",
                 "libraries",
@@ -193,6 +196,7 @@ mod tests {
                 "entries_fts_docsize",
                 "entries_fts_idx",
                 "outbox",
+                "ring_mounts",
                 "rings",
                 "sync_cursor",
                 "watched_folders"

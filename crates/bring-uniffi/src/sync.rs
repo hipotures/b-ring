@@ -646,6 +646,26 @@ struct Job {
 }
 
 impl Moon {
+    /// Tells the Ring which folders this device uploads from (so it does
+    /// not attach a library over them) and stores where its libraries are.
+    pub(crate) async fn report_folders(
+        &self,
+        s: &Session,
+    ) -> Result<Vec<bring_core::api::LibraryMount>, MoonError> {
+        let folders = store::watched_folders(&self.db(), s.ring.id)?
+            .into_iter()
+            .map(|f| bring_core::api::DeviceFolder {
+                local_dir: f.local_dir,
+                ring_folder: f.ring_folder,
+            })
+            .collect();
+        let reply: bring_core::api::FoldersReply = s
+            .json(s.put("/folders").json(&bring_core::api::FoldersReport { folders }))
+            .await?;
+        store::set_ring_mounts(&mut self.db(), s.ring.id, &reply.libraries)?;
+        Ok(reply.libraries)
+    }
+
     fn check_cancel(&self) -> Result<(), MoonError> {
         if self.cancel.load(Ordering::Relaxed) {
             Err(MoonError::Cancelled)
@@ -692,7 +712,13 @@ impl Moon {
     }
 
     pub(crate) fn scan_local_inner(&self, ring_db_id: i64) -> Result<ScanReport, MoonError> {
-        let folders = store::watched_folders(&self.db(), ring_db_id)?;
+        let mounts = store::ring_mounts(&self.db(), ring_db_id)?;
+        let folders: Vec<_> = store::watched_folders(&self.db(), ring_db_id)?
+            .into_iter()
+            // One that overlaps a library of the Ring is not scanned (and its
+            // files are never uploaded or freed).
+            .filter(|f| store::mount_overlap(&mounts, &f.local_dir, &f.ring_folder).is_none())
+            .collect();
         apply_scan(&mut self.db(), ring_db_id, &folders)
     }
 
@@ -706,6 +732,11 @@ impl Moon {
              LEFT JOIN outbox o ON o.entry_id = e.id
              WHERE e.ring_id = ?1
                AND e.state = 'local-only' AND e.suppressed = 0 AND e.local_path IS NOT NULL
+               -- Never a file of a library (uploading would free it).
+               AND NOT EXISTS (SELECT 1 FROM ring_mounts m WHERE m.ring_id = e.ring_id
+                   AND (substr(e.local_path, 1, length(m.root) + 1) = m.root || '/'
+                        OR e.ring_path = m.ring_path
+                        OR substr(e.ring_path, 1, length(m.ring_path) + 1) = m.ring_path || '/'))
                AND (o.entry_id IS NULL
                     OR e.blake3 IS NULL
                     OR o.hashed_size != e.size

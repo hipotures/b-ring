@@ -44,18 +44,21 @@ enum Command {
 
 #[derive(Subcommand)]
 enum LibraryCmd {
-    /// Attach a folder: index it in place (read only; nothing is copied
-    /// or changed). Its files appear as `external/NAME/…`. Indexing runs in
-    /// the background; see `bring library status`.
-    #[command(alias = "add")]
+    /// Attach a folder of this computer: it is indexed in place (read
+    /// only; nothing is copied, moved or deleted) and appears in this
+    /// computer's folder on the Ring, at its path under the home folder
+    /// (`~/Photos/old` -> `desktop/Photos/old`); every device sees it.
+    /// Indexing runs in the background; see `bring library status`.
     Attach {
-        name: String,
-        /// Absolute path of the folder.
+        /// The folder.
         path: PathBuf,
-        /// A device (slug or id) that gets its files; repeat for more.
-        /// Others (phones) do not, unless shared later.
-        #[arg(long = "for", value_name = "DEVICE")]
-        devices: Vec<String>,
+        /// What commands call it (default: the folder's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// The device whose folder it goes into (default: the one named
+        /// like this computer).
+        #[arg(long, value_name = "DEVICE")]
+        to: Option<String>,
         /// Show the progress until indexing ends.
         #[arg(long)]
         follow: bool,
@@ -67,8 +70,6 @@ enum LibraryCmd {
         #[arg(long)]
         follow: bool,
     },
-    /// Let one more device have a library's files.
-    Share { name: String, device: String },
     /// Index a library again (finds new, changed and deleted files).
     Rescan {
         name: String,
@@ -77,7 +78,6 @@ enum LibraryCmd {
     },
     /// Detach a library: its files, previews and thumbnails leave the
     /// Ring. Its folder is not touched.
-    #[command(alias = "remove")]
     Detach { name: String },
     /// Files and folders that could not be read during the last scan.
     Errors { name: String },
@@ -512,23 +512,18 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
         LibraryCmd::Attach {
             name,
             path,
-            devices,
+            to,
             follow,
         } => {
             let root = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let req = CtlRequest::LibraryAdd {
                 name,
                 root: root.to_string_lossy().into_owned(),
-                devices,
+                to,
             };
             let libs = libraries_reply(&mut conn, &req)?;
             let l = &libs[0];
-            println!("Attached library `{}` ({}) as {}.", l.name, l.root, l.ring_path);
-            if l.devices.is_empty() {
-                println!("No device gets its files yet: `bring library share {} DEVICE`.", l.name);
-            } else {
-                println!("Devices: {}", l.devices.join(", "));
-            }
+            println!("Attached library `{}` ({}) at {}.", l.name, l.root, l.ring_path);
             if !follow {
                 println!("Indexing in the background; `bring library status {} --follow` shows it.", l.name);
                 return Ok(());
@@ -536,9 +531,6 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
             return follow_scan(socket, &l.name);
         }
         LibraryCmd::Status { name, follow } => (CtlRequest::Libraries, follow, name),
-        LibraryCmd::Share { name, device } => {
-            (CtlRequest::LibraryShare { name: name.clone(), device }, false, Some(name))
-        }
         LibraryCmd::Rescan { name, follow } => {
             (CtlRequest::LibraryRescan { name: name.clone() }, follow, Some(name))
         }
@@ -575,7 +567,7 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
         return match only {
             Some(n) => Err(format!("no library {n:?}")),
             None => {
-                println!("No libraries. Attach one with `bring library attach NAME PATH --for DEVICE`.");
+                println!("No libraries. Attach one with `bring library attach PATH`.");
                 Ok(())
             }
         };
@@ -630,7 +622,7 @@ fn scan_line(l: &LibraryInfo) -> String {
 }
 
 fn print_library(l: &LibraryInfo) {
-    println!("{}  ({})", l.ring_path, l.root);
+    println!("{}  at {}  ({})", l.name, l.ring_path, l.root);
     let started = l.scan_started_at.unwrap_or(l.created_at);
     match l.state.as_str() {
         "scanning" => println!(
@@ -652,14 +644,6 @@ fn print_library(l: &LibraryInfo) {
     if let Some(e) = &l.last_error {
         println!("  last error: {e}");
     }
-    println!(
-        "  devices: {}",
-        if l.devices.is_empty() {
-            "none".to_owned()
-        } else {
-            l.devices.join(", ")
-        }
-    );
 }
 
 /// Shows a live progress line until the scan of `name` ends, then a summary.

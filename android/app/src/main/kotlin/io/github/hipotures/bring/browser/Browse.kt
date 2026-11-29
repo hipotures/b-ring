@@ -44,7 +44,7 @@ fun withWatchedFolders(folders: List<FolderSummary>, dir: String, watched: List<
         if (clean.isEmpty() || !clean.startsWith(prefix)) continue
         val name = clean.substring(prefix.length).substringBefore('/')
         if (name.isEmpty() || name in known || name in extra) continue
-        extra[name] = FolderSummary(name, prefix + name, 0UL, 0UL)
+        extra[name] = FolderSummary(name, prefix + name, 0UL, 0UL, false)
     }
     if (extra.isEmpty()) return folders
     return (folders + extra.values).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })

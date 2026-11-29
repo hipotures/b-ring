@@ -33,24 +33,23 @@ pub enum CtlRequest {
     PairDecision {
         approve: bool,
     },
-    /// Index a folder of this computer in place, as `external/<name>`.
+    /// Attach a folder of this computer: index it in place, inside a
+    /// device's folder (`<device>/<path under the home folder>`).
     LibraryAdd {
-        name: String,
-        root: String,
-        /// Devices (slug or id) that get its files.
+        /// Defaults to the folder's name.
         #[serde(default)]
-        devices: Vec<String>,
+        name: Option<String>,
+        root: String,
+        /// The device (slug or id) whose folder it goes into; defaults to
+        /// the one named like this computer.
+        #[serde(default)]
+        to: Option<String>,
     },
     Libraries,
-    /// Let one more device have a library's files.
-    LibraryShare {
-        name: String,
-        device: String,
-    },
     LibraryRescan {
         name: String,
     },
-    /// Drop a library from the index (its folder is not touched).
+    /// Detach a library: it leaves the Ring (its folder is not touched).
     LibraryRemove {
         name: String,
     },

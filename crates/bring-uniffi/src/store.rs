@@ -463,6 +463,53 @@ pub struct WatchedFolder {
     pub enabled: bool,
 }
 
+/// Where the Ring's libraries are attached, as it said last.
+pub fn ring_mounts(
+    c: &Connection,
+    ring_db_id: i64,
+) -> Result<Vec<bring_core::api::LibraryMount>, MoonError> {
+    let mut stmt =
+        c.prepare("SELECT name, ring_path, root FROM ring_mounts WHERE ring_id = ?1 ORDER BY ring_path")?;
+    let rows = stmt.query_map([ring_db_id], |r| {
+        Ok(bring_core::api::LibraryMount {
+            name: r.get(0)?,
+            ring_path: r.get(1)?,
+            root: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn set_ring_mounts(
+    c: &mut Connection,
+    ring_db_id: i64,
+    mounts: &[bring_core::api::LibraryMount],
+) -> Result<(), MoonError> {
+    let tx = c.transaction()?;
+    tx.execute("DELETE FROM ring_mounts WHERE ring_id = ?1", [ring_db_id])?;
+    for m in mounts {
+        tx.execute(
+            "INSERT OR REPLACE INTO ring_mounts (ring_id, ring_path, name, root) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![ring_db_id, m.ring_path, m.name, m.root],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// The library a watched folder would overlap: its folder (uploading frees
+/// the files, a library's are never touched) or its place on the Ring.
+pub fn mount_overlap<'a>(
+    mounts: &'a [bring_core::api::LibraryMount],
+    local_dir: &str,
+    ring_folder: &str,
+) -> Option<&'a bring_core::api::LibraryMount> {
+    use bring_core::api::paths_overlap;
+    mounts
+        .iter()
+        .find(|m| paths_overlap(local_dir, &m.root) || paths_overlap(ring_folder, &m.ring_path))
+}
+
 pub fn watched_folders(c: &Connection, ring_db_id: i64) -> Result<Vec<WatchedFolder>, MoonError> {
     let mut stmt = c.prepare(
         "SELECT w.id, r.ring_id, w.local_dir, w.ring_folder, w.enabled

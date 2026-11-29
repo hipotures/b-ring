@@ -63,6 +63,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/index/wait", get(index::wait))
         .route("/api/v1/libraries", get(index::libraries))
         .route("/api/v1/libraries/rescan", post(index::rescan_libraries))
+        .route("/api/v1/folders", axum::routing::put(index::folders))
         .route("/api/v1/files/{id}/zoom", post(thumbs::zoom_open))
         .route(
             "/api/v1/files/{id}/zoom/{level}/{x}/{y}",
