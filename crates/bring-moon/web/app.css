@@ -13,6 +13,9 @@
 /* Every page has the same width, so switching pages never makes content jump. */
 .tm-main { --_max: 80rem; }
 /* A scrollbar that comes and goes must not shift the page sideways. */
+/* The browser's default 8px body margin made every page 16px taller than
+   the window (a scrollbar with nothing to scroll). */
+body { margin: 0; }
 html, .tm-main { scrollbar-gutter: stable; }
 
 /* Panels side by side on wide screens; folders and pairing take the full row. */
