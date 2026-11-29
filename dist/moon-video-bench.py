@@ -36,7 +36,9 @@ HOOK = """
   const track = (v) => {
     if (v.__b) return;
     const name = document.querySelector('#vw-name')?.textContent || '';
-    const r = { name, t0: performance.now(), meta: null, play: null, stalls: 0, stalled: 0, since: null, gone: null };
+    const r = { name, t0: performance.now(), meta: null, play: null, stalls: 0, stalled: 0, since: null, gone: null, src: '' };
+    const keep = () => { if (v.currentSrc) r.src = v.currentSrc; };
+    v.addEventListener('loadstart', keep);
     v.__b = r; window.__bench.push(r);
     v.addEventListener('loadedmetadata', () => { if (r.meta === null) r.meta = performance.now() - r.t0; });
     v.addEventListener('playing', () => {
@@ -54,7 +56,26 @@ HOOK = """
   for (const v of document.querySelectorAll('.bm-viewer video')) { track(v); v.__b.el = v; }
 })()
 """
-COLLECT = "window.__bench.map(({el, ...r}) => r)"
+# Adds the daemon's view of each video's first request (same clock as the
+# page): when it reached the daemon and when its first bytes went out.
+COLLECT = r"""
+(async () => {
+  const out = [];
+  for (const {el, ...r} of window.__bench) {
+    r.to_daemon = null; r.daemon_sent = null;
+    if (r.src) {
+      try {
+        const list = await (await fetch(r.src.split('?')[0].replace(/\/content$/, '/timing'), {credentials: 'same-origin'})).json();
+        const click = performance.timeOrigin + r.t0;
+        const hit = list.filter((x) => x.client === 'browser' && x.arrived >= click - 50 && (x.range || '').startsWith('bytes=0-'))[0];
+        if (hit) { r.to_daemon = hit.arrived - click; r.daemon_sent = hit.arrived - click + (hit.first_byte ?? 0); }
+      } catch (e) {}
+    }
+    out.push(r);
+  }
+  return out;
+})()
+"""
 VIDEO_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp", ".avi")
 
 
@@ -105,7 +126,8 @@ def main():
     ap.add_argument("--intervals", default="500,300,200,150", help="click intervals in ms")
     ap.add_argument("--clicks", type=int, default=25, help="clicks per interval")
     ap.add_argument("--watch", type=int, default=5, help="videos watched for 3 s at the end")
-    ap.add_argument("--browser", default="firefox", choices=["firefox", "chromium"])
+    ap.add_argument("--browser", default="firefox", choices=["firefox", "chromium", "chrome"],
+                    help="chrome = the installed Google Chrome")
     ap.add_argument("--home", help="bring-moon --home, if serve runs with one")
     ap.add_argument("--show", action="store_true", help="show the browser window")
     a = ap.parse_args()
@@ -122,13 +144,17 @@ def main():
     else:
         token = session_token(a.home)
 
-    subprocess.run([sys.executable, "-m", "playwright", "install", a.browser], check=True,
-                   stdout=subprocess.DEVNULL)
+    if a.browser != "chrome":
+        subprocess.run([sys.executable, "-m", "playwright", "install", a.browser], check=True,
+                       stdout=subprocess.DEVNULL)
     from playwright.sync_api import sync_playwright
 
     rows = []
     with sync_playwright() as p:
-        b = getattr(p, a.browser).launch(headless=not a.show)
+        if a.browser == "chrome":
+            b = p.chromium.launch(channel="chrome", headless=not a.show)
+        else:
+            b = getattr(p, a.browser).launch(headless=not a.show)
         ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
         pg = ctx.new_page()
         pg.goto(f"{base}/login?t={token}")
@@ -163,6 +189,7 @@ def main():
                     "meta_ms": r["meta"], "play_ms": r["play"],
                     "started_in_time": r["play"] is not None and (window is None or r["play"] <= window),
                     "on_screen_ms": window, "stalls": r["stalls"], "stalled_ms": round(r["stalled"]),
+                    "to_daemon_ms": r.get("to_daemon"), "daemon_sent_ms": r.get("daemon_sent"),
                 })
 
         # Each interval starts at a different video so later runs are not
@@ -183,19 +210,24 @@ def main():
         w.writerows(rows)
 
     print()
-    print(f"{'run':<14}{'videos':>7}{'started':>9}{'meta p50':>10}{'play p50':>10}{'play p90':>10}{'play max':>10}{'stalls':>8}")
+    print(f"{'run':<14}{'videos':>7}{'started':>9}{'to daemon p50/max':>19}{'meta p50':>10}{'play p50':>10}{'play p90':>10}{'play max':>10}{'stalls':>8}")
     for label in dict.fromkeys(r["run"] for r in rows):
         rs = [r for r in rows if r["run"] == label]
         plays = [r["play_ms"] for r in rs if r["play_ms"] is not None]
         metas = [r["meta_ms"] for r in rs if r["meta_ms"] is not None]
         started = sum(r["started_in_time"] for r in rs)
-        print(f"{label:<14}{len(rs):>7}{started:>5}/{len(rs):<3}{fmt(pct(metas, 50)):>10}{fmt(pct(plays, 50)):>10}"
+        tod = [r["to_daemon_ms"] for r in rs if r["to_daemon_ms"] is not None]
+        tods = f"{fmt(pct(tod, 50))}/{fmt(max(tod) if tod else None)}"
+        print(f"{label:<14}{len(rs):>7}{started:>5}/{len(rs):<3}{tods:>19}{fmt(pct(metas, 50)):>10}{fmt(pct(plays, 50)):>10}"
               f"{fmt(pct(plays, 90)):>10}{fmt(max(plays) if plays else None):>10}{sum(r['stalls'] for r in rs):>8}")
     slow = sorted((r for r in rows if r["play_ms"] is not None), key=lambda r: -r["play_ms"])[:5]
     if slow:
-        print("\nslowest starts (ms): " + ", ".join(f"{r['name']} {r['play_ms']:.0f}" for r in slow))
+        print("\nslowest starts: " + ", ".join(
+            f"{r['name'][:8]}… play {r['play_ms']:.0f} ms (reached daemon {fmt(r['to_daemon_ms'])}, daemon sent {fmt(r['daemon_sent_ms'])})"
+            for r in slow))
     print(f"\nall rows: {out.resolve()}")
-    print("(times in ms from the viewer showing the video; 'started' = playing before the next click)")
+    print("(times in ms from the viewer showing the video; 'started' = playing before the next click;")
+    print(" 'to daemon' = when the video's request reached bring-moon: high means the browser held it)")
 
 
 if __name__ == "__main__":
