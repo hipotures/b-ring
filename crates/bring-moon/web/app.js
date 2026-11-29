@@ -277,7 +277,10 @@ function route() {
   let m;
   let next;
   if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/)) && ringById(m[1])) next = ringView(m[1]);
-  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) next = filesView(m[1], decodeDir(m[2] || ""), new URLSearchParams(query).get("open"));
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) {
+    const qs = new URLSearchParams(query);
+    next = filesView(m[1], decodeDir(m[2] || ""), qs.get("open"), qs.get("show"));
+  }
   else if (h === "#/activity") next = activityView();
   else if (h === "#/pair") next = pairView();
   else if (h === "#/settings") next = settingsView();
@@ -654,6 +657,65 @@ function decodeDir(s) {
 }
 const filesHref = (ringId, dir = "") => (dir ? `#/ring/${ringId}/files/${encodeDir(dir)}` : `#/ring/${ringId}`);
 const settingsHref = (ringId) => `#/ring/${ringId}/settings`;
+/* The Ring folder of a file ("" at the top). */
+const fileDir = (f) => f.ring_path.slice(0, Math.max(0, f.ring_path.length - f.name.length - 1));
+/* Its folder, with the file picked out. */
+const showHref = (ringId, f) => `${filesHref(ringId, fileDir(f))}?show=${encodeURIComponent(f.name)}`;
+
+/* Right-click menu of a file: one popover for the page, placed at the
+   pointer (or under the file for the keyboard's menu key). */
+function fileMenu(ringId, f, at, actions) {
+  let m = document.getElementById("bm-ctx");
+  if (!m) {
+    m = document.createElement("div");
+    m.id = "bm-ctx";
+    m.className = "tm-menu bm-ctx";
+    // Manual: an "auto" popover is light-dismissed by the very mouse-up of
+    // the right click that opened it. Closed here on a press elsewhere,
+    // Escape, scroll or leaving the window.
+    m.setAttribute("popover", "manual");
+    m.setAttribute("role", "menu");
+    document.body.append(m);
+    const close = () => { if (m.matches(":popover-open")) m.hidePopover(); };
+    document.addEventListener("pointerdown", (e) => { if (!m.contains(e.target)) close(); }, true);
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && m.matches(":popover-open")) { e.preventDefault(); close(); } }, true);
+    addEventListener("scroll", close, true);
+    addEventListener("blur", close);
+    addEventListener("hashchange", close);
+  }
+  const item = (act, ic, label) => `<button type="button" class="tm-menu__item" role="menuitem" data-ctx="${act}">${icon(ic, "tm-icon--sm")}${label}</button>`;
+  m.innerHTML = item("open", "image", "Open")
+    + (actions.folder ? item("folder", "folder", "Show in folder") : "")
+    + `<a class="tm-menu__item" role="menuitem" href="${contentUrl(ringId, f, true)}" download data-ctx="download">${icon("download", "tm-icon--sm")}Download</a>`
+    + `<div class="tm-menu__sep" role="separator"></div>`
+    + item("name", "copy", "Copy name") + item("path", "copy", "Copy path on the Ring");
+  m.onclick = (e) => {
+    const b = e.target.closest("[data-ctx]");
+    if (!b) return;
+    const act = b.dataset.ctx;
+    m.hidePopover();
+    if (act === "open") actions.open();
+    else if (act === "folder") location.hash = showHref(ringId, f);
+    else if (act === "name" || act === "path") {
+      navigator.clipboard?.writeText(act === "name" ? f.name : f.ring_path)
+        .then(() => toast({ tone: "success", title: "Copied", body: act === "name" ? f.name : f.ring_path }))
+        .catch(() => toast({ tone: "danger", title: "Cannot copy here" }));
+    }
+  };
+  m.onkeydown = (e) => {
+    const items = [...m.querySelectorAll("[data-ctx]")];
+    const k = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(k + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+    }
+  };
+  if (!m.matches(":popover-open")) m.showPopover();
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = `${Math.max(4, Math.min(at.x, innerWidth - w - 4))}px`;
+  m.style.top = `${Math.max(4, Math.min(at.y, innerHeight - h - 4))}px`;
+  if (at.keyboard) m.querySelector("[data-ctx]").focus();
+}
 
 const FILTERS = [["all", "Everywhere"], ["local", "Local only"], ["synced", "Synced"], ["remote", "Ring only"]];
 const FILTER_TIP = {
@@ -747,11 +809,12 @@ function fileName(name) {
 const STATE_LABEL = { local: "Only here", synced: "Synced", remote: "Only on Ring" };
 const STATE_MARK = { local: "pending", synced: "complete", remote: "none" };
 
-function filesView(ringId, dir, open = null) {
+function filesView(ringId, dir, open = null, show = null) {
   let root;
   let data = null;
   let files = [];
-  let filter = pref("bm-filter", "all");
+  // Coming to pick out a file: every state, or it might be filtered away.
+  let filter = show ? "all" : pref("bm-filter", "all");
   let layout = pref("bm-layout", "grid");
   let sort = pref("bm-sort", "newest");
   if (!SORTS.some(([id]) => id === sort)) sort = "newest";
@@ -784,6 +847,12 @@ function filesView(ringId, dir, open = null) {
       data = d;
       files = more ? files.concat(d.files) : d.files;
       render();
+      if (show) {
+        const j = files.findIndex((f) => f.name === show);
+        if (j >= 0) { show = null; pickOut(j); }
+        else if (d.total_files > files.length && files.length < 5000) { loading = false; return load(true); }
+        else show = null;
+      }
       if (open) {
         const j = files.findIndex((f) => f.name === open);
         if (j >= 0) { open = null; openAt(j); }
@@ -797,6 +866,17 @@ function filesView(ringId, dir, open = null) {
     } finally {
       if (my === seq) loading = false;
     }
+  }
+
+  /* Scroll to a file and mark it for a moment ("Show in folder"). */
+  function pickOut(i) {
+    const el = $(`[data-i="${i}"]`, root);
+    if (!el) return;
+    el.scrollIntoView({ block: "center" });
+    el.focus({ preventScroll: true });
+    el.classList.add("bm-picked");
+    setTimeout(() => el.classList.remove("bm-picked"), 2500);
+    history.replaceState(history.state, "", location.hash.split("?")[0]);
   }
 
   function openAt(i) {
@@ -945,6 +1025,18 @@ function filesView(ringId, dir, open = null) {
         if (e.target.id === "fv-state") { filter = e.target.value; setPref("bm-filter", filter); load(); }
         if (e.target.name === "fv-layout") { layout = e.target.value; setPref("bm-layout", layout); render(); }
         if (e.target.id === "fv-sort") { sort = e.target.value; setPref("bm-sort", sort); load(); }
+      });
+      root.addEventListener("contextmenu", (e) => {
+        const b = e.target.closest("[data-i]");
+        if (!b) return;
+        e.preventDefault();
+        const i = +b.dataset.i;
+        const kb = e.button !== 2 && !e.clientX && !e.clientY;
+        const r = b.getBoundingClientRect();
+        fileMenu(ringId, files[i], kb ? { x: r.left + 8, y: r.top + 24, keyboard: true } : { x: e.clientX, y: e.clientY }, {
+          open: () => openAt(i),
+          folder: data.found,
+        });
       });
       root.addEventListener("input", (e) => {
         if (e.target.id !== "fv-q") return;
@@ -1285,18 +1377,19 @@ function viewer(ringId, files, start, more) {
     const adv = pref("bm-info-advanced", "0") === "1";
     $("#vw-info", d).innerHTML = `<h2 class="tm-label">Details</h2><dl class="bm-kv bm-kv--stack">
       <dt>Name</dt><dd class="tm-wrap-anywhere">${copyable(f.name)}</dd>
+      <dt>Folder</dt><dd><button type="button" class="bm-folderlink" data-v="folder" title="Go to ${esc(fileDir(f) || "the top folder")}" data-tm-tip="Show in folder">${icon("folder", "tm-icon--sm")}<span class="bm-folderlink__path"><span dir="ltr">${esc(fileDir(f) || "All files")}</span></span></button></dd>
       <dt>Size</dt><dd class="tm-num">${bytes(f.size)}</dd>
       ${media ? `<dt>Duration</dt><dd class="tm-num" id="vw-duration">…</dd>` : ""}
       <dt>Modified</dt><dd>${esc(new Date(f.mtime * 1000).toLocaleString())}</dd>
-      <dt>Type</dt><dd class="tm-mono">${esc(f.mime || "unknown")}</dd>
+      <dt>Type</dt><dd>${esc(f.mime || "unknown")}</dd>
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
       ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
-      ${debugOn() ? `<dt>On this computer</dt><dd class="tm-mono tm-wrap-anywhere">${f.local_path ? copyable(tilde(f.local_path), f.local_path) : '<span class="tm-muted">no copy</span>'}</dd>
-        ${media ? `<dt>Playback</dt><dd class="tm-mono" id="vw-playback">${playback && playback.id === f.id ? playbackText(playback) : "starting…"}</dd>` : ""}` : ""}
+      ${debugOn() ? `<dt>On this computer</dt><dd class="tm-wrap-anywhere">${f.local_path ? copyable(tilde(f.local_path), f.local_path) : '<span class="tm-muted">no copy</span>'}</dd>
+        ${media ? `<dt>Playback</dt><dd id="vw-playback">${playback && playback.id === f.id ? playbackText(playback) : "starting…"}</dd>` : ""}` : ""}
     </dl>
     <label class="bm-switchrow bm-mt"><input type="checkbox" id="vw-adv" ${adv ? "checked" : ""}><span>Advanced</span></label>
     <div id="vw-advanced" ${adv ? "" : "hidden"}><dl class="bm-kv bm-kv--stack">
-      <dt>On the Ring</dt><dd class="tm-mono tm-wrap-anywhere">${copyable(f.ring_path)}</dd>
+      <dt>On the Ring</dt><dd class="tm-wrap-anywhere">${copyable(f.ring_path)}</dd>
       <dt>Bytes</dt><dd class="tm-num">${num(f.size)} B</dd></dl><div id="vw-media"></div></div>
     <div id="vw-copy"></div>`;
     $("#vw-adv", d).addEventListener("change", (e) => {
@@ -1343,7 +1436,7 @@ function viewer(ringId, files, start, more) {
     const duration = (m.sections || []).flatMap((s) => s.rows).find((r) => r.label === "Duration");
     if (dur) dur.textContent = duration ? duration.value : "unknown";
     const sections = (m.sections || []).map((s) => ({ ...s, rows: s.rows.filter((r) => r.label !== "Duration") })).filter((s) => s.rows.length).map((s) => `<h2 class="tm-label">${esc(s.title)}</h2><dl class="bm-kv bm-kv--stack">
-      ${s.rows.map((r) => `<dt>${esc(r.label)}</dt><dd class="tm-mono tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>`).join("");
+      ${s.rows.map((r) => `<dt>${esc(r.label)}</dt><dd class="tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>`).join("");
     const note = m.error ? `<p class="tm-meta">${esc(m.error)}</p>`
       : m.available === false ? `<p class="tm-meta">Install ffmpeg (ffprobe) for codec, resolution and duration.</p>` : "";
     box.innerHTML = sections + note;
@@ -1405,7 +1498,10 @@ function viewer(ringId, files, start, more) {
   d.addEventListener("click", (e) => {
     const b = e.target.closest("[data-v]");
     if (!b) return;
-    ({ prev: () => go(-1), next: () => go(1), close: () => d.close(), info: toggleInfo })[b.dataset.v]();
+    ({
+      prev: () => go(-1), next: () => go(1), close: () => d.close(), info: toggleInfo,
+      folder: () => { const to = showHref(ringId, files[i]); d.close(); location.hash = to; },
+    })[b.dataset.v]();
   });
   // Capture phase: runs before a focused player or button sees the key, so
   // ←/→ always page and Space always plays/pauses (a clicked video would
@@ -1447,7 +1543,8 @@ function viewer(ringId, files, start, more) {
     document.removeEventListener("keyup", onKeyUp, true);
     stopMedia();
     probeAbort?.abort();
-    history.replaceState(history.state, "", location.hash.split("?")[0]);
+    // Only drop our own "?open=" (not a "?show=" the Folder link just set).
+    if (location.hash.includes("?open=")) history.replaceState(history.state, "", location.hash.split("?")[0]);
     d.remove();
     if (trigger?.isConnected) trigger.focus();
   });

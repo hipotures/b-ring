@@ -245,3 +245,14 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-kinds:empty { display: none; }
 .bm-chips { display: flex; flex-wrap: wrap; gap: var(--tm-space-1-5); }
 .bm-tile__dir { display: block; margin-top: calc(-1 * var(--tm-space-1-5)); padding: 0 var(--tm-space-2) var(--tm-space-1-5); font-size: var(--tm-text-xs); text-align: left; }
+
+/* Details: one font and size for every value. */
+#vw-info dd, #vw-info dd .tm-num { font-family: var(--tm-font-body); font-size: var(--tm-text-sm); font-variant-numeric: tabular-nums; }
+/* Folder of the file: cut at the start (the last folders matter most). */
+.bm-folderlink { display: inline-flex; align-items: center; gap: var(--tm-space-1-5); max-width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: var(--tm-text); font: inherit; text-align: left; cursor: pointer; }
+.bm-folderlink__path { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-decoration: underline; text-underline-offset: 2px; }
+.bm-folderlink:hover .bm-folderlink__path { color: var(--tm-link, var(--tm-text)); text-decoration-thickness: 2px; }
+.bm-folderlink .tm-icon { flex: none; }
+/* A file picked out by "Show in folder". */
+.bm-picked { outline: var(--tm-bw-focus) solid var(--tm-select-line); outline-offset: 2px; background: var(--tm-select-bg); }
+.bm-ctx { min-width: 13rem; }
