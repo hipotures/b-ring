@@ -638,11 +638,17 @@ audio, video, PDF and plain text go inline; HTML, SVG and everything else are
 **Web UI** (`crates/bring-moon/web/`, embedded into the binary by `build.rs`).
 Plain ES modules on The Mechanics (vendored CSS + behaviors from the release,
 the same version as Android's submodule), no build step. One page, hash
-routes: a Ring with two tabs, Status (progress, watched folders, recent
-syncs, overview, forget) and Files (folders, thumbnail grid or list, state
-filter All/Local/Synced/Remote, full-window viewer with ← →, swipe, details
-and download), then Activity, Pair, Settings (theme:
-System/Light/Dark/Coffee).
+routes: a Ring opens on its files (`#/ring/<id>`, folders under
+`#/ring/<id>/files/<dir>`): folders, thumbnail grid or list, state filter
+All/Local/Synced/Remote, one status line, and banners only for a failed sync,
+a missing folder or a running upload. The full-window viewer pages with ← →
+and swipes and shows details and download; images show as they are, video
+and audio play from the content route (Range, so seeking works for Ring
+files and local copies), and a format the browser cannot decode (e.g. HEVC
+in Chromium) falls back to the thumbnail and a download. The Ring's settings
+(`#/ring/<id>/settings`: progress, watched folders, recent syncs, names,
+details, forget) sit behind a gear button; then Activity, Pair, Settings
+(theme: System/Light/Dark/Coffee). Every page has the same width.
 At 900 px and wider it is the sidebar shell with panels side by side; below,
 the sidebar becomes a horizontal bar of Ring tabs and panels stack, as in the
 Android app. It polls `/api/status` every 3 s (1 s while syncing).

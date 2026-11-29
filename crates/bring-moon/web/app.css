@@ -175,6 +175,8 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-viewer__card { display: grid; gap: var(--tm-space-3); justify-items: center; padding: var(--tm-space-6); max-width: 28rem; background: var(--tm-surface); border: var(--tm-bw-1) solid var(--tm-line-1); text-align: center; }
 .bm-viewer__cardimg { max-width: 16rem; max-height: 16rem; }
 .bm-viewer__cardicon { color: var(--tm-text-3); }
+.bm-viewer__video { width: 100%; }
+.bm-viewer__card audio { width: min(24rem, 100%); }
 .bm-viewer__nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; background: var(--tm-surface); }
 .bm-viewer__prev { left: var(--tm-space-3); }
 .bm-viewer__next { right: var(--tm-space-3); }

@@ -842,7 +842,18 @@ function viewer(ringId, files, start, more) {
   const trigger = document.activeElement;
   const stage = $("#vw-stage", d);
 
+  /* Stop a playing video/audio and drop its connection before the stage
+     changes; a detached element would otherwise keep downloading. */
+  function stopMedia() {
+    for (const m of stage.querySelectorAll("video, audio")) {
+      m.pause();
+      m.removeAttribute("src");
+      m.load();
+    }
+  }
+
   function show() {
+    stopMedia();
     const f = files[i];
     $("#vw-name", d).textContent = f.name;
     $("#vw-pos", d).textContent = `${num(i + 1)} / ${num(files.length)}`;
@@ -861,8 +872,23 @@ function viewer(ringId, files, start, more) {
     } else if (k === "image" && f.thumb) {
       stage.innerHTML = `<figure class="bm-viewer__fig"><img class="bm-viewer__img" alt="${esc(f.name)}" src="${thumbUrl(ringId, f)}">
         <figcaption class="tm-meta">Browsers cannot show ${esc((f.mime || "this type").replace("image/", "").toUpperCase())}; this is the Ring's thumbnail. Download for the original.</figcaption></figure>`;
+    } else if (k === "video") {
+      const t = thumbUrl(ringId, f);
+      stage.innerHTML = `<video class="bm-viewer__img bm-viewer__video" controls autoplay playsinline preload="metadata" ${t ? `poster="${t}"` : ""} aria-label="${esc(f.name)}"></video>`;
+      const v = stage.firstElementChild;
+      const cannot = () => fallback(f, "This browser cannot play this video (format or codec). Download to watch it.");
+      v.addEventListener("error", cannot, { once: true });
+      // Some codecs (e.g. HEVC in Firefox) load with sound but no picture.
+      v.addEventListener("loadedmetadata", () => { if (!v.videoWidth) { stopMedia(); cannot(); } }, { once: true });
+      v.src = contentUrl(ringId, f);
+    } else if ((f.mime || "").startsWith("audio/")) {
+      stage.innerHTML = `<div class="bm-viewer__card"><span class="bm-viewer__cardicon">${icon("file", "tm-icon--lg")}</span>
+        <audio controls autoplay preload="metadata" aria-label="${esc(f.name)}"></audio></div>`;
+      const a = $("audio", stage);
+      a.addEventListener("error", () => fallback(f, "This browser cannot play this audio file. Download to listen."), { once: true });
+      a.src = contentUrl(ringId, f);
     } else {
-      fallback(f, k === "video" ? "Video playback comes in the next version. Download to watch it." : "No preview for this type of file.");
+      fallback(f, "No preview for this type of file.");
     }
     renderInfo(f);
     // Warm the cache for the next picture.
@@ -915,12 +941,17 @@ function viewer(ringId, files, start, more) {
   });
   d.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea")) return;
+    if (e.key === " " && !e.target.closest("button, a, video, audio")) {
+      const m = $("video, audio", stage);
+      if (m) { e.preventDefault(); if (m.paused) m.play(); else m.pause(); return; }
+    }
     if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
     else if (e.key === "i") toggleInfo();
   });
   let touch = null;
-  stage.addEventListener("touchstart", (e) => { touch = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+  // Swipes on a player are scrubbing, not paging.
+  stage.addEventListener("touchstart", (e) => { touch = e.touches.length === 1 && !e.target.closest("video, audio") ? e.touches[0].clientX : null; }, { passive: true });
   stage.addEventListener("touchend", (e) => {
     if (touch === null) return;
     const dx = e.changedTouches[0].clientX - touch;
@@ -928,6 +959,7 @@ function viewer(ringId, files, start, more) {
     touch = null;
   });
   d.addEventListener("close", () => {
+    stopMedia();
     d.remove();
     if (trigger?.isConnected) trigger.focus();
   });
