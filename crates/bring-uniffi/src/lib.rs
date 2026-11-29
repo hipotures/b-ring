@@ -1400,6 +1400,15 @@ impl Moon {
             .block_on(async { Ok(s.send(s.get("/libraries")).await?.text().await?) })
     }
 
+    /// Asks `ring_id` to look again at the libraries this device gets.
+    pub fn rescan_libraries_for(&self, ring_id: String) -> Result<(), MoonError> {
+        let s = self.session_for(&ring_id)?;
+        self.rt.block_on(async {
+            s.send(s.post("/libraries/rescan")).await?;
+            Ok(())
+        })
+    }
+
     pub fn thumbnail(&self, thumb: String) -> Result<Vec<u8>, MoonError> {
         if thumb.len() != 64 || !thumb.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(MoonError::invalid("bad thumbnail id"));

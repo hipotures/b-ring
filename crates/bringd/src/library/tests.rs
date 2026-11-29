@@ -6,6 +6,8 @@ struct T {
     db: Db,
     ring: tempfile::TempDir,
     lib: tempfile::TempDir,
+    /// What the scans handed to the hasher.
+    handed: std::sync::Mutex<Vec<String>>,
 }
 
 fn setup() -> T {
@@ -13,6 +15,7 @@ fn setup() -> T {
         db: Db::from_conn(db::open_in_memory(Role::Ring).unwrap()),
         ring: tempfile::tempdir().unwrap(),
         lib: tempfile::tempdir().unwrap(),
+        handed: Default::default(),
     }
 }
 
@@ -40,7 +43,10 @@ impl T {
         loop {
             let job = next_job(&self.db.lock()).unwrap();
             match job {
-                Some(Job::Scan(l)) => scan(&self.db, &l).unwrap(),
+                Some(Job::Scan(l)) => {
+                    let send = |p: RelPath| self.handed.lock().unwrap().push(p.as_str().to_owned());
+                    scan(&self.db, &l, &Handoff { send: &send, thumbs: None }).unwrap()
+                }
                 Some(Job::Drop(id)) => drop_rows(&self.db, id).unwrap(),
                 None => return,
             }
@@ -163,8 +169,12 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
         _ => panic!(),
     };
     {
+        let send = |_: RelPath| {};
+        let hand = Handoff { send: &send, thumbs: None };
         let mut s = Scan {
             db: &t.db,
+            hand: &hand,
+            to_hand: Vec::new(),
             lib: &lib,
             prefix: prefix_of(&lib.name),
             end: format!("{EXTERNAL_DIR}/{}0", lib.name),
@@ -315,4 +325,35 @@ fn remove_tombstones_and_names_are_checked() {
     t.add(&[]);
     t.run();
     assert_eq!(t.live(), ["external/photos/a.jpg"]);
+}
+
+#[test]
+fn scan_hands_files_to_the_hasher_until_they_are_done() {
+    let t = setup();
+    write(t.lib.path(), "a.jpg", "a");
+    write(t.lib.path(), "b.jpg", "b");
+    write(t.lib.path(), "notes.txt", "n");
+    t.add(&[]);
+    t.run();
+    let taken = |t: &T| std::mem::take(&mut *t.handed.lock().unwrap());
+    // Everything new goes to the hasher (hash; thumbnail and preview where
+    // the type has them), once its row is in the index.
+    assert_eq!(
+        taken(&t),
+        ["external/photos/a.jpg", "external/photos/b.jpg", "external/photos/notes.txt"]
+    );
+    // The hasher did a.jpg and notes.txt; b.jpg is still missing its thumbnail.
+    let c = t.db.lock();
+    c.execute("UPDATE files SET blake3 = x'0101010101010101010101010101010101010101010101010101010101010101', thumb_blake3 = x'0101010101010101010101010101010101010101010101010101010101010101' WHERE path = 'external/photos/a.jpg'", []).unwrap();
+    c.execute("UPDATE files SET blake3 = x'0202020202020202020202020202020202020202020202020202020202020202' WHERE path IN ('external/photos/b.jpg', 'external/photos/notes.txt')", []).unwrap();
+    drop(c);
+    rescan(&t.db.lock(), "photos").unwrap();
+    t.run();
+    assert_eq!(taken(&t), ["external/photos/b.jpg"], "only what is unfinished");
+    // A changed file goes again.
+    std::thread::sleep(Duration::from_millis(20));
+    write(t.lib.path(), "a.jpg", "changed");
+    rescan(&t.db.lock(), "photos").unwrap();
+    t.run();
+    assert_eq!(taken(&t), ["external/photos/a.jpg", "external/photos/b.jpg"]);
 }

@@ -25,7 +25,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{info, warn};
 
 use crate::devices;
+use crate::hasher::HashQueue;
 use crate::store::{self, Db, DiskStat, FileRow};
+use crate::thumbs::{self, ThumbStore};
 
 /// Rows written per transaction.
 const BATCH_OPS: usize = 1000;
@@ -67,15 +69,26 @@ pub struct Libraries {
     wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
+/// Where the scan sends the files that need their hash, thumbnail or
+/// preview: the hasher, the same one that does the Ring folder's files.
+pub struct Handoff<'a> {
+    pub send: &'a dyn Fn(RelPath),
+    /// To see whether a picture's preview is stored already.
+    pub thumbs: Option<&'a ThumbStore>,
+}
+
 impl Libraries {
     /// Starts the scanning thread; it picks up scans left running by the
     /// last run of the daemon.
-    pub fn spawn(db: Db) -> Self {
+    pub fn spawn(db: Db, hashq: HashQueue, thumbs: ThumbStore) -> Self {
         let wake = Arc::new((Mutex::new(true), Condvar::new()));
         let w = wake.clone();
         let spawned = std::thread::Builder::new()
             .name("bring-libraries".into())
-            .spawn(move || worker(&db, &w));
+            .spawn(move || {
+                let send = |p: RelPath| hashq.enqueue(p);
+                worker(&db, &w, &Handoff { send: &send, thumbs: Some(&thumbs) })
+            });
         if let Err(e) = spawned {
             warn!(error = %e, "cannot start the library scanner");
         }
@@ -90,7 +103,7 @@ impl Libraries {
     }
 }
 
-fn worker(db: &Db, wake: &(Mutex<bool>, Condvar)) {
+fn worker(db: &Db, wake: &(Mutex<bool>, Condvar), hand: &Handoff) {
     loop {
         {
             let (lock, cv) = wake;
@@ -110,7 +123,7 @@ fn worker(db: &Db, wake: &(Mutex<bool>, Condvar)) {
             let job = next_job(&db.lock());
             match job {
                 Ok(Some(Job::Scan(lib))) => {
-                    if let Err(e) = scan(db, &lib) {
+                    if let Err(e) = scan(db, &lib, hand) {
                         warn!(library = %lib.name, error = %e, "library scan failed");
                         let _ = finish(&db.lock(), &lib, "failed", Some(&e.to_string()));
                     }
@@ -224,6 +237,9 @@ struct DbRow {
     path: String,
     stat: DiskStat,
     deleted: bool,
+    mime: Option<String>,
+    /// No hash yet, or a thumbnail could be made and is missing.
+    unfinished: bool,
 }
 
 enum Op {
@@ -245,6 +261,9 @@ struct Delta {
 
 struct Scan<'a> {
     db: &'a Db,
+    hand: &'a Handoff<'a>,
+    /// Written in this batch; handed over once it is committed.
+    to_hand: Vec<RelPath>,
     lib: &'a Lib,
     prefix: String,
     end: String,
@@ -263,7 +282,7 @@ struct Scan<'a> {
 }
 
 /// Scans one library to the end (or until it is removed or restarted).
-fn scan(db: &Db, lib: &Lib) -> Result<(), LibraryErr> {
+fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
     let prefix = prefix_of(&lib.name);
     // Safety net for an unmounted disk: an empty or missing folder must not
     // tombstone the whole library.
@@ -299,6 +318,8 @@ fn scan(db: &Db, lib: &Lib) -> Result<(), LibraryErr> {
     };
     let mut s = Scan {
         db,
+        hand,
+        to_hand: Vec::new(),
         lib,
         end: format!("{EXTERNAL_DIR}/{}0", lib.name),
         prefix,
@@ -423,6 +444,7 @@ impl Scan<'_> {
                 match row {
                     None => {
                         self.delta.added += 1;
+                        self.to_hand.push(path.clone());
                         self.ops.push(Op::Insert { path, stat });
                     }
                     Some(r) if r.deleted || r.stat != stat => {
@@ -431,9 +453,22 @@ impl Scan<'_> {
                         } else {
                             self.delta.changed += 1;
                         }
+                        self.to_hand.push(path.clone());
                         self.ops.push(Op::Update { id: r.id, path, stat });
                     }
-                    Some(_) => {}
+                    // Indexed before, but its hash, thumbnail or preview is
+                    // still missing (a restart, a failed read).
+                    Some(r) => {
+                        let mime = r.mime.as_deref();
+                        let no_preview = thumbs::has_preview_kind(mime)
+                            && self
+                                .hand
+                                .thumbs
+                                .is_some_and(|t| !t.has_preview(&thumbs::preview_key(r.id, &stat)));
+                        if r.unfinished || no_preview {
+                            self.to_hand.push(path);
+                        }
+                    }
                 }
             }
         }
@@ -501,11 +536,13 @@ impl Scan<'_> {
     fn fetch(&mut self) -> Result<(), LibraryErr> {
         let c = self.db.lock();
         let mut stmt = c.prepare(
-            "SELECT id, path, size, mtime_ns, deleted FROM files
+            "SELECT id, path, size, mtime_ns, deleted, mime,
+                    blake3 IS NULL, thumb_blake3 IS NULL FROM files
              WHERE path > ?1 AND path < ?2 ORDER BY path LIMIT ?3",
         )?;
         let page: Vec<DbRow> = stmt
             .query_map(params![self.rows_after, self.end, DB_PAGE], |r| {
+                let mime: Option<String> = r.get(5)?;
                 Ok(DbRow {
                     id: r.get(0)?,
                     path: r.get(1)?,
@@ -514,6 +551,9 @@ impl Scan<'_> {
                         mtime_ns: r.get(3)?,
                     },
                     deleted: r.get(4)?,
+                    unfinished: r.get::<_, bool>(6)?
+                        || (r.get::<_, bool>(7)? && thumbs::is_thumbable(mime.as_deref())),
+                    mime,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -539,6 +579,7 @@ impl Scan<'_> {
     fn flush(&mut self) -> Result<(), LibraryErr> {
         let ops = std::mem::take(&mut self.ops);
         let d = std::mem::take(&mut self.delta);
+        let to_hand = std::mem::take(&mut self.to_hand);
         self.seen = 0;
         self.last_flush = Instant::now();
         let now = devices::now_secs();
@@ -622,6 +663,10 @@ impl Scan<'_> {
                 )?;
             }
             tx.commit()?;
+        }
+        // Now that the rows are in the index, the hasher can find them.
+        for path in to_hand {
+            (self.hand.send)(path);
         }
         std::thread::sleep(YIELD);
         Ok(())
@@ -847,6 +892,20 @@ pub fn rescan(c: &Connection, name: &str) -> Result<LibraryInfo, LibraryErr> {
     )?;
     let (id, info) = active(c, name)?;
     Ok(with_devices(c, id, info)?)
+}
+
+/// Starts a new scan of every library `device` gets that is not being
+/// scanned already ("Sync now" on that device: files added to the folder
+/// show up). Returns how many were started.
+pub fn rescan_for_device(c: &Connection, device: i64) -> Result<usize, DbError> {
+    Ok(c.execute(
+        "UPDATE libraries SET state = 'scanning', scan_started_at = ?1, scan_finished_at = NULL,
+           scan_cursor = NULL, dirs = 0, files = 0, bytes = 0, added = 0, changed = 0,
+           removed = 0, errors = 0, last_error = NULL
+         WHERE state IN ('done', 'failed')
+           AND id IN (SELECT library_id FROM library_devices WHERE device_id = ?2)",
+        params![devices::now_secs(), device],
+    )?)
 }
 
 /// Drops a library from the index (the scanning thread tombstones its

@@ -62,6 +62,17 @@ pub fn is_thumbable(mime: Option<&str>) -> bool {
     mime.and_then(source_for).is_some()
 }
 
+/// True if files of this MIME type get a screen-size preview (pictures;
+/// a video plays itself).
+pub fn has_preview_kind(mime: Option<&str>) -> bool {
+    matches!(mime.and_then(source_for), Some(Source::Image | Source::FfmpegImage))
+}
+
+/// Name of a file's stored preview: the row and the version of the file.
+pub fn preview_key(id: i64, stat: &crate::store::DiskStat) -> String {
+    format!("{id}-{}-{}", stat.size, stat.mtime_ns)
+}
+
 /// Content-addressed thumbnail store.
 #[derive(Debug, Clone)]
 pub struct ThumbStore {
@@ -83,6 +94,11 @@ impl ThumbStore {
     /// A JPEG's own largest preview is used as it is (bytes copied) when it
     /// is upright and has no bars; otherwise it is cropped / turned once.
     /// A photo without one is scaled down to `PREVIEW_MAX` once.
+    /// Whether the preview named `key` is stored already.
+    pub fn has_preview(&self, key: &str) -> bool {
+        previews_dir(&self.dir).join(format!("{key}.jpg")).exists()
+    }
+
     pub fn preview(&self, file: &Path, mime: Option<&str>, key: &str) -> Option<PathBuf> {
         let dest = previews_dir(&self.dir).join(format!("{key}.jpg"));
         if dest.exists() {

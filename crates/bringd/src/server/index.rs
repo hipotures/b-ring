@@ -94,6 +94,24 @@ pub async fn libraries(
     Ok(Json(state.db.call(|c| crate::library::list(c)).await?))
 }
 
+/// `POST /libraries/rescan` — look again at the folders of the libraries
+/// this device gets (its "Sync now"); the scans run in the background and
+/// their changes reach the device through `/index/wait`.
+pub async fn rescan_libraries(
+    State(state): State<AppState>,
+    Extension(dev): Extension<AuthDevice>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let started = state
+        .db
+        .call(move |c| crate::library::rescan_for_device(c, dev.id))
+        .await?;
+    if started > 0 {
+        state.libraries.wake();
+        info!(device = %dev.slug, started, "library rescan on request");
+    }
+    Ok(Json(serde_json::json!({ "started": started })))
+}
+
 /// `POST /rescan` — reconcile the Ring root with the index and queue any
 /// missing hashes or thumbnails for generation.
 pub async fn rescan(State(state): State<AppState>) -> Result<Json<RescanResponse>, ApiError> {

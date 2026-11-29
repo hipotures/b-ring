@@ -1,4 +1,6 @@
-//! Background hashing queue.
+//! Background hashing queue: the one place where a file gets its hash, its
+//! thumbnail and (pictures) its screen preview, whether it was uploaded to
+//! the Ring folder or found in an external library.
 //!
 //! Paths are hashed one at a time (the disk is the bottleneck). A hash is only
 //! stored if the file did not change while it was being read and the index row
@@ -75,16 +77,24 @@ fn process(
     thumbs: &ThumbStore,
     path: &RelPath,
 ) -> Result<(), HashError> {
-    let fs_path = path.to_fs_path(root);
+    let row = match store::file_by_path(&db.lock(), path)? {
+        Some(row) if !row.deleted => row,
+        _ => return Ok(()), // not indexed yet
+    };
+    // Under the Ring folder, or under its library's folder.
+    let Some(fs_path) = crate::library::disk_path(&db.lock(), root, &row)? else {
+        return Ok(()); // its library is gone
+    };
     let before = match std::fs::symlink_metadata(&fs_path) {
         Ok(m) if m.is_file() => DiskStat::of(&m),
-        _ => return Ok(()), // gone or not a file; the watcher handles it
+        _ => return Ok(()), // gone or not a file; the watcher or scan handles it
     };
-    let row = match store::file_by_path(&db.lock(), path)? {
-        Some(row) if !row.deleted && row.stat() == before => row,
-        _ => return Ok(()), // not indexed yet, or the row is outdated
-    };
+    if row.stat() != before {
+        return Ok(()); // the row is outdated
+    }
     let thumbable = thumbs::is_thumbable(row.mime.as_deref());
+    let key = thumbs::preview_key(row.id, &before);
+    let wants_preview = thumbs::has_preview_kind(row.mime.as_deref()) && !thumbs.has_preview(&key);
 
     let hash = match row.blake3 {
         None => {
@@ -96,15 +106,18 @@ fn process(
             }
             hash
         }
-        // Hash known (e.g. a committed upload) but no thumbnail yet.
-        Some(hash) if row.thumb.is_none() && thumbable => hash,
+        // Hash known (e.g. a committed upload) but no thumbnail or preview yet.
+        Some(hash) if (row.thumb.is_none() && thumbable) || wants_preview => hash,
         Some(_) => return Ok(()),
     };
-    let thumb = if thumbable {
-        thumbs.generate(&fs_path, row.mime.as_deref())
-    } else {
-        None
+    let thumb = match row.thumb {
+        Some(t) if row.blake3.is_some() => Some(t),
+        _ if thumbable => thumbs.generate(&fs_path, row.mime.as_deref()),
+        _ => None,
     };
+    if wants_preview {
+        thumbs.preview(&fs_path, row.mime.as_deref(), &key);
+    }
     // `set_hash` re-checks that the row still describes the hashed version.
     store::set_hash(&db.lock(), path, before, hash, thumb)?;
     debug!(%path, %hash, thumb = thumb.is_some(), "indexed");

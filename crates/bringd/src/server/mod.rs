@@ -43,6 +43,7 @@ pub struct AppState {
     pub stream_key: [u8; 32],
     pub pairing: Pairing,
     pub notifier: Notifier,
+    pub libraries: crate::library::Libraries,
 }
 
 /// Builds the API router.
@@ -60,6 +61,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/index", get(index::index))
         .route("/api/v1/index/wait", get(index::wait))
         .route("/api/v1/libraries", get(index::libraries))
+        .route("/api/v1/libraries/rescan", post(index::rescan_libraries))
         .route("/api/v1/files/{id}/thumb", get(thumbs::file_thumb))
         .route("/api/v1/files/{id}/preview", get(thumbs::file_preview))
         .route("/api/v1/rescan", post(index::rescan))

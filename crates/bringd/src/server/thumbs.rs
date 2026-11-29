@@ -39,8 +39,7 @@ pub async fn file_preview(
     Path(id): Path<i64>,
 ) -> Result<axum::response::Response, ApiError> {
     let (row, disk) = super::files::live_file_on_disk(&state, id).await?;
-    let stat = row.stat();
-    let key = format!("{id}-{}-{}", stat.size, stat.mtime_ns);
+    let key = crate::thumbs::preview_key(id, &row.stat());
     let _permit = PREVIEWING.acquire().await.map_err(ApiError::internal)?;
     let thumbs = state.thumbs.clone();
     let mime = row.mime.clone();

@@ -126,7 +126,7 @@ impl Ring {
                 .expect("initial scan panicked")?;
         info!(root = %root.display(), pending_hashes = to_hash.len(), "initial scan done");
         hashq.enqueue_all(to_hash);
-        let libraries = crate::library::Libraries::spawn(db.clone());
+        let libraries = crate::library::Libraries::spawn(db.clone(), hashq.clone(), thumbs.clone());
 
         Ok(Self {
             libraries,
@@ -160,6 +160,7 @@ impl Ring {
             stream_key: self.stream_key,
             pairing: self.pairing.clone(),
             notifier: self.notifier.clone(),
+            libraries: self.libraries.clone(),
         })
     }
 

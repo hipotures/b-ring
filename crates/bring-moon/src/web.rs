@@ -679,6 +679,16 @@ async fn remove_folder(
 
 async fn sync_now(State(web): State<Arc<Web>>) -> StatusCode {
     web.wake();
+    // Files added to an external library's folder: the Ring looks again
+    // (in the background; the new rows arrive like any other change).
+    let app = web.app.clone();
+    tokio::task::spawn_blocking(move || {
+        for r in app.moon.rings().unwrap_or_default() {
+            if let Err(e) = app.moon.rescan_libraries_for(r.ring_id.clone()) {
+                eprintln!("library rescan on {}: {e}", r.ring_id);
+            }
+        }
+    });
     StatusCode::ACCEPTED
 }
 
