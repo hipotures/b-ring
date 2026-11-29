@@ -468,6 +468,8 @@ struct RingDto {
     transferred_bytes: u64,
     folders: Vec<FolderDto>,
     last_sync: Option<SyncRun>,
+    /// When new files were last fetched from the Ring between syncs.
+    fetched_at: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -499,6 +501,7 @@ fn ring_dto(
         tls_cert_sha256: r.tls_cert_sha256,
         has_token: tokens.contains(&r.ring_id),
         last_sync: act.last.get(&r.ring_id).cloned(),
+        fetched_at: act.fetched.get(&r.ring_id).copied(),
         queued_files: q.files,
         queued_bytes: q.bytes,
         folders: folders.into_iter().map(FolderDto::from).collect(),

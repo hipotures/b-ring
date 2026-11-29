@@ -336,6 +336,7 @@ fn serve(
         Arc::new(web::Web::new(app.clone(), token, port, tx.clone()).with_autostart(autostart));
     let page_seen = web.page_seen();
     let (interval, debounce) = timing.durations();
+    app.watch_rings();
     let looper = app.clone();
     std::thread::Builder::new()
         .name("bring-moon-sync".into())

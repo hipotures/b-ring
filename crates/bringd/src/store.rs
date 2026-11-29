@@ -262,6 +262,11 @@ pub fn set_hash(
 }
 
 /// One page of the delta stream: rows with `seq > since`, oldest first.
+/// The newest `seq` in the index (0 when empty).
+pub fn max_seq(conn: &mut Connection) -> Result<i64, DbError> {
+    Ok(conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM files", [], |r| r.get(0))?)
+}
+
 pub fn index_since(
     conn: &Connection,
     since: i64,

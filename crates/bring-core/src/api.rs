@@ -74,6 +74,17 @@ pub struct IndexEntry {
     pub added_at: Option<i64>,
 }
 
+/// `GET /index/wait?since=&timeout=`: answers as soon as the index has
+/// changes after `since`, or after `timeout` seconds without any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexWaitResponse {
+    /// The newest `seq` on the Ring; more than `since` means changes.
+    pub seq: i64,
+}
+
+/// The longest `timeout` `GET /index/wait` accepts (seconds).
+pub const INDEX_WAIT_MAX_SECS: u64 = 60;
+
 /// `GET /index?since=&limit=`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexResponse {

@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use bring_core::api::{HealthResponse, StreamUrlResponse};
+use bring_core::api::{HealthResponse, IndexWaitResponse, StreamUrlResponse};
 use bring_core::codec::hex_encode;
 use bring_core::db::{self, Role};
 use bring_core::offload::OffloadPolicy;
@@ -992,6 +992,23 @@ impl Moon {
         self.cancel.store(false, Ordering::Relaxed);
         let s = self.session_for(&ring_id)?;
         self.rt.block_on(self.sync_index_inner(&s))
+    }
+
+    /// Waits up to `timeout_secs` (at most 60) for `ring_id` to have index
+    /// changes this device has not fetched; true when it has. Does not wait
+    /// for other work: call [`Moon::sync_index_for`] to fetch them. A Ring
+    /// too old to wait answers 404 ([`MoonError::Server`]).
+    pub fn wait_ring_change(&self, ring_id: String, timeout_secs: u64) -> Result<bool, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        let since = store::cursor(&self.db(), s.ring.id)?;
+        let timeout = timeout_secs.clamp(1, bring_core::api::INDEX_WAIT_MAX_SECS);
+        let r: IndexWaitResponse = self.rt.block_on(
+            s.json(
+                s.get(&format!("/index/wait?since={since}&timeout={timeout}"))
+                    .timeout(Duration::from_secs(timeout + 20)),
+            ),
+        )?;
+        Ok(r.seq > since)
     }
 
     pub fn sync_index(&self) -> Result<IndexReport, MoonError> {

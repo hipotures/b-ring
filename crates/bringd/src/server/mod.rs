@@ -58,6 +58,7 @@ pub fn router(state: AppState) -> Router {
     let device = Router::new()
         .route("/api/v1/device", patch(device::rename))
         .route("/api/v1/index", get(index::index))
+        .route("/api/v1/index/wait", get(index::wait))
         .route("/api/v1/rescan", post(index::rescan))
         .route("/api/v1/thumbs/{hash}", get(thumbs::thumb))
         .route("/api/v1/files/{id}/stream-url", post(files::stream_url))

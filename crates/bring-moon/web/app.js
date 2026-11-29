@@ -91,6 +91,10 @@ function fmtTime(secs, seconds = false) {
 }
 const fmtDate = (secs, seconds = false) => `${fmtDay(secs)} ${fmtTime(secs, seconds)}`;
 
+/* Changes when the Moon got anything new from a Ring: a sync, or new files
+   fetched as soon as the Ring reported them. */
+const syncMark = (r) => `${r?.last_sync?.at ?? ""}/${r?.fetched_at ?? ""}`;
+
 function ago(secs) {
   if (!secs) return "never";
   const d = Math.max(0, Date.now() / 1000 - secs);
@@ -1176,7 +1180,7 @@ function filesView(ringId, dir, open = null, show = null) {
         else if (b.dataset.r !== undefined) openRecent(+b.dataset.r);
         else openAt(+b.dataset.i);
       });
-      lastSyncAt = ringById(ringId)?.last_sync?.at;
+      lastSyncAt = syncMark(ringById(ringId));
       load();
     },
     /* Poll tick: refresh the status line and banners; reload the listing
@@ -1189,7 +1193,7 @@ function filesView(ringId, dir, open = null, show = null) {
       const box = $("#fv-status", root);
       const html = ringAlerts(r, true);
       if (box.innerHTML !== html) box.innerHTML = html;
-      const at = r.last_sync?.at;
+      const at = syncMark(r);
       if (at !== lastSyncAt) { lastSyncAt = at; load(); }
     },
     leave() { observer?.disconnect(); seq++; },

@@ -1,6 +1,10 @@
 use axum::extract::{Extension, Query, State};
 use axum::Json;
-use bring_core::api::{INDEX_MAX_LIMIT, IndexResponse, RescanResponse};
+use std::time::{Duration, Instant};
+
+use bring_core::api::{
+    INDEX_MAX_LIMIT, INDEX_WAIT_MAX_SECS, IndexResponse, IndexWaitResponse, RescanResponse,
+};
 use serde::Deserialize;
 use tracing::info;
 
@@ -36,6 +40,35 @@ pub async fn index(
         has_more,
         device_slug: Some(dev.slug),
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WaitQuery {
+    #[serde(default)]
+    since: i64,
+    timeout: Option<u64>,
+}
+
+/// How often a waiting request looks at the index again.
+const WAIT_STEP: Duration = Duration::from_millis(500);
+
+/// `GET /index/wait?since=&timeout=` — answers as soon as the index has
+/// anything after `since` (an upload committed, a file found by a scan, a
+/// thumbnail made), else after `timeout` seconds. Lets a Moon fetch new
+/// files within a second instead of on its next timed sync.
+pub async fn wait(
+    State(state): State<AppState>,
+    Query(q): Query<WaitQuery>,
+) -> Result<Json<IndexWaitResponse>, ApiError> {
+    let timeout = Duration::from_secs(q.timeout.unwrap_or(30).clamp(1, INDEX_WAIT_MAX_SECS));
+    let until = Instant::now() + timeout;
+    loop {
+        let seq = state.db.call(store::max_seq).await?;
+        if seq > q.since || Instant::now() + WAIT_STEP > until {
+            return Ok(Json(IndexWaitResponse { seq }));
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
 }
 
 /// `POST /rescan` — reconcile the Ring root with the index and queue any

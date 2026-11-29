@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bring_uniffi::{
-    Moon, PairedRing, RingInfo, Route, SyncReport, TransferListener, WatchedFolder,
+    Moon, MoonError, PairedRing, RingInfo, Route, SyncReport, TransferListener, WatchedFolder,
 };
 use notify_debouncer_full::new_debouncer;
 use notify_debouncer_full::notify::RecursiveMode;
@@ -92,6 +92,9 @@ pub struct Activity {
     /// Bytes of files finished in the sync running now.
     #[serde(skip)]
     run_bytes: u64,
+    /// When new files were last fetched from each Ring between syncs (hex
+    /// `ring_id` → Unix seconds), so the page reloads its lists.
+    pub fetched: BTreeMap<String, u64>,
 }
 
 pub struct App {
@@ -318,6 +321,72 @@ impl App {
             }
         }
         out
+    }
+
+    /// Keeps one thread per Ring waiting on the Ring for new files
+    /// (`/index/wait`) and fetches them as soon as they arrive, instead of on
+    /// the next timed sync. New Rings are picked up within seconds.
+    pub fn watch_rings(self: &Arc<Self>) {
+        let app = self.clone();
+        let spawn = std::thread::Builder::new().name("bring-moon-rings".into()).spawn(move || {
+            let mut running = BTreeSet::new();
+            loop {
+                for r in app.moon.rings().unwrap_or_default() {
+                    if running.insert(r.ring_id.clone()) {
+                        let app = app.clone();
+                        let name = format!("bring-moon-wait-{}", &r.ring_id[..8.min(r.ring_id.len())]);
+                        let _ = std::thread::Builder::new()
+                            .name(name)
+                            .spawn(move || app.wait_loop(&r.ring_id));
+                    }
+                }
+                // A local read; picks up a Ring paired a moment ago.
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        if let Err(e) = spawn {
+            eprintln!("cannot watch Rings for new files: {e}");
+        }
+    }
+
+    fn wait_loop(&self, ring_id: &str) {
+        const WAIT_SECS: u64 = 50;
+        let mut warned = false;
+        loop {
+            if !self.moon.rings().unwrap_or_default().iter().any(|r| r.ring_id == ring_id) {
+                return; // unpaired
+            }
+            match self.moon.wait_ring_change(ring_id.to_owned(), WAIT_SECS) {
+                Ok(false) => {}
+                Ok(true) => {
+                    match self.moon.sync_index_for(ring_id.to_owned()) {
+                        Ok(rep) => {
+                            if rep.received > 0 && self.verbose {
+                                println!("{} new from the Ring", rep.received);
+                            }
+                            self.activity_lock().fetched.insert(ring_id.to_owned(), now_secs());
+                        }
+                        Err(e) => {
+                            eprintln!("fetching new files: {e}");
+                            std::thread::sleep(Duration::from_secs(30));
+                        }
+                    }
+                    // Changes come in bursts (a phone sending a folder):
+                    // fetch at most once a second.
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                // A Ring whose bringd predates /index/wait: timed syncs only.
+                Err(MoonError::Server { status: 404, .. }) => {
+                    if !warned {
+                        eprintln!("bring-moon: this Ring's bringd is too old to report new files right away; update it");
+                        warned = true;
+                    }
+                    std::thread::sleep(Duration::from_secs(600));
+                }
+                // Offline, Ring down, not paired any more…: try again later.
+                Err(_) => std::thread::sleep(Duration::from_secs(30)),
+            }
+        }
     }
 
     /// Syncs on start, after file changes settle, on [`Wake::Now`] and every

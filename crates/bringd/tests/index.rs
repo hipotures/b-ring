@@ -162,3 +162,38 @@ async fn index_rejects_negative_since() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body.error, bring_core::api::ErrorCode::BadRequest);
 }
+
+#[tokio::test]
+async fn index_wait_answers_when_a_file_arrives() {
+    use bring_core::api::IndexWaitResponse;
+    use std::time::{Duration, Instant};
+    let t = std::sync::Arc::new(start().await);
+
+    // Nothing after the newest seq: the wait runs out.
+    let (_, now): (_, IndexWaitResponse) = t.get_json("/api/v1/index/wait?since=0&timeout=1").await;
+    let started = Instant::now();
+    let (status, idle): (_, IndexWaitResponse) = t
+        .get_json(&format!("/api/v1/index/wait?since={}&timeout=1", now.seq))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(idle.seq, now.seq);
+    assert!(started.elapsed() >= Duration::from_millis(500));
+
+    // A file appearing while a Moon waits ends the wait early.
+    let waiter = {
+        let t = t.clone();
+        let since = now.seq;
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let (_, r): (_, IndexWaitResponse) = t
+                .get_json(&format!("/api/v1/index/wait?since={since}&timeout=30"))
+                .await;
+            (r.seq, started.elapsed())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    fs::write(t.root.join("DCIM/new.jpg"), b"new").unwrap();
+    let (seq, took) = waiter.await.unwrap();
+    assert!(seq > now.seq);
+    assert!(took < Duration::from_secs(10), "answered after {took:?}");
+}
