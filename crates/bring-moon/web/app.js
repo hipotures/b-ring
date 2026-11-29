@@ -158,9 +158,14 @@ function offline(on) {
   document.body.classList.toggle("bm-offline", on);
   if (on) {
     $("#top-status").innerHTML = `<span class="tm-badge tm-badge--danger">Daemon offline</span>`;
-    toast({ tone: "danger", title: "Lost the daemon", body: "bring-moon is not answering. Start it with “bring-moon serve” or “systemctl --user start bring-moon”." });
+    lostToast = toast({ tone: "danger", title: "Lost the daemon", body: "bring-moon is not answering. Start it with “bring-moon serve” or “systemctl --user start bring-moon”." });
+  } else {
+    // Back: the warning no longer applies.
+    lostToast?.remove();
+    lostToast = null;
   }
 }
+let lostToast = null;
 
 /* ---------- Polling --------------------------------------------------- */
 
@@ -173,6 +178,9 @@ async function refresh() {
     return false;
   }
   offline(false);
+  // A new daemon version serves new page code: load it, or this window
+  // would keep running the old page under the new version number.
+  if (state.status && s.version !== state.status.version) { location.reload(); return false; }
   const json = JSON.stringify(s);
   const changed = json !== state.lastStatusJson;
   state.status = s;

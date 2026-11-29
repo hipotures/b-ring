@@ -282,6 +282,15 @@ pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<Opened, Strin
         forget_session(&profile);
     }
     let before = niri::windows();
+    // Already open (niri can tell): bring that window forward instead of a
+    // second one, which the same Ctrl+Q would close together anyway.
+    if let Some(id) = niri::existing() {
+        niri::focus(id);
+        return Ok(Opened {
+            what: "the bring-moon window that was already open".into(),
+            placing: None,
+        });
+    }
     spawn(Command::new(&bin).args(args(kind, url, &profile, first)))
         .map_err(|e| format!("{}: {e}", bin.display()))?;
     Ok(Opened {
@@ -350,6 +359,21 @@ mod niri {
     pub fn windows() -> Option<Vec<u64>> {
         std::env::var_os("NIRI_SOCKET")?;
         Some(list()?.into_iter().map(|w| w.id).collect())
+    }
+
+    /// The bring-moon window that is open now, if any.
+    pub fn existing() -> Option<u64> {
+        std::env::var_os("NIRI_SOCKET")?;
+        list()?
+            .into_iter()
+            .find(|w| w.app_id.as_deref().is_some_and(ours))
+            .map(|w| w.id)
+    }
+
+    pub fn focus(id: u64) {
+        let _ = Command::new("niri")
+            .args(["msg", "action", "focus-window", "--id", &id.to_string()])
+            .output();
     }
 
     /// The bring-moon window: our app id (Firefox), or a Chromium app
