@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.205"
+version = "0.1.206"
 edition = "2024"
 rust-version = "1.100"
 license = "CC0-1.0"
@@ -85,4 +85,7 @@ opt-level = 3
 [profile.dev.package.png]
 opt-level = 3
 [profile.dev.package.fdeflate]
+opt-level = 3
+# Zoom tiles.
+[profile.dev.package.jpeg-encoder]
 opt-level = 3

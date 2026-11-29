@@ -1520,6 +1520,7 @@ function viewer(ringId, files, start, more) {
         pics.delete(url);
         stand?.remove();
         if (retry) return showPicture(f, retry, old, null);
+        carry = null;
         for (const e of old) e.remove();
         return fallback(f, "This image could not be loaded.");
       }
@@ -1528,6 +1529,7 @@ function viewer(ringId, files, start, more) {
       for (const e of old) if (e !== im) e.remove();
       stand?.remove();
       stage.append(im);
+      if (carry) { const c = carry; carry = null; startZoom({ restore: c }); }
     });
   }
 
@@ -1540,6 +1542,19 @@ function viewer(ringId, files, start, more) {
      and swipes move the view, Esc only zooms out; Previous, Next and Close
      still leave. */
   let zoom = null;
+  /* PageUp / PageDown while zoomed in: the next picture opens zoomed the
+     same way. Kept relative to the picture: the same share of its width
+     on screen and the same point (as a fraction of width and height) in
+     the middle; a picture of another size shows the same part of its
+     frame. */
+  let carry = null;
+  function zoomState() {
+    const it = zoom?.osd?.world.getItemAt(0);
+    if (!it || !zoomed()) return null;
+    const vp = zoom.osd.viewport;
+    const c = vp.getCenter();
+    return { zoom: vp.getZoom(), cx: c.x, cy: c.y / it.getBounds().height };
+  }
   const zoomed = () => !!zoom?.osd && zoom.osd.viewport.getZoom() > zoom.osd.viewport.getHomeZoom() * 1.01;
   const dpr = () => window.devicePixelRatio || 1;
   const zoomImg = () => stage.querySelector(":scope > img.bm-viewer__img:not(.bm-viewer__held)");
@@ -1559,7 +1574,16 @@ function viewer(ringId, files, start, more) {
     const vp = zoom.osd.viewport;
     const at = zoomPoint(how.at);
     if (how.home) vp.goHome();
-    else if (how.full) {
+    else if (how.restore) {
+      const r = how.restore;
+      const it = zoom.osd.world.getItemAt(0);
+      // Up to the carried zoom even before the original's tiles set the limit.
+      vp.maxZoomLevel = Math.max(vp.getMaxZoom(), r.zoom);
+      vp.zoomTo(r.zoom, null, true);
+      vp.panTo(new OpenSeadragon.Point(r.cx, r.cy * it.getBounds().height), true);
+      vp.applyConstraints(true);
+      return zoomLevel();
+    } else if (how.full) {
       const it = topItem();
       if (it) vp.zoomTo(it.imageToViewportZoom(1 / dpr()), at);
     } else vp.zoomBy(how.by, at);
@@ -1660,6 +1684,7 @@ function viewer(ringId, files, start, more) {
         // The zoom limit came from the preview; now the original sets it
         // (up to 2 photo pixels per screen pixel).
         z.osd.viewport.maxZoomLevel = ev.item.imageToViewportZoom(2 / dpr());
+        z.osd.viewport.applyConstraints();
         const done = () => { clearTimeout(slow); spin.hidden = true; };
         if (ev.item.getFullyLoaded()) done(); else ev.item.addOnceHandler("fully-loaded-change", done);
         zoomLevel();
@@ -1727,6 +1752,7 @@ function viewer(ringId, files, start, more) {
     performance.clearResourceTimings();
     probeAbort?.abort();
     const f = files[i];
+    if (kind(f) !== "image") carry = null;
     // The address names the open file, so it can be copied or bookmarked.
     history.replaceState(history.state, "", `${location.hash.split("?")[0]}?open=${encodeURIComponent(f.name)}`);
     $("#vw-name", d).textContent = f.name;
@@ -1980,6 +2006,11 @@ function viewer(ringId, files, start, more) {
     const box = e.target.matches?.("input");
     const m = $("video, audio", stage);
     if (e.key === " " && box) return;
+    if (e.key === "PageDown" || e.key === "PageUp") {
+      e.preventDefault(); e.stopPropagation();
+      carry = zoomState();
+      return go(e.key === "PageDown" ? 1 : -1);
+    }
     if (zoom || zoomImg()) {
       const k = e.key;
       if (zoomed() && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(k)) {
