@@ -256,3 +256,14 @@ html, .tm-main { scrollbar-gutter: stable; }
 /* A file picked out by "Show in folder". */
 .bm-picked { outline: var(--tm-bw-focus) solid var(--tm-select-line); outline-offset: 2px; background: var(--tm-select-bg); }
 .bm-ctx { min-width: 13rem; }
+
+/* Recently added, under the device folders at the top of a Ring. */
+.bm-recent { margin-top: var(--tm-space-5); }
+.bm-recentrow { display: grid; grid-template-columns: 1.75rem minmax(0, 2fr) minmax(0, 1.4fr) 5.5rem 11rem; align-items: center; gap: var(--tm-space-3); width: 100%; min-height: 0; padding-block: var(--tm-space-1); text-align: left; }
+.bm-recentrow__thumb { width: 1.75rem; height: 1.75rem; display: grid; place-items: center; overflow: hidden; }
+.bm-recentrow__thumb img { width: 100%; height: 100%; object-fit: cover; }
+.bm-recentrow__size, .bm-recentrow__date { text-align: right; white-space: nowrap; }
+@media (max-width: 720px) {
+  .bm-recentrow { grid-template-columns: 1.75rem minmax(0, 1fr) 5rem; }
+  .bm-recentrow__dir, .bm-recentrow__date { display: none; }
+}

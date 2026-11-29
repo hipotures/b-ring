@@ -189,6 +189,9 @@ pub enum FileSort {
     Smallest,
     /// By type, then extension, then name.
     Type,
+    /// The files that reached the Ring last first (by the Ring's file
+    /// number); files only on this device come after them.
+    Added,
 }
 
 /// What [`Moon::find_files_for`] looks for. Every filter left `None` matches all.
@@ -1252,6 +1255,7 @@ impl Moon {
             FileSort::Largest => "e.size DESC, e.ring_path",
             FileSort::Smallest => "e.size, e.ring_path",
             FileSort::Type => "e.kind, e.ext, e.name COLLATE NOCASE, e.ring_path",
+            FileSort::Added => "e.remote_file_id IS NULL, e.remote_file_id DESC, e.id DESC",
         };
         let mut page_args = args.clone();
         page_args.push(rusqlite::types::Value::Integer(q.limit.into()));

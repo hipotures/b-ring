@@ -118,7 +118,12 @@ pub(super) struct BrowseDto {
     /// A type, extension or name was asked for: `files` are matches from the
     /// whole subtree and there are no `folders`.
     found: bool,
+    /// At the top of a Ring only: the files that reached it last.
+    recent: Vec<FileDto>,
 }
+
+/// How many "recently added" files the top of a Ring shows.
+const RECENT: u32 = 10;
 
 fn parse_sort(s: Option<&str>) -> Result<FileSort, ApiError> {
     Ok(match s.unwrap_or("newest") {
@@ -129,6 +134,7 @@ fn parse_sort(s: Option<&str>) -> Result<FileSort, ApiError> {
         "largest" => FileSort::Largest,
         "smallest" => FileSort::Smallest,
         "type" => FileSort::Type,
+        "added" => FileSort::Added,
         other => {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
@@ -240,7 +246,7 @@ pub(super) async fn browse(
                 FileQuery {
                     deep: true,
                     limit: 0,
-                    ..query
+                    ..query.clone()
                 },
             )?;
             (deep.kinds, deep.exts)
@@ -250,6 +256,26 @@ pub(super) async fn browse(
         } else {
             app.moon
                 .folders_for(r.ring_id.clone(), dir.clone(), state)?
+        };
+        let recent = if dir.is_empty() && !found && q.offset == 0 {
+            app.moon
+                .find_files_for(
+                    r.ring_id.clone(),
+                    FileQuery {
+                        deep: true,
+                        sort: FileSort::Added,
+                        offset: 0,
+                        limit: RECENT,
+                        ..query
+                    },
+                )?
+                .files
+                .into_iter()
+                .filter(|e| e.remote_file_id.is_some())
+                .map(FileDto::from)
+                .collect()
+        } else {
+            Vec::new()
         };
         let counts = app.moon.dir_counts_for(r.ring_id, dir.clone())?;
         Ok(Json(BrowseDto {
@@ -261,6 +287,7 @@ pub(super) async fn browse(
             kinds: pairs(kinds),
             exts: pairs(exts),
             found,
+            recent,
         }))
     })
     .await

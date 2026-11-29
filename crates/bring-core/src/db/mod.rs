@@ -26,6 +26,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0005_dir_stats.sql"),
     include_str!("moon/0006_find.sql"),
     include_str!("moon/0007_source.sql"),
+    include_str!("moon/0008_added.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

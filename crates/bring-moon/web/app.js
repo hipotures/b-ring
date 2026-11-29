@@ -761,7 +761,7 @@ const FILTER_TIP = {
 const PAGE = 200;
 /* File types the daemon tells apart (entries.kind), in chip order. */
 const KINDS = [["image", "Photos"], ["video", "Videos"], ["audio", "Audio"], ["document", "Docs"], ["archive", "Archives"], ["other", "Other"]];
-const SORTS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["largest", "Largest first"], ["smallest", "Smallest first"], ["type", "Type"]];
+const SORTS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["largest", "Largest first"], ["smallest", "Smallest first"], ["type", "Type"], ["added", "Recently added"]];
 /* Browsers show these themselves; anything else (HEIC, RAW…) only as a thumbnail. */
 const SHOWABLE = /^image\/(jpeg|png|gif|webp|avif|bmp)$/;
 const pref = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
@@ -913,6 +913,10 @@ function filesView(ringId, dir, open = null, show = null) {
     history.replaceState(history.state, "", location.hash.split("?")[0]);
   }
 
+  function openRecent(i) {
+    viewer(ringId, data.recent.slice(), i, { has: () => false, load: async () => data.recent });
+  }
+
   function openAt(i) {
     viewer(ringId, files, i, {
       has: () => data.total_files > files.length,
@@ -987,7 +991,12 @@ function filesView(ringId, dir, open = null, show = null) {
       : found
       ? `<div class="bm-section-meta tm-meta">${plural(data.total_files, "match", "matches")} ${dir ? "in this folder and below" : "on this Ring"}</div>`
       : `<div class="bm-section-meta tm-meta">${plural(data.total_files, "file", "files")} in this folder${data.folders.length ? ` · ${plural(data.folders.length, "folder", "folders")}` : ""}</div>`;
-    $("#fv-body", root).innerHTML = `${folders ? `<section class="tm-panel" aria-label="Folders"><div class="tm-panel__body tm-panel__body--flush">${folders}</div></section>` : ""}${fileHead}${list}${more}${empty}`;
+    // The top of a Ring: what reached it last, under the device folders.
+    const recent = data.recent?.length
+      ? `<section class="bm-recent" aria-labelledby="fv-recent-h"><div class="bm-section-meta tm-meta" id="fv-recent-h">Recently added</div>
+          <div class="tm-panel"><div class="tm-panel__body tm-panel__body--flush"><ul class="tm-list bm-recentlist">${data.recent.map(recentRow).join("")}</ul></div></div></section>`
+      : "";
+    $("#fv-body", root).innerHTML = `${folders ? `<section class="tm-panel" aria-label="Folders"><div class="tm-panel__body tm-panel__body--flush">${folders}</div></section>` : ""}${recent}${fileHead}${list}${more}${empty}`;
     watchMore();
   }
 
@@ -1022,12 +1031,23 @@ function filesView(ringId, dir, open = null, show = null) {
       <span class="bm-tile__name">${fileName(f.name)}</span>${data.found ? `<span class="bm-tile__dir tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}</button></li>`;
   }
 
-  function fileRow(f, i) {
+  /* One line per file: they all are on the Ring, so no state badge. */
+  function recentRow(f, j) {
+    const img = tileImage(ringId, f);
+    return `<li><button type="button" class="tm-row tm-row--interactive bm-recentrow" data-r="${j}" title="${esc(f.ring_path)}">
+      <span class="bm-recentrow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : fileGlyph(f)}</span>
+      <span class="tm-truncate bm-recentrow__name">${esc(f.name)}</span>
+      <span class="tm-meta tm-truncate bm-recentrow__dir">${esc(fileDir(f) || "/")}</span>
+      <span class="tm-meta tm-num bm-recentrow__size">${bytes(f.size)}</span>
+      <span class="tm-meta tm-num bm-recentrow__date">${esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span></button></li>`;
+  }
+
+  function fileRow(f, i, at = "i", withDir = data.found) {
     const img = tileImage(ringId, f);
     const k = kind(f);
-    return `<li><button type="button" class="tm-row tm-row--interactive bm-filerow" data-i="${i}" title="${esc(f.name)}">
+    return `<li><button type="button" class="tm-row tm-row--interactive bm-filerow" data-${at}="${i}" title="${esc(f.name)}">
       <span class="bm-filerow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : fileGlyph(f)}</span>
-      <span class="bm-filerow__name">${fileName(f.name)}${data.found ? `<span class="tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
+      <span class="bm-filerow__name">${fileName(f.name)}${withDir ? `<span class="tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
       <span class="tm-meta tm-num bm-filerow__size">${bytes(f.size)}</span>
       <span class="tm-meta tm-num bm-filerow__date">${esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span>
       ${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</button></li>`;
@@ -1061,15 +1081,16 @@ function filesView(ringId, dir, open = null, show = null) {
         if (e.target.id === "fv-sort") { sort = e.target.value; setPref("bm-sort", sort); load(); }
       });
       root.addEventListener("contextmenu", (e) => {
-        const b = e.target.closest("[data-i]");
+        const b = e.target.closest("[data-i], [data-r]");
         if (!b) return;
         e.preventDefault();
-        const i = +b.dataset.i;
+        const rec = b.dataset.r !== undefined;
+        const i = +(rec ? b.dataset.r : b.dataset.i);
         const kb = e.button !== 2 && !e.clientX && !e.clientY;
         const r = b.getBoundingClientRect();
-        fileMenu(ringId, files[i], kb ? { x: r.left + 8, y: r.top + 24, keyboard: true } : { x: e.clientX, y: e.clientY }, {
-          open: () => openAt(i),
-          folder: data.found,
+        fileMenu(ringId, rec ? data.recent[i] : files[i], kb ? { x: r.left + 8, y: r.top + 24, keyboard: true } : { x: e.clientX, y: e.clientY }, {
+          open: () => (rec ? openRecent(i) : openAt(i)),
+          folder: rec || data.found,
         });
       });
       root.addEventListener("input", (e) => {
@@ -1098,7 +1119,7 @@ function filesView(ringId, dir, open = null, show = null) {
           load();
           return;
         }
-        const b = e.target.closest("[data-i], [data-act]");
+        const b = e.target.closest("[data-i], [data-r], [data-act]");
         if (!b) return;
         if (b.dataset.act === "clear") {
           kindSel = ""; extSel = null; words = "";
@@ -1106,6 +1127,7 @@ function filesView(ringId, dir, open = null, show = null) {
           load();
         } else if (b.dataset.act === "add-folder") { const r = ringById(ringId); if (r) addFolder(r); }
         else if (b.dataset.act === "more") load(true);
+        else if (b.dataset.r !== undefined) openRecent(+b.dataset.r);
         else openAt(+b.dataset.i);
       });
       lastSyncAt = ringById(ringId)?.last_sync?.at;
