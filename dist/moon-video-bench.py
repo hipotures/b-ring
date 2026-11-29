@@ -168,7 +168,9 @@ def main():
             b = p.chromium.launch(executable_path=exe, headless=not a.show)
         else:
             b = getattr(p, a.browser).launch(headless=not a.show)
-        ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+        # A shown window uses its own size (a fixed viewport leaves grey bars).
+        ctx = b.new_context(no_viewport=True, bypass_csp=True) if a.show else \
+            b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
         pg = ctx.new_page()
         try:
             pg.goto(f"{base}/login?t={token}")
@@ -191,18 +193,21 @@ def main():
             pg.wait_for_selector(".bm-viewer", timeout=30000)
             pg.evaluate(HOOK)
             pg.wait_for_timeout(interval)
-            for k in range(clicks):
+            for k in range(clicks * 5 if wait else clicks):
                 if pg.locator("[data-v=next]").is_disabled():
+                    break
+                # Waiting runs count videos; pictures in between are skipped.
+                if wait and pg.evaluate("window.__bench.length - 1") >= clicks:
                     break
                 pg.keyboard.press("ArrowRight")
                 if wait:
                     # Like a person: wait until this video really plays.
                     try:
-                        pg.wait_for_function(f"(window.__bench.length > {k + 1} && window.__bench[{k + 1}].play !== null) || !!document.querySelector('.bm-viewer__card')", timeout=15000)
+                        pg.wait_for_function(f"!document.querySelector('.bm-viewer video') || (window.__bench.length > 1 && window.__bench[window.__bench.length - 1].play !== null) || !!document.querySelector('.bm-viewer__card')", timeout=15000)
                     except Exception:
                         pass
                     pg.wait_for_timeout(interval)
-                    print(f"    {k + 1}/{clicks}", end="\r", flush=True)
+                    print(f"    {pg.evaluate('window.__bench.length - 1')}/{clicks}", end="\r", flush=True)
                 else:
                     pg.wait_for_timeout(interval)
             pg.wait_for_timeout(300)
