@@ -131,6 +131,7 @@ def main():
     ap.add_argument("--watch", type=int, default=5, help="videos watched for 3 s at the end")
     ap.add_argument("--browser", default="firefox", choices=["firefox", "chromium", "chrome"],
                     help="chrome = the installed Google Chrome")
+    ap.add_argument("--browser-path", help="with --browser chrome: the browser executable")
     ap.add_argument("--home", help="bring-moon --home, if serve runs with one")
     ap.add_argument("--show", action="store_true", help="show the browser window")
     a = ap.parse_args()
@@ -155,7 +156,16 @@ def main():
     rows = []
     with sync_playwright() as p:
         if a.browser == "chrome":
-            b = p.chromium.launch(channel="chrome", headless=not a.show)
+            # The system's own Chrome/Chromium (with H.264), wherever it is.
+            import shutil
+            exe = a.browser_path or next((x for x in (
+                "/opt/google/chrome/chrome", shutil.which("google-chrome-stable"), shutil.which("google-chrome"),
+                shutil.which("chromium"), shutil.which("chromium-browser"), shutil.which("brave"),
+                shutil.which("brave-browser"), shutil.which("vivaldi-stable")) if x and os.path.exists(x)), None)
+            if not exe:
+                sys.exit("no Chrome/Chromium found on PATH; pass --browser-path /path/to/chrome")
+            print(f"browser: {exe}")
+            b = p.chromium.launch(executable_path=exe, headless=not a.show)
         else:
             b = getattr(p, a.browser).launch(headless=not a.show)
         ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
