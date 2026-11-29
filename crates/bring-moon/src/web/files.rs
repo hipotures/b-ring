@@ -26,6 +26,10 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use super::{ApiError, ApiResult, Web, blocking};
 
 /// Bytes fetched from the Ring per request when streaming a file.
+/// Ring reads start small so the first bytes arrive fast (a video player
+/// often reads a little, jumps to the end for the MP4 index and back), then
+/// grow to `CHUNK` for throughput.
+const FIRST_CHUNK: u64 = 256 << 10;
 const CHUNK: u64 = 4 << 20;
 /// Files per listing page at most.
 const MAX_PAGE: u32 = 500;
@@ -281,27 +285,31 @@ pub(super) async fn content(
         }
         Source::Ring { ring_id, file_id } => {
             let moon = web.app.moon.clone();
-            let stream = futures_util::stream::try_unfold(start, move |pos| {
-                let moon = moon.clone();
-                let ring_id = ring_id.clone();
-                async move {
-                    if pos > end || len == 0 {
-                        return Ok(None);
+            let stream =
+                futures_util::stream::try_unfold((start, FIRST_CHUNK), move |(pos, step)| {
+                    let moon = moon.clone();
+                    let ring_id = ring_id.clone();
+                    async move {
+                        if pos > end || len == 0 {
+                            return Ok(None);
+                        }
+                        let n = step.min(end - pos + 1);
+                        let chunk = tokio::task::spawn_blocking(move || {
+                            moon.read_range_for(ring_id, file_id, pos, n)
+                        })
+                        .await
+                        .map_err(std::io::Error::other)?
+                        .map_err(std::io::Error::other)?;
+                        if chunk.is_empty() {
+                            return Err(std::io::Error::other("the Ring sent no data"));
+                        }
+                        let next = pos + chunk.len() as u64;
+                        Ok::<_, std::io::Error>(Some((
+                            Bytes::from(chunk),
+                            (next, (step * 2).min(CHUNK)),
+                        )))
                     }
-                    let n = CHUNK.min(end - pos + 1);
-                    let chunk = tokio::task::spawn_blocking(move || {
-                        moon.read_range_for(ring_id, file_id, pos, n)
-                    })
-                    .await
-                    .map_err(std::io::Error::other)?
-                    .map_err(std::io::Error::other)?;
-                    if chunk.is_empty() {
-                        return Err(std::io::Error::other("the Ring sent no data"));
-                    }
-                    let next = pos + chunk.len() as u64;
-                    Ok::<_, std::io::Error>(Some((Bytes::from(chunk), next)))
-                }
-            });
+                });
             Body::from_stream(stream)
         }
     };
