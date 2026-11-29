@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Pages through the videos of one bring-moon folder in a headless browser
+and measures how fast each one starts.
+
+    uv run --with playwright python dist/moon-video-bench.py '<folder link>'
+
+<folder link> is the address of a folder from the bring-moon web UI, e.g.
+http://127.0.0.1:7690/#/ring/<id>/files/s23u/DCIM/Camera . `bring-moon serve`
+must be running; the session key is read from its web.json. The first run
+downloads the browser (~90 MB, once).
+
+For each click interval (default 500, 300, 200, 150 ms) it presses → that
+many times, then watches a few videos for 3 s each. Per video it records
+the time from the click to the first frame of metadata and to playback,
+whether it started before the next click, and stalls. A summary is printed
+and every row is written to a CSV next to the current directory.
+"""
+
+import argparse
+import csv
+import json
+import os
+import pathlib
+import statistics
+import subprocess
+import sys
+import time
+
+# Hooks every <video> the viewer creates and keeps its timings in
+# window.__bench (by creation order).
+HOOK = """
+(() => {
+  window.__bench = [];
+  if (window.__benchObs) return;
+  window.__benchObs = true;
+  const track = (v) => {
+    if (v.__b) return;
+    const name = document.querySelector('#vw-name')?.textContent || '';
+    const r = { name, t0: performance.now(), meta: null, play: null, stalls: 0, stalled: 0, since: null, gone: null };
+    v.__b = r; window.__bench.push(r);
+    v.addEventListener('loadedmetadata', () => { if (r.meta === null) r.meta = performance.now() - r.t0; });
+    v.addEventListener('playing', () => {
+      const now = performance.now();
+      if (r.play === null) r.play = now - r.t0;
+      if (r.since !== null) { r.stalled += now - r.since; r.since = null; }
+    });
+    v.addEventListener('waiting', () => { if (r.play !== null && r.since === null) { r.stalls++; r.since = performance.now(); } });
+  };
+  new MutationObserver(() => {
+    const now = performance.now();
+    for (const r of window.__bench) if (r.gone === null && !document.contains(r.el)) r.gone = now - r.t0;
+    for (const v of document.querySelectorAll('.bm-viewer video')) { track(v); v.__b.el = v; }
+  }).observe(document.body, { childList: true, subtree: true });
+  for (const v of document.querySelectorAll('.bm-viewer video')) { track(v); v.__b.el = v; }
+})()
+"""
+COLLECT = "window.__bench.map(({el, ...r}) => r)"
+VIDEO_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp", ".avi")
+
+
+def web_json(home):
+    if home:
+        cands = [pathlib.Path(home) / "web.json"]
+    else:
+        h = pathlib.Path.home()
+        xdg = os.environ.get("XDG_CONFIG_HOME") or str(h / ".config")
+        cands = [pathlib.Path(xdg) / "bring-moon/web.json", h / "Library/Application Support/bring-moon/web.json"]
+    for c in cands:
+        if c.exists():
+            return json.loads(c.read_text())
+    sys.exit("bring-moon is not running (no web.json); start it with `bring-moon serve`.")
+
+
+def pct(xs, p):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(round(p / 100 * (len(xs) - 1))))] if xs else None
+
+
+def fmt(x):
+    return "-" if x is None else f"{x:.0f}"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("link", help="folder address from the web UI")
+    ap.add_argument("--intervals", default="500,300,200,150", help="click intervals in ms")
+    ap.add_argument("--clicks", type=int, default=25, help="clicks per interval")
+    ap.add_argument("--watch", type=int, default=5, help="videos watched for 3 s at the end")
+    ap.add_argument("--browser", default="firefox", choices=["firefox", "chromium"])
+    ap.add_argument("--home", help="bring-moon --home, if serve runs with one")
+    ap.add_argument("--show", action="store_true", help="show the browser window")
+    a = ap.parse_args()
+
+    info = web_json(a.home)
+    base = info["url"]
+    if not a.link.startswith(base) or "#/ring/" not in a.link:
+        sys.exit(f"expected a folder link from {base}/#/ring/…")
+    hash_ = a.link[a.link.index("#"):].split("?")[0]
+
+    subprocess.run([sys.executable, "-m", "playwright", "install", a.browser], check=True,
+                   stdout=subprocess.DEVNULL)
+    from playwright.sync_api import sync_playwright
+
+    rows = []
+    with sync_playwright() as p:
+        b = getattr(p, a.browser).launch(headless=not a.show)
+        ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+        pg = ctx.new_page()
+        pg.goto(f"{base}/login?t={info['token']}")
+        pg.goto(base + "/" + hash_)
+        pg.wait_for_selector(".bm-tile, .bm-filerow", timeout=30000)
+        names = pg.eval_on_selector_all(".bm-tile, .bm-filerow", "els => els.map(e => e.title)")
+        vids = [n for n in names if n.lower().endswith(VIDEO_EXT)]
+        if not vids:
+            sys.exit("no videos on the first page of this folder")
+        print(f"{len(vids)} videos on the first page of {hash_}; browser {a.browser}")
+
+        def run(label, interval, clicks, start_name):
+            pg.goto(base + "/" + hash_ + "?open=" + start_name)
+            pg.wait_for_selector(".bm-viewer", timeout=30000)
+            pg.evaluate(HOOK)
+            pg.wait_for_timeout(interval)
+            for _ in range(clicks):
+                if pg.locator("[data-v=next]").is_disabled():
+                    break
+                pg.keyboard.press("ArrowRight")
+                pg.wait_for_timeout(interval)
+            pg.wait_for_timeout(300)
+            # The first video existed before the hook: its times would be short.
+            data = pg.evaluate(COLLECT)[1:]
+            pg.keyboard.press("Escape")
+            for r in data:
+                window = r["gone"] if r["gone"] is not None else None
+                rows.append({
+                    "run": label, "interval_ms": interval, "name": r["name"],
+                    "meta_ms": r["meta"], "play_ms": r["play"],
+                    "started_in_time": r["play"] is not None and (window is None or r["play"] <= window),
+                    "on_screen_ms": window, "stalls": r["stalls"], "stalled_ms": round(r["stalled"]),
+                })
+
+        # Each interval starts at a different video so later runs are not
+        # served from what earlier runs already read.
+        step = max(1, len(vids) // (len(a.intervals.split(",")) + 1))
+        for k, iv in enumerate(int(x) for x in a.intervals.split(",")):
+            start = vids[min(k * step, len(vids) - 1)]
+            print(f"  clicking every {iv} ms from {start} …", flush=True)
+            run(f"click {iv} ms", iv, a.clicks, start)
+        print(f"  watching {a.watch} videos for 3 s …", flush=True)
+        run("watch 3 s", 3000, a.watch, vids[min(len(vids) - 1, len(vids) // 2)])
+        b.close()
+
+    out = pathlib.Path(f"moon-video-bench-{time.strftime('%Y%m%d-%H%M%S')}.csv")
+    with out.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+
+    print()
+    print(f"{'run':<14}{'videos':>7}{'started':>9}{'meta p50':>10}{'play p50':>10}{'play p90':>10}{'play max':>10}{'stalls':>8}")
+    for label in dict.fromkeys(r["run"] for r in rows):
+        rs = [r for r in rows if r["run"] == label]
+        plays = [r["play_ms"] for r in rs if r["play_ms"] is not None]
+        metas = [r["meta_ms"] for r in rs if r["meta_ms"] is not None]
+        started = sum(r["started_in_time"] for r in rs)
+        print(f"{label:<14}{len(rs):>7}{started:>5}/{len(rs):<3}{fmt(pct(metas, 50)):>10}{fmt(pct(plays, 50)):>10}"
+              f"{fmt(pct(plays, 90)):>10}{fmt(max(plays) if plays else None):>10}{sum(r['stalls'] for r in rs):>8}")
+    slow = sorted((r for r in rows if r["play_ms"] is not None), key=lambda r: -r["play_ms"])[:5]
+    if slow:
+        print("\nslowest starts (ms): " + ", ".join(f"{r['name']} {r['play_ms']:.0f}" for r in slow))
+    print(f"\nall rows: {out.resolve()}")
+    print("(times in ms from the viewer showing the video; 'started' = playing before the next click)")
+
+
+if __name__ == "__main__":
+    main()
