@@ -28,6 +28,37 @@ pub async fn thumb(
     ))
 }
 
+/// At most this many screen previews made at once.
+static PREVIEWING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// `GET /files/{id}/preview` — a screen-size JPEG of a photo, made once and
+/// kept on the Ring, so viewing (here, or later through a share) never sends
+/// the whole original.
+pub async fn file_preview(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<axum::response::Response, ApiError> {
+    let (row, disk) = super::files::live_file_on_disk(&state, id).await?;
+    let stat = row.stat();
+    let key = format!("{id}-{}-{}", stat.size, stat.mtime_ns);
+    let _permit = PREVIEWING.acquire().await.map_err(ApiError::internal)?;
+    let thumbs = state.thumbs.clone();
+    let mime = row.mime.clone();
+    let path = tokio::task::spawn_blocking(move || thumbs.preview(&disk, mime.as_deref(), &key))
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("no preview for this file"))?;
+    let bytes = tokio::fs::read(&path).await.map_err(ApiError::internal)?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "image/jpeg"),
+            (axum::http::header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 /// At most this many thumbnails made on request at once (each may read a
 /// big photo or run ffmpeg).
 static MAKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);

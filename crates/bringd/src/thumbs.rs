@@ -24,6 +24,12 @@ use tracing::{debug, warn};
 
 /// Longest side of a thumbnail, in pixels.
 pub const THUMB_MAX: u32 = 320;
+/// Longest side of a screen preview made by scaling the photo down (when it
+/// carries no preview of its own).
+pub const PREVIEW_MAX: u32 = 1920;
+/// An embedded preview smaller than this is not worth showing on a screen.
+pub const PREVIEW_MIN: u32 = 800;
+const PREVIEW_QUALITY: u8 = 85;
 /// JPEG quality of thumbnails.
 pub const JPEG_QUALITY: u8 = 80;
 /// Upper bound for one ffmpeg run.
@@ -66,7 +72,46 @@ pub struct ThumbStore {
 impl ThumbStore {
     pub fn new(dir: PathBuf, ffmpeg: PathBuf) -> io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(previews_dir(&dir))?;
         Ok(Self { dir, ffmpeg })
+    }
+
+    /// The screen-size preview of a photo (made once, kept in `previews/`
+    /// next to `thumbs/`). `key` names the file's version (id, size, mtime),
+    /// so a changed photo gets a new one. Blocking.
+    ///
+    /// A JPEG's own largest preview is used as it is (bytes copied) when it
+    /// is upright and has no bars; otherwise it is cropped / turned once.
+    /// A photo without one is scaled down to `PREVIEW_MAX` once.
+    pub fn preview(&self, file: &Path, mime: Option<&str>, key: &str) -> Option<PathBuf> {
+        let dest = previews_dir(&self.dir).join(format!("{key}.jpg"));
+        if dest.exists() {
+            return Some(dest);
+        }
+        let source = mime.and_then(source_for)?;
+        let jpeg = match source {
+            Source::Video => return None,
+            Source::Image if mime == Some("image/jpeg") => match crate::preview::largest(file, PREVIEW_MIN) {
+                Some(p) => embedded_preview(p)?,
+                None => scaled_preview(&self.decode_any(file)?)?,
+            },
+            Source::Image => scaled_preview(&self.decode_any(file)?)?,
+            Source::FfmpegImage => scaled_preview(&self.ffmpeg_frame(file, false)?)?,
+        };
+        let tmp = dest.with_extension(format!("{}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, &jpeg).and_then(|()| std::fs::rename(&tmp, &dest)) {
+            warn!(error = %e, "cannot store preview");
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
+        Some(dest)
+    }
+
+    fn decode_any(&self, file: &Path) -> Option<DynamicImage> {
+        decode_oriented(file)
+            .map_err(|e| debug!(file = %file.display(), error = %e, "image decode failed"))
+            .ok()
+            .or_else(|| self.ffmpeg_frame(file, false))
     }
 
     /// Where the thumbnail with this hash lives.
@@ -211,6 +256,41 @@ fn decode_oriented(file: &Path) -> image::ImageResult<DynamicImage> {
     Ok(img)
 }
 
+fn previews_dir(thumbs: &Path) -> PathBuf {
+    thumbs.with_file_name("previews")
+}
+
+/// An embedded preview ready to show: as it is when upright and bar-free.
+fn embedded_preview(p: crate::preview::Largest) -> Option<Vec<u8>> {
+    let area = crate::preview::picture_area(p.size, p.photo);
+    if area.is_none() && p.orientation == 1 {
+        return Some(p.bytes);
+    }
+    let mut img = image::load_from_memory_with_format(&p.bytes, image::ImageFormat::Jpeg).ok()?;
+    if let Some((x, y, w, h)) = area {
+        img = img.crop_imm(x, y, w, h);
+    }
+    if let Some(o) = image::metadata::Orientation::from_exif(p.orientation as u8) {
+        img.apply_orientation(o);
+    }
+    encode(&img, PREVIEW_QUALITY).ok()
+}
+
+fn scaled_preview(img: &DynamicImage) -> Option<Vec<u8>> {
+    let img = if img.width().max(img.height()) > PREVIEW_MAX {
+        img.resize(PREVIEW_MAX, PREVIEW_MAX, image::imageops::FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    encode(&img, PREVIEW_QUALITY).ok()
+}
+
+fn encode(img: &DynamicImage, quality: u8) -> image::ImageResult<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    JpegEncoder::new_with_quality(&mut out, quality).encode_image(&img.to_rgb8())?;
+    Ok(out.into_inner())
+}
+
 /// Scales down (never up) and encodes as JPEG.
 fn render(img: &DynamicImage) -> image::ImageResult<Vec<u8>> {
     let small = if img.width() > THUMB_MAX || img.height() > THUMB_MAX {
@@ -275,6 +355,33 @@ mod tests {
         let bytes = std::fs::read(s.path_of(&h)).unwrap();
         assert_eq!(hash_bytes(&bytes), h);
         assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn screen_preview_is_the_photos_own_and_is_kept() {
+        use crate::preview::tests::{camera_file, jpeg};
+        let d = tempfile::tempdir().unwrap();
+        let s = store(&d.path().join("data"), "/nonexistent/ffmpeg");
+        // Upright, no bars: the embedded bytes as they are.
+        let preview = jpeg(900, 600, 200);
+        let src = d.path().join("cam.jpg");
+        std::fs::write(&src, camera_file(&jpeg(1800, 1200, 10), &jpeg(160, 107, 20), &preview, 1)).unwrap();
+        let out = s.preview(&src, Some("image/jpeg"), "1-a").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), preview);
+        assert!(out.starts_with(d.path().join("data/previews")));
+        // Kept: asked again, the photo is not read.
+        std::fs::remove_file(&src).unwrap();
+        assert_eq!(s.preview(&src, Some("image/jpeg"), "1-a"), Some(out));
+        // Turned upright and the bar cut off.
+        std::fs::write(&src, camera_file(&jpeg(1800, 1200, 10), &jpeg(160, 107, 20), &jpeg(898, 600, 200), 6)).unwrap();
+        let img = image::open(s.preview(&src, Some("image/jpeg"), "1-b").unwrap()).unwrap();
+        assert_eq!((img.width(), img.height()), (599, 898));
+        // No preview inside: the photo scaled down once.
+        let big = d.path().join("big.png");
+        write_png(&big, 4000, 2000, None);
+        let img = image::open(s.preview(&big, Some("image/png"), "2-a").unwrap()).unwrap();
+        assert_eq!((img.width(), img.height()), (PREVIEW_MAX, PREVIEW_MAX / 2));
+        assert!(s.preview(&big, Some("video/mp4"), "3-a").is_none());
     }
 
     #[test]

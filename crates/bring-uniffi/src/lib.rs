@@ -1380,6 +1380,18 @@ impl Moon {
         })
     }
 
+    /// Screen-size JPEG preview of a Ring photo (made once, kept on the Ring).
+    pub fn file_preview_for(&self, ring_id: String, file_id: i64) -> Result<Vec<u8>, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        self.rt.block_on(async {
+            Ok(s.send(s.get(&format!("/files/{file_id}/preview")))
+                .await?
+                .bytes()
+                .await?
+                .to_vec())
+        })
+    }
+
     /// The Ring's external libraries and their indexing, as the Ring's JSON
     /// (`GET /libraries`).
     pub fn libraries_json_for(&self, ring_id: String) -> Result<String, MoonError> {

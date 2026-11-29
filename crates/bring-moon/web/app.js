@@ -810,6 +810,9 @@ const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* priva
 const debugOn = () => pref("bm-debug", "0") === "1";
 const tellDebug = () => api("POST", "/api/debug", { on: debugOn() }).catch(() => {});
 
+// A photo's screen-size preview, kept by the Ring (files only on this
+// computer have none: their original is read from the disk here).
+const previewUrl = (ringId, f) => (f.state !== "local" && kind(f) === "image" ? `/api/rings/${ringId}/files/${f.id}/preview` : null);
 const contentUrl = (ringId, f, download = false) => `/api/rings/${ringId}/files/${f.id}/content${download ? "?download=1" : ""}`;
 // Files of external libraries get their thumbnails when first shown: the
 // Ring makes them on request.
@@ -1445,11 +1448,18 @@ function viewer(ringId, files, start, more) {
     $("[data-v=prev]", d).disabled = i === 0;
     $("[data-v=next]", d).disabled = i === files.length - 1 && !more.has();
     const k = kind(f);
-    if (k === "image" && SHOWABLE.test(f.mime || "")) {
+    const pv = previewUrl(ringId, f);
+    if (k === "image" && (pv || SHOWABLE.test(f.mime || ""))) {
+      // The Ring's screen-size preview; the original only when there is no
+      // preview (and Download).
       const t = thumbUrl(ringId, f);
       const img = place(`<img class="bm-viewer__img" alt="${esc(f.name)}" ${t ? `style="background-image:url('${t}')"` : ""}>`, "load", old);
-      img.addEventListener("error", () => fallback(f, "This image could not be loaded."), { once: true });
-      img.src = contentUrl(ringId, f);
+      let original = !pv;
+      img.addEventListener("error", () => {
+        if (!original && SHOWABLE.test(f.mime || "")) { original = true; img.src = contentUrl(ringId, f); }
+        else fallback(f, "This image could not be loaded.");
+      });
+      img.src = pv || contentUrl(ringId, f);
     } else if (k === "image" && f.thumb) {
       for (const e of old) e.remove();
       stage.innerHTML = `<figure class="bm-viewer__fig"><img class="bm-viewer__img" alt="${esc(f.name)}" src="${thumbUrl(ringId, f)}">
@@ -1508,7 +1518,10 @@ function viewer(ringId, files, start, more) {
     } else warmNext();
     // Warm the cache for the next picture.
     const n = files[i + 1];
-    if (n && kind(n) === "image" && SHOWABLE.test(n.mime || "")) new Image().src = contentUrl(ringId, n);
+    if (n && kind(n) === "image") {
+      const u = previewUrl(ringId, n) || (SHOWABLE.test(n.mime || "") ? contentUrl(ringId, n) : null);
+      if (u) new Image().src = u;
+    }
   }
 
   /* Says which codec the browser refused (e.g. HEVC, which Chrome on Linux

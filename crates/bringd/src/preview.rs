@@ -38,8 +38,67 @@ struct Head {
     previews: Vec<(u64, u32)>,
 }
 
+/// The largest embedded preview of a JPEG, for showing it on a screen: its
+/// bytes, and the photo's size and orientation.
+#[derive(Debug)]
+pub struct Largest {
+    pub bytes: Vec<u8>,
+    pub size: (u32, u32),
+    pub photo: (u32, u32),
+    pub orientation: u16,
+}
+
+/// The largest embedded preview with the photo's proportions (up to thin
+/// bars) whose longest side is at least `min_side`.
+pub fn largest(file: &Path, min_side: u32) -> Option<Largest> {
+    let mut f = File::open(file).ok()?;
+    let mut head = Vec::with_capacity(HEAD);
+    (&mut f).take(HEAD as u64).read_to_end(&mut head).ok()?;
+    let info = parse_head(&head)?;
+    let photo = info.size?;
+    let mut best: Option<Largest> = None;
+    for &(off, len) in &info.previews {
+        if len > MAX_PREVIEW {
+            continue;
+        }
+        let Ok(bytes) = read_at(&mut f, off, len) else { continue };
+        let Ok(dec) = JpegDecoder::new(io::Cursor::new(&bytes)) else { continue };
+        let size = dec.dimensions();
+        if size.0.max(size.1) < min_side || !same_aspect(size, photo) {
+            continue;
+        }
+        let px = |s: (u32, u32)| u64::from(s.0) * u64::from(s.1);
+        if best.as_ref().is_none_or(|b| px(size) > px(b.size)) {
+            best = Some(Largest {
+                bytes,
+                size,
+                photo,
+                orientation: info.orientation,
+            });
+        }
+    }
+    best
+}
+
+/// The part of a `size` preview that shows a `photo`-shaped picture: the
+/// preview less the bars a camera adds when the proportions differ a little
+/// (Sony: 1616×1080 for a 3:2 photo has a 1–2 px bar). `None` when it is
+/// all picture.
+pub fn picture_area((w, h): (u32, u32), (pw, ph): (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (w64, h64, pw64, ph64) = (u64::from(w), u64::from(h), u64::from(pw), u64::from(ph));
+    if w64 * ph64 > h64 * pw64 {
+        // Wider than the photo: bars left and right.
+        let cw = ((h64 * pw64 + ph64 / 2) / ph64) as u32;
+        (cw < w).then(|| ((w - cw) / 2, 0, cw, h))
+    } else {
+        let ch = ((w64 * ph64 + pw64 / 2) / pw64) as u32;
+        (ch < h).then(|| (0, (h - ch) / 2, w, ch))
+    }
+}
+
 /// The smallest embedded preview whose longest side is at least `min_side`,
-/// decoded and turned upright; `None` when there is none that fits.
+/// decoded, without bars and turned upright; `None` when there is none that
+/// fits.
 pub fn embedded(file: &Path, min_side: u32) -> Option<DynamicImage> {
     let mut f = File::open(file).ok()?;
     let mut head = Vec::with_capacity(HEAD);
@@ -62,6 +121,9 @@ pub fn embedded(file: &Path, min_side: u32) -> Option<DynamicImage> {
     candidates.sort_by_key(|(px, _)| *px);
     let (_, bytes) = candidates.into_iter().next()?;
     let mut img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    if let Some((x, y, w, h)) = picture_area((img.width(), img.height()), (pw, ph)) {
+        img = img.crop_imm(x, y, w, h);
+    }
     if let Some(o) = image::metadata::Orientation::from_exif(info.orientation as u8) {
         img.apply_orientation(o);
     }
@@ -233,11 +295,11 @@ fn mpf(b: &[u8], base: u64, head: &mut Head) -> Option<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use image::{ImageEncoder, Rgb, RgbImage};
 
-    fn jpeg(w: u32, h: u32, shade: u8) -> Vec<u8> {
+    pub(crate) fn jpeg(w: u32, h: u32, shade: u8) -> Vec<u8> {
         let img = RgbImage::from_fn(w, h, |x, y| Rgb([(x % 256) as u8, (y % 256) as u8, shade]));
         let mut out = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
@@ -267,7 +329,7 @@ mod tests {
 
     /// A photo the way a camera writes it: EXIF with orientation and a
     /// thumbnail inside, MPF pointing at a preview appended after the photo.
-    fn camera_file(photo: &[u8], thumb: &[u8], preview: &[u8], orientation: u16) -> Vec<u8> {
+    pub(crate) fn camera_file(photo: &[u8], thumb: &[u8], preview: &[u8], orientation: u16) -> Vec<u8> {
         // EXIF: IFD0 at 8 (1 entry), IFD1 right after (2 entries), thumb after.
         let ifd0_at = 8u32;
         let ifd1_at = ifd0_at + 2 + 12 + 4;
@@ -356,6 +418,21 @@ mod tests {
         let p = d.path().join("crop.jpg");
         std::fs::write(&p, camera_file(&photo, &thumb, &preview, 1)).unwrap();
         assert!(embedded(&p, 100).is_none());
+    }
+
+    #[test]
+    fn thin_bars_are_cut_off() {
+        // Sony: a 3:2 photo, a 1616×1080 preview (1077 rows of picture).
+        assert_eq!(picture_area((1616, 1080), (9504, 6336)), Some((0, 1, 1616, 1077)));
+        assert_eq!(picture_area((1620, 1080), (9504, 6336)), None);
+        assert_eq!(picture_area((1080, 1616), (6336, 9504)), Some((1, 0, 1077, 1616)));
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("sony.jpg");
+        std::fs::write(&p, camera_file(&jpeg(1500, 1000, 10), &jpeg(160, 107, 20), &jpeg(748, 500, 200), 1)).unwrap();
+        let img = embedded(&p, 320).unwrap();
+        assert_eq!((img.width(), img.height()), (748, 499));
+        let l = largest(&p, 320).unwrap();
+        assert_eq!((l.size, l.photo), ((748, 500), (1500, 1000)));
     }
 
     #[test]

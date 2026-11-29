@@ -61,6 +61,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/index/wait", get(index::wait))
         .route("/api/v1/libraries", get(index::libraries))
         .route("/api/v1/files/{id}/thumb", get(thumbs::file_thumb))
+        .route("/api/v1/files/{id}/preview", get(thumbs::file_preview))
         .route("/api/v1/rescan", post(index::rescan))
         .route("/api/v1/thumbs/{hash}", get(thumbs::thumb))
         .route("/api/v1/files/{id}/stream-url", post(files::stream_url))
