@@ -4,8 +4,8 @@
 //! starts take seconds, while the same browser with a clean profile starts
 //! them in under 100 ms. So `serve --open` and `open` start an installed
 //! browser on a profile of its own under the data directory: an app window
-//! without tabs or address bar (Chromium family), or a separate Firefox
-//! instance. The profile is kept, so the sign-in cookie and the UI settings
+//! without tabs or address bar (Chromium family, and Firefox with its bars
+//! hidden by a userChrome.css). The profile is kept, so the sign-in cookie and the UI settings
 //! in `localStorage` (theme, layout, filters) survive restarts.
 
 use std::path::{Path, PathBuf};
@@ -218,7 +218,18 @@ user_pref("startup.homepage_welcome_url", "");
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("browser.tabs.warnOnClose", false);
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.tabs.inTitlebar", 0);
+user_pref("browser.link.open_newwindow", 2);
+user_pref("browser.toolbars.bookmarks.visibility", "never");
 "#;
+
+/// Firefox has no app-window mode: hide the tab strip and the address and
+/// bookmark bars instead (the window keeps the system title bar; Alt+←/→
+/// and F5 still go back, forward and reload). Links that would open a tab
+/// open a new window (see `USER_JS`).
+const USER_CHROME: &str =
+    "#TabsToolbar, #nav-bar, #PersonalToolbar, #titlebar { visibility: collapse !important; }\n";
 
 /// Firefox has no window-size flag for normal windows; its saved window
 /// state is seeded instead (only for a new profile).
@@ -245,6 +256,9 @@ pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<String, Strin
     std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
     if kind == Kind::Firefox {
         let _ = std::fs::write(profile.join("user.js"), USER_JS);
+        let chrome = profile.join("chrome");
+        let _ = std::fs::create_dir_all(&chrome);
+        let _ = std::fs::write(chrome.join("userChrome.css"), USER_CHROME);
         if first {
             let _ = std::fs::write(profile.join("xulstore.json"), firefox_size());
         }
