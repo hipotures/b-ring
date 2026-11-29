@@ -953,7 +953,8 @@ function viewer(ringId, files, start, more) {
   /* Start time and stalls of the current player, shown in Details. */
   let playback = null;
   function watchPlayback(m, f) {
-    const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null };
+    const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null, meta: null, url: new URL(contentUrl(ringId, f), location.href).href };
+    m.addEventListener("loadedmetadata", () => { pb.meta = performance.now() - pb.t0; }, { once: true });
     const paint = () => { if (playback === pb) { const el = $("#vw-playback", d); if (el) el.textContent = playbackText(pb); } };
     m.addEventListener("playing", () => {
       const now = performance.now();
@@ -975,7 +976,19 @@ function viewer(ringId, files, start, more) {
   function playbackText(pb) {
     if (pb.start === null) return "starting…";
     const stall = pb.stalls ? ` · ${pb.stalls} stall${pb.stalls > 1 ? "s" : ""} (${ms(pb.stalled + (pb.since !== null ? performance.now() - pb.since : 0))})` : " · no stalls";
-    return `started in ${ms(pb.start)}${stall}`;
+    return `started in ${ms(pb.start)}${stall}${pb.start >= 500 ? ` (${timeline(pb)})` : ""}`;
+  }
+  /* Where a slow start went: waiting for a free connection to the daemon
+     (browsers open at most 6 per server), the daemon/Ring, or decoding. */
+  function timeline(pb) {
+    const parts = [];
+    const e = performance.getEntriesByName(pb.url).find((x) => x.startTime >= pb.t0 - 50);
+    if (e && e.requestStart > 0) {
+      parts.push(`queued ${ms(e.requestStart - e.startTime)}`);
+      if (e.responseStart > 0) parts.push(`first byte ${ms(e.responseStart - pb.t0)}`);
+    }
+    if (pb.meta !== null) parts.push(`metadata ${ms(pb.meta)}`);
+    return parts.join(", ");
   }
 
   /* Warm the start of the next videos on the Ring (the daemon keeps file
@@ -990,9 +1003,39 @@ function viewer(ringId, files, start, more) {
     }
   }
 
-  function show() {
+  /* The previous picture (or the last frame of the previous video) stays on
+     screen until the next one has something to show, so paging does not
+     flash an empty stage. */
+  function holdOld() {
+    for (const v of stage.querySelectorAll("video")) {
+      if (v.readyState < 2 || !v.videoWidth) { v.remove(); continue; }
+      const c = document.createElement("canvas");
+      c.width = v.videoWidth; c.height = v.videoHeight; c.className = v.className;
+      try { c.getContext("2d").drawImage(v, 0, 0); v.replaceWith(c); } catch { v.remove(); }
+    }
     stopMedia();
+    const old = [...stage.children].filter((e) => e.matches(".bm-viewer__img, canvas"));
+    for (const e of stage.children) if (!old.includes(e)) e.remove();
+    for (const e of old) e.classList.add("bm-viewer__held");
+    return old;
+  }
+  function place(html, ready, old) {
+    stage.insertAdjacentHTML("beforeend", html);
+    const el = stage.lastElementChild;
+    const drop = () => { for (const e of old) e.remove(); };
+    if (!old.length || !ready) drop();
+    else {
+      el.addEventListener(ready, drop, { once: true });
+      setTimeout(drop, 1500);
+    }
+    return el;
+  }
+
+  function show() {
+    const old = holdOld();
     playback = null;
+    // Thumbnail requests would fill the timing buffer (250 entries).
+    performance.clearResourceTimings();
     probeAbort?.abort();
     const f = files[i];
     // The address names the open file, so it can be copied or bookmarked.
@@ -1007,17 +1050,16 @@ function viewer(ringId, files, start, more) {
     const k = kind(f);
     if (k === "image" && SHOWABLE.test(f.mime || "")) {
       const t = thumbUrl(ringId, f);
-      stage.innerHTML = `<img class="bm-viewer__img" alt="${esc(f.name)}" ${t ? `style="background-image:url('${t}')"` : ""}>`;
-      const img = stage.firstElementChild;
+      const img = place(`<img class="bm-viewer__img" alt="${esc(f.name)}" ${t ? `style="background-image:url('${t}')"` : ""}>`, "load", old);
       img.addEventListener("error", () => fallback(f, "This image could not be loaded."), { once: true });
       img.src = contentUrl(ringId, f);
     } else if (k === "image" && f.thumb) {
+      for (const e of old) e.remove();
       stage.innerHTML = `<figure class="bm-viewer__fig"><img class="bm-viewer__img" alt="${esc(f.name)}" src="${thumbUrl(ringId, f)}">
         <figcaption class="tm-meta">Browsers cannot show ${esc((f.mime || "this type").replace("image/", "").toUpperCase())}; this is the Ring's thumbnail. Download for the original.</figcaption></figure>`;
     } else if (k === "video") {
       const t = thumbUrl(ringId, f);
-      stage.innerHTML = `<video class="bm-viewer__img bm-viewer__video" controls autoplay playsinline preload="metadata" ${t ? `poster="${t}"` : ""} aria-label="${esc(f.name)}"></video>`;
-      const v = stage.firstElementChild;
+      const v = place(`<video class="bm-viewer__img bm-viewer__video" controls autoplay playsinline preload="metadata" ${t ? `poster="${t}"` : ""} aria-label="${esc(f.name)}"></video>`, "loadeddata", old);
       keepVolume(v);
       watchPlayback(v, f);
       const cannot = () => fallback(f, "This browser cannot play this video (format or codec). Download to watch it.");
@@ -1026,6 +1068,7 @@ function viewer(ringId, files, start, more) {
       v.addEventListener("loadedmetadata", () => { if (!v.videoWidth) { stopMedia(); cannot(); } }, { once: true });
       v.src = contentUrl(ringId, f);
     } else if ((f.mime || "").startsWith("audio/")) {
+      for (const e of old) e.remove();
       stage.innerHTML = `<div class="bm-viewer__card"><span class="bm-viewer__cardicon">${filePlaceholder(f, "tm-icon--lg")}</span>
         <audio controls autoplay preload="metadata" aria-label="${esc(f.name)}"></audio></div>`;
       const a = $("audio", stage);

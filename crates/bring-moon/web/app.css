@@ -223,3 +223,7 @@ html, .tm-main { scrollbar-gutter: stable; }
 #vw-info .bm-copyall.is-copied { border-color: var(--tm-success); }
 #vw-media > h2 { margin-top: var(--tm-space-4); }
 .bm-viewer__stage:focus { outline: none; }
+/* Previous and next file share one cell; the held one stays underneath. */
+.bm-viewer__stage > * { grid-area: 1 / 1; }
+.bm-viewer__held { pointer-events: none; }
+.bm-viewer__stage > .bm-viewer__held ~ * { position: relative; z-index: 1; }
