@@ -10,3 +10,4 @@
 
 # Generated demo database (dist/gen-demo-db.py)
 /demo.db*
+__pycache__/
