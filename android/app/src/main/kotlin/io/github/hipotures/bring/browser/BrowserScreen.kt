@@ -106,7 +106,7 @@ fun BrowserScreen(
     onAddFolder: (() -> Unit)? = null,
 ) {
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
-    var limit by remember(dir, filter) { mutableIntStateOf(PAGE) }
+    var limit by rememberSaveable(dir, filter) { mutableIntStateOf(PAGE) }
     LaunchedEffect(dir, filter, limit) { onShow(dir, filter.state, limit) }
     val counts = browse?.counts
     val files = browse?.files.orEmpty()

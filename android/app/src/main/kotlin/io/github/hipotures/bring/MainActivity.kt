@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -112,6 +113,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     }
     var viewing by rememberSaveable { mutableStateOf<Long?>(null) }
     var viewingAll by rememberSaveable { mutableStateOf<LongArray?>(null) }
+    val home = rememberSaveableStateHolder()
     var pickingFolder by rememberSaveable { mutableStateOf(false) }
     val route by vm.route.collectAsStateWithLifecycle()
     val routes by vm.routes.collectAsStateWithLifecycle()
@@ -153,71 +155,75 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     Column {
         when (screen) {
             Screen.HOME -> {
-                TopStrip(
-                    title = "B-Ring",
-                    route = null,
-                    sync = sync,
-                    showAppIcon = true,
-                    onAddRing = { screen = Screen.ADD_RING },
-                    onSettings = { screen = Screen.SETTINGS },
-                )
-                RingSwitcher(
-                    rings = p.rings,
-                    activeRingId = p.activeRingId,
-                    routes = routes,
-                    onSelect = { id ->
-                        vm.selectRing(id)
-                        dir = ""
-                    },
-                )
-                RingBar(
-                    route = route,
-                    sync = sync,
-                    onSync = vm::syncNow,
-                    onRingSettings = { screen = Screen.RING_SETTINGS },
-                    onActivity = { screen = Screen.ACTIVITY },
-                    lastRound = rounds.firstOrNull(),
-                    lastChecked = lastChecked,
-                    queued = browse?.queued?.files?.toInt() ?: 0,
-                    multiRing = multiRing,
-                )
-                BrowserScreen(
-                    browse = browse,
-                    dir = dir,
-                    onDir = { dir = it },
-                    onShow = vm::showDir,
-                    onOpen = {
-                        viewing = it.id
-                        // The files listed in this folder, for next / previous.
-                        viewingAll = browse?.files?.map { f -> f.id }?.toLongArray()
-                        screen = Screen.VIEW
-                    },
-                    header = {
-                        SetupPanel(
-                            storage,
-                            folders.size,
-                            onOpenSettings = {
-                                screen = if (!storage) Screen.SETTINGS else Screen.RING_SETTINGS
-                            },
-                        )
-                    },
-                    uploading = sync.path.takeIf { sync.running && sync.ringId == active.ringId },
-                    onFreeLocal = vm::freeLocal,
-                    ringName = active.name,
-                    watchedFolders = folders.filter { it.enabled }.map { it.ringFolder },
-                    onAddFolder = {
-                        if (storage) pickingFolder = true else screen = Screen.SETTINGS
-                    },
-                )
-                if (pickingFolder) {
-                    FolderPicker(
-                        watched = folders.map { it.localDir }.toSet(),
-                        onPick = {
-                            pickingFolder = false
-                            vm.addFolder(it)
-                        },
-                        onDismiss = { pickingFolder = false },
+                // Kept while a file is open: the list comes back where it was
+                // (scrolled, with the files "Show more" loaded).
+                home.SaveableStateProvider("home") {
+                    TopStrip(
+                        title = "B-Ring",
+                        route = null,
+                        sync = sync,
+                        showAppIcon = true,
+                        onAddRing = { screen = Screen.ADD_RING },
+                        onSettings = { screen = Screen.SETTINGS },
                     )
+                    RingSwitcher(
+                        rings = p.rings,
+                        activeRingId = p.activeRingId,
+                        routes = routes,
+                        onSelect = { id ->
+                            vm.selectRing(id)
+                            dir = ""
+                        },
+                    )
+                    RingBar(
+                        route = route,
+                        sync = sync,
+                        onSync = vm::syncNow,
+                        onRingSettings = { screen = Screen.RING_SETTINGS },
+                        onActivity = { screen = Screen.ACTIVITY },
+                        lastRound = rounds.firstOrNull(),
+                        lastChecked = lastChecked,
+                        queued = browse?.queued?.files?.toInt() ?: 0,
+                        multiRing = multiRing,
+                    )
+                    BrowserScreen(
+                        browse = browse,
+                        dir = dir,
+                        onDir = { dir = it },
+                        onShow = vm::showDir,
+                        onOpen = {
+                            viewing = it.id
+                            // The files listed in this folder, for next / previous.
+                            viewingAll = browse?.files?.map { f -> f.id }?.toLongArray()
+                            screen = Screen.VIEW
+                        },
+                        header = {
+                            SetupPanel(
+                                storage,
+                                folders.size,
+                                onOpenSettings = {
+                                    screen = if (!storage) Screen.SETTINGS else Screen.RING_SETTINGS
+                                },
+                            )
+                        },
+                        uploading = sync.path.takeIf { sync.running && sync.ringId == active.ringId },
+                        onFreeLocal = vm::freeLocal,
+                        ringName = active.name,
+                        watchedFolders = folders.filter { it.enabled }.map { it.ringFolder },
+                        onAddFolder = {
+                            if (storage) pickingFolder = true else screen = Screen.SETTINGS
+                        },
+                    )
+                    if (pickingFolder) {
+                        FolderPicker(
+                            watched = folders.map { it.localDir }.toSet(),
+                            onPick = {
+                                pickingFolder = false
+                                vm.addFolder(it)
+                            },
+                            onDismiss = { pickingFolder = false },
+                        )
+                    }
                 }
             }
             Screen.VIEW -> {
