@@ -352,7 +352,8 @@ fn serve(
     eprintln!("(the browser stays signed in across restarts; Ctrl+C stops the daemon)");
     if let Some((browser, data_dir)) = open {
         match window::open(&login_url(&info), &data_dir, &browser) {
-            Ok(what) => eprintln!("bring-moon: opened {what}"),
+            // The window is sized in the background while serve runs on.
+            Ok(o) => eprintln!("bring-moon: opened {}", o.what),
             Err(e) => eprintln!("bring-moon: no window: {e}"),
         }
     }
@@ -436,7 +437,11 @@ fn open_ui(info_path: &Path, data_dir: &Path, browser: &window::Choice) -> Resul
     let info: WebInfo = serde_json::from_slice(&bytes)?;
     let url = login_url(&info);
     println!("Link: {url}");
-    println!("Opened {}", window::open(&url, data_dir, browser)?);
+    let o = window::open(&url, data_dir, browser)?;
+    println!("Opened {}", o.what);
+    if let Some(p) = o.placing {
+        let _ = p.join();
+    }
     Ok(())
 }
 

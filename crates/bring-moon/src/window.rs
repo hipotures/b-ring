@@ -255,11 +255,15 @@ fn firefox_size() -> String {
 /// Opens `url` as `choice` says: a window of the named browser on its own
 /// profile under `data_dir`, the default browser, or nothing. Returns what
 /// was started, for the log.
-pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<String, String> {
+pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<Opened, String> {
+    let plain = |what: &str| Opened {
+        what: what.into(),
+        placing: None,
+    };
     match choice {
-        Choice::None => return Ok("nothing (--browser none)".into()),
+        Choice::None => return Ok(plain("nothing (--browser none)")),
         Choice::Default => {
-            return default_browser(url).map(|()| "the default browser".into());
+            return default_browser(url).map(|()| plain("the default browser"));
         }
         _ => {}
     }
@@ -277,13 +281,99 @@ pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<String, Strin
         }
         forget_session(&profile);
     }
+    let before = niri::windows();
     spawn(Command::new(&bin).args(args(kind, url, &profile, first)))
         .map_err(|e| format!("{}: {e}", bin.display()))?;
-    Ok(format!(
-        "{} with its own profile in {}",
-        bin.display(),
-        profile.display()
-    ))
+    Ok(Opened {
+        what: format!(
+            "{} with its own profile in {}",
+            bin.display(),
+            profile.display()
+        ),
+        placing: before.map(|b| std::thread::spawn(move || niri::place(&b))),
+    })
+}
+
+/// What [`open`] started; `placing` sizes the window in the background (on
+/// niri), join it before exiting.
+pub struct Opened {
+    pub what: String,
+    pub placing: Option<std::thread::JoinHandle<()>>,
+}
+
+/// niri (a scrolling tiling Wayland compositor) sizes windows itself and
+/// ignores what the browser asks for: the new window is found over niri's
+/// IPC and made a floating 1400x900 window in the middle of the screen.
+mod niri {
+    use super::{APP_ID, HEIGHT, WIDTH};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[derive(serde::Deserialize)]
+    struct Window {
+        id: u64,
+        app_id: Option<String>,
+    }
+
+    fn list() -> Option<Vec<Window>> {
+        let out = Command::new("niri")
+            .args(["msg", "--json", "windows"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        serde_json::from_slice(&out.stdout).ok()
+    }
+
+    /// Ids of the windows open now, when running under niri.
+    pub fn windows() -> Option<Vec<u64>> {
+        std::env::var_os("NIRI_SOCKET")?;
+        Some(list()?.into_iter().map(|w| w.id).collect())
+    }
+
+    /// The bring-moon window: our app id (Firefox), or a Chromium app
+    /// window, whose id Chromium derives from the page address.
+    pub(super) fn ours(app_id: &str) -> bool {
+        app_id == APP_ID || (app_id.starts_with("chrome-") && app_id.contains("127.0.0.1"))
+    }
+
+    /// Waits up to 20 s for a new bring-moon window, then floats, sizes and
+    /// centres it. A window that already existed (a second `open` while one
+    /// is up) is left as the user arranged it.
+    pub fn place(before: &[u64]) {
+        let until = Instant::now() + Duration::from_secs(20);
+        let id = loop {
+            if let Some(w) = list().and_then(|ws| {
+                ws.into_iter()
+                    .find(|w| !before.contains(&w.id) && w.app_id.as_deref().is_some_and(ours))
+            }) {
+                break w.id;
+            }
+            if Instant::now() > until {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let id = id.to_string();
+        let (w, h) = (WIDTH.to_string(), HEIGHT.to_string());
+        for action in [
+            vec!["move-window-to-floating", "--id", &id],
+            vec!["set-window-width", "--id", &id, &w],
+            vec!["set-window-height", "--id", &id, &h],
+            vec!["center-window", "--id", &id],
+        ] {
+            let ok = Command::new("niri")
+                .args(["msg", "action"])
+                .args(&action)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !ok {
+                eprintln!("bring-moon: niri msg action {} failed", action.join(" "));
+            }
+        }
+    }
 }
 
 /// Before Firefox starts on the profile, drop its saved session: each start
@@ -355,6 +445,14 @@ mod tests {
             v["chrome://browser/content/browser.xhtml"]["main-window"]["width"],
             "1400"
         );
+    }
+
+    #[test]
+    fn niri_finds_our_window() {
+        assert!(niri::ours("bring-moon"));
+        assert!(niri::ours("chrome-127.0.0.1__-Default"));
+        assert!(!niri::ours("firefox"));
+        assert!(!niri::ours("chrome-example.com__-Default"));
     }
 
     #[test]
