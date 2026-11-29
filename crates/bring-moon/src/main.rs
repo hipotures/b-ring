@@ -1,34 +1,34 @@
-//! `bring-moon` — a Linux Moon: uploads watched desktop folders to a Ring.
+//! `bring-moon` — a desktop Moon: uploads watched folders to a Ring.
 //!
 //! It drives the same engine as the Android app (`bring-uniffi`, used here as
 //! a plain Rust library), so scanning, hashing, the upload queue, routing and
 //! pairing behave exactly as on the phone. Only the Android shell is
-//! replaced: tokens live in a `0600` file instead of the Keystore, `watch`
-//! (inotify + a timer) replaces WorkManager, and pairing is by typed code.
+//! replaced: tokens live in a `0600` file instead of the Keystore, a sync
+//! loop (inotify + a timer) replaces WorkManager, and the UI is a web page
+//! served by `bring-moon serve` on `127.0.0.1`.
 //!
 //! A desktop never deletes its own files: every Ring's offload threshold is
 //! forced to "never" on each start.
 
+mod app;
 mod tokens;
+mod web;
 
-use std::collections::BTreeSet;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
-use bring_uniffi::{Moon, MoonError, RingInfo, TransferListener};
+use bring_uniffi::MoonError;
 use clap::{Parser, Subcommand};
-use notify_debouncer_full::new_debouncer;
-use notify_debouncer_full::notify::RecursiveMode;
+use serde::{Deserialize, Serialize};
 
-use crate::tokens::TokenFile;
+use crate::app::{App, Result, human};
 
-type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-/// Offload threshold meaning "never delete local copies".
-const NEVER_OFFLOAD: u64 = u64::MAX;
+/// Default port of the local web UI.
+const DEFAULT_PORT: u16 = 7690;
 
 #[derive(Parser)]
 #[command(
@@ -47,6 +47,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the daemon: sync loop plus the web UI on 127.0.0.1.
+    Serve {
+        #[arg(long, default_value_t = DEFAULT_PORT)]
+        port: u16,
+        #[command(flatten)]
+        timing: Timing,
+        /// Open the web UI in the browser once it is up.
+        #[arg(long)]
+        open: bool,
+    },
+    /// Open the running daemon's web UI in the browser.
+    Open,
     /// Pair with a Ring using the code printed by `bring pair` on the Ring.
     Pair {
         code: String,
@@ -73,16 +85,39 @@ enum Command {
         #[arg(long)]
         ring: Option<String>,
     },
-    /// Sync, then keep syncing on file changes and every `--interval` seconds.
+    /// Like `serve` without the web UI, printing every upload.
     Watch {
-        #[arg(long, default_value_t = 900)]
-        interval: u64,
-        /// Quiet time after the last change before syncing.
-        #[arg(long, default_value_t = 10)]
-        debounce: u64,
+        #[command(flatten)]
+        timing: Timing,
     },
     /// Forget a Ring (its index and token). Local files are not touched.
     Forget { ring: String },
+}
+
+#[derive(clap::Args)]
+struct Timing {
+    /// Sync at least this often (seconds).
+    #[arg(long, default_value_t = 900)]
+    interval: u64,
+    /// Quiet time after the last file change before syncing (seconds).
+    #[arg(long, default_value_t = 10)]
+    debounce: u64,
+}
+
+impl Timing {
+    fn durations(&self) -> (Duration, Duration) {
+        (
+            Duration::from_secs(self.interval.max(10)),
+            Duration::from_secs(self.debounce.max(1)),
+        )
+    }
+}
+
+/// Where `serve` tells `open` how to reach it (`0600`, removed on exit).
+#[derive(Serialize, Deserialize)]
+struct WebInfo {
+    url: String,
+    token: String,
 }
 
 fn main() -> ExitCode {
@@ -96,36 +131,45 @@ fn main() -> ExitCode {
     }
 }
 
-struct App {
-    moon: Arc<Moon>,
-    tokens: TokenFile,
-}
-
 fn run(cli: Cli) -> Result<()> {
     let (data_dir, config_dir) = dirs(cli.home.as_deref())?;
-    std::fs::create_dir_all(&data_dir)?;
-    let db = data_dir.join("moon.db");
-    let moon = Moon::open(db.to_str().ok_or("non-UTF-8 data dir")?.to_owned())?;
-    let app = App {
-        moon,
-        tokens: TokenFile::new(&config_dir)?,
-    };
-    app.prepare()?;
+    let web_info = config_dir.join("web.json");
+
+    if let Command::Open = cli.command {
+        return open_ui(&web_info);
+    }
+
+    let verbose = !matches!(cli.command, Command::Serve { .. });
+    let app = App::open(&data_dir, &config_dir, verbose)?;
 
     match cli.command {
-        Command::Pair { code, name } => app.pair(&code, name),
-        Command::Status => app.status(),
+        Command::Open => unreachable!("handled above"),
+        Command::Serve { port, timing, open } => {
+            let _lock = sync_lock(&data_dir)?;
+            serve(Arc::new(app), port, &timing, open, &web_info)
+        }
+        Command::Pair { code, name } => pair(&app, &code, name),
+        Command::Status => status(&app),
         Command::Add {
             dir,
             ring,
             ring_folder,
-        } => app.add(&dir, ring.as_deref(), ring_folder),
+        } => {
+            let (r, f) = app.add_folder(&dir, ring.as_deref(), ring_folder)?;
+            println!(
+                "[{}] {} -> {} on {}",
+                f.id, f.local_dir, f.ring_folder, r.name
+            );
+            println!("It is picked up by a running `bring-moon serve`, or run `bring-moon sync`.");
+            Ok(())
+        }
         Command::Remove { id } => {
             app.moon.remove_watched_folder(id)?;
             println!("Stopped watching folder {id}.");
             Ok(())
         }
         Command::Sync { ring } => {
+            let _lock = sync_lock(&data_dir)?;
             let rings = match ring {
                 Some(r) => vec![app.pick_ring(Some(&r))?],
                 None => app.moon.rings()?,
@@ -146,14 +190,18 @@ fn run(cli: Cli) -> Result<()> {
                 Ok(())
             }
         }
-        Command::Watch { interval, debounce } => app.watch(
-            Duration::from_secs(interval.max(10)),
-            Duration::from_secs(debounce.max(1)),
-        ),
+        Command::Watch { timing } => {
+            let _lock = sync_lock(&data_dir)?;
+            if app.moon.rings()?.is_empty() {
+                return Err("not paired; run `bring-moon pair <code>`".into());
+            }
+            let (interval, debounce) = timing.durations();
+            let (tx, rx) = mpsc::channel();
+            app.run_loop(interval, debounce, tx, rx)
+        }
         Command::Forget { ring } => {
             let r = app.pick_ring(Some(&ring))?;
-            app.moon.forget_ring_by_id(r.ring_id.clone())?;
-            app.tokens.remove(&r.ring_id)?;
+            app.forget(&r)?;
             println!("Forgot {}.", r.name);
             Ok(())
         }
@@ -180,274 +228,185 @@ fn dirs(home: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
     ))
 }
 
-impl App {
-    /// Hands tokens to the engine and makes sure nothing is ever offloaded.
-    fn prepare(&self) -> Result<()> {
-        self.moon.set_offload_threshold(NEVER_OFFLOAD);
-        let tokens = self.tokens.load()?;
-        for r in self.moon.rings()? {
-            if r.offload_threshold_bytes != Some(NEVER_OFFLOAD) {
-                self.moon
-                    .set_ring_offload_threshold(r.ring_id.clone(), NEVER_OFFLOAD)?;
-            }
-            if let Some(t) = tokens.get(&r.ring_id) {
-                self.moon.set_ring_token(r.ring_id.clone(), t.clone());
-            }
-        }
-        Ok(())
-    }
-
-    /// One Ring by id prefix or name; the only Ring when `sel` is `None`.
-    fn pick_ring(&self, sel: Option<&str>) -> Result<RingInfo> {
-        let rings = self.moon.rings()?;
-        let found: Vec<_> = match sel {
-            None => rings.iter().collect(),
-            Some(s) => {
-                let s_lower = s.to_lowercase();
-                rings
-                    .iter()
-                    .filter(|r| r.ring_id.starts_with(&s_lower) || r.name == s)
-                    .collect()
-            }
-        };
-        match found.as_slice() {
-            [one] => Ok((*one).clone()),
-            [] if rings.is_empty() => Err("not paired; run `bring-moon pair <code>`".into()),
-            [] => Err(format!("no Ring matches {:?}", sel.unwrap_or_default()).into()),
-            _ => Err("several Rings paired; choose one with --ring".into()),
-        }
-    }
-
-    fn pair(&self, code: &str, name: Option<String>) -> Result<()> {
-        let code = code.trim();
-        if !bring_uniffi::is_valid_pairing_code(code.to_owned()) {
-            return Err("this is not a valid pairing code (typo?)".into());
-        }
-        let name = name.unwrap_or_else(hostname);
-        let sas = self.moon.pair_start(code.to_owned(), name)?;
-        println!("Ring:  {}", sas.ring_url);
-        println!("Check: {}", sas.sas);
-        println!("Approve on the Ring if it shows the same six digits…");
-        let paired = loop {
-            match self.moon.pair_finish(10) {
-                Ok(p) => break p,
-                Err(MoonError::PairingPending) => continue,
-                Err(e) => {
-                    self.moon.pair_cancel();
-                    return Err(e.into());
-                }
-            }
-        };
-        let id = paired.ring.ring_id.clone();
-        self.tokens.set(&id, &paired.device_token)?;
-        self.moon.set_ring_token(id.clone(), paired.device_token);
-        self.moon.set_ring_offload_threshold(id, NEVER_OFFLOAD)?;
-        println!(
-            "Paired with {} as {:?}. Next: bring-moon add <folder>",
-            paired.ring.name, paired.ring.device_slug
-        );
-        Ok(())
-    }
-
-    fn status(&self) -> Result<()> {
-        let rings = self.moon.rings()?;
-        if rings.is_empty() {
-            println!("Not paired. Run `bring-moon pair <code>` with the code from `bring pair`.");
-            return Ok(());
-        }
-        let tokens = self.tokens.load()?;
-        for r in &rings {
-            let short = &r.ring_id[..r.ring_id.len().min(8)];
-            println!("Ring {} ({short})", r.name);
-            println!("  LAN {}", r.lan_url);
-            if let Some(w) = &r.wan_url {
-                println!("  WAN {w}");
-            }
-            println!("  this device: {}", r.device_slug);
-            if !tokens.contains_key(&r.ring_id) {
-                println!("  ! no token stored: pair again");
-            }
-            let q = self.moon.queued_for(r.ring_id.clone())?;
-            println!("  queued: {} files, {}", q.files, human(q.bytes));
-            println!(
-                "  sent so far: {} files, {}",
-                r.transferred_files,
-                human(r.transferred_bytes)
-            );
-            let folders = self.moon.watched_folders_for(r.ring_id.clone())?;
-            if folders.is_empty() {
-                println!("  no watched folders (bring-moon add <folder>)");
-            }
-            for f in folders {
-                let off = if f.enabled { "" } else { " (disabled)" };
-                println!("  [{}] {} -> {}{off}", f.id, f.local_dir, f.ring_folder);
-            }
-        }
-        Ok(())
-    }
-
-    fn add(&self, dir: &Path, ring: Option<&str>, ring_folder: Option<String>) -> Result<()> {
-        let r = self.pick_ring(ring)?;
-        let dir = dir
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
-        if !dir.is_dir() {
-            return Err(format!("{} is not a directory", dir.display()).into());
-        }
-        let local = dir.to_str().ok_or("non-UTF-8 path")?.to_owned();
-        let f = self
-            .moon
-            .add_watched_folder_for(r.ring_id, local, ring_folder)?;
-        println!(
-            "[{}] {} -> {} on {}",
-            f.id, f.local_dir, f.ring_folder, r.name
-        );
-        println!("Run `bring-moon sync` (or keep `bring-moon watch` running).");
-        Ok(())
-    }
-
-    fn sync(&self, r: &RingInfo) -> Result<()> {
-        // A desktop has no metered link to protect: always try the LAN first.
-        let route = self.moon.select_route_for(r.ring_id.clone(), true)?;
-        let Some(route) = route else {
-            return Err("Ring not reachable on LAN and it has no WAN address".into());
-        };
-        let started = Instant::now();
-        let listener: Arc<dyn TransferListener> = Arc::new(Progress);
-        let rep = self.moon.run_sync_for(r.ring_id.clone(), Some(listener))?;
-        println!(
-            "{} via {route:?}: scan +{} ~{} -{}, uploaded {} (dedup {}), failed {}, left {}, index +{} ({:.1}s)",
-            r.name,
-            rep.scan.new_files,
-            rep.scan.changed,
-            rep.scan.gone,
-            rep.outbox.uploaded,
-            rep.outbox.deduplicated,
-            rep.outbox.failed,
-            rep.outbox.remaining,
-            rep.index.received,
-            started.elapsed().as_secs_f32(),
-        );
-        if rep.scan.unavailable_folders > 0 {
-            eprintln!(
-                "{}: {} watched folder(s) missing or unreadable",
-                r.name, rep.scan.unavailable_folders
-            );
-        }
-        Ok(())
-    }
-
-    fn sync_all(&self) {
-        match self.moon.rings() {
-            Ok(rings) => {
-                for r in &rings {
-                    if let Err(e) = self.sync(r) {
-                        eprintln!("{}: {e}", r.name);
-                    }
-                }
-            }
-            Err(e) => eprintln!("reading Rings: {e}"),
-        }
-    }
-
-    fn watched_dirs(&self) -> BTreeSet<PathBuf> {
-        let mut out = BTreeSet::new();
-        for r in self.moon.rings().unwrap_or_default() {
-            for f in self.moon.watched_folders_for(r.ring_id).unwrap_or_default() {
-                if f.enabled {
-                    out.insert(PathBuf::from(f.local_dir));
-                }
-            }
-        }
-        out
-    }
-
-    /// Sync on start, after file changes settle, and every `interval`.
-    fn watch(&self, interval: Duration, debounce: Duration) -> Result<()> {
-        if self.moon.rings()?.is_empty() {
-            return Err("not paired; run `bring-moon pair <code>`".into());
-        }
-        let (tx, rx) = mpsc::channel();
-        let mut debouncer = new_debouncer(debounce, None, tx)?;
-        let mut watching = BTreeSet::new();
-        loop {
-            // Pick up folders added or removed by another `bring-moon` call.
-            let want = self.watched_dirs();
-            for gone in watching.difference(&want) {
-                let _ = debouncer.unwatch(gone);
-            }
-            for new in want.difference(&watching) {
-                if let Err(e) = debouncer.watch(new, RecursiveMode::Recursive) {
-                    eprintln!("cannot watch {}: {e}", new.display());
-                }
-            }
-            watching = want;
-
-            self.sync_all();
-            // Changes made while syncing are already uploaded or will be
-            // seen by the next scan; drop them so they don't trigger a rerun.
-            while rx.try_recv().is_ok() {}
-
-            let deadline = Instant::now() + interval;
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match rx.recv_timeout(left) {
-                    Ok(Ok(events)) if events.is_empty() => continue,
-                    Ok(_) | Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => {
-                        return Err("file watcher stopped".into());
-                    }
-                }
-            }
-        }
+/// Only one process may sync a database at a time (the engine serialises
+/// syncs inside one process only). Held until the returned file is dropped.
+fn sync_lock(data_dir: &Path) -> Result<File> {
+    let f = File::create(data_dir.join("moon.lock"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(
+            "another bring-moon is already syncing (is `bring-moon serve` running? use its web UI)"
+                .into(),
+        ),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
 
-/// Prints one line per finished upload.
-struct Progress;
+fn serve(app: Arc<App>, port: u16, timing: &Timing, open: bool, info_path: &Path) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("bring-moon-web")
+        .enable_all()
+        .build()?;
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))
+        .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
+    let port = listener.local_addr()?.port();
+    let url = format!("http://127.0.0.1:{port}");
 
-impl TransferListener for Progress {
-    fn on_upload_progress(&self, ring_path: String, sent_bytes: u64, total_bytes: u64) {
-        if sent_bytes == total_bytes {
-            println!("  ↑ {ring_path} ({})", human(total_bytes));
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).map_err(|e| format!("no randomness: {e}"))?;
+    let token = bring_core::codec::hex_encode(&raw);
+    let info = WebInfo {
+        url: url.clone(),
+        token: token.clone(),
+    };
+    tokens::write_private(info_path, &serde_json::to_vec(&info)?)?;
+
+    let (tx, rx) = mpsc::channel();
+    let web = Arc::new(web::Web::new(app.clone(), token, port, tx.clone()));
+    let (interval, debounce) = timing.durations();
+    let looper = app.clone();
+    std::thread::Builder::new()
+        .name("bring-moon-sync".into())
+        .spawn(move || {
+            if let Err(e) = looper.run_loop(interval, debounce, tx, rx) {
+                eprintln!("sync loop stopped: {e}");
+                std::process::exit(1);
+            }
+        })?;
+
+    eprintln!("bring-moon: web UI on {url} (run `bring-moon open`)");
+    if open {
+        launch_browser(&login_url(&info));
+    }
+    let served = rt.block_on(async move {
+        axum::serve(listener, web::router(web))
+            .with_graceful_shutdown(shutdown())
+            .await
+    });
+    // Stop a running upload at the next chunk; the engine resumes it later.
+    app.moon.cancel();
+    let _ = std::fs::remove_file(info_path);
+    rt.shutdown_timeout(Duration::from_secs(2));
+    served?;
+    Ok(())
+}
+
+async fn shutdown() {
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
         }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = term => {}
     }
 }
 
-fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "linux".to_owned())
+fn login_url(info: &WebInfo) -> String {
+    format!("{}/login?t={}", info.url, info.token)
 }
 
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u + 1 < UNITS.len() {
-        v /= 1024.0;
-        u += 1;
+fn open_ui(info_path: &Path) -> Result<()> {
+    let bytes = std::fs::read(info_path).map_err(
+        |_| "the daemon is not running; start it with `bring-moon serve` (or the systemd unit)",
+    )?;
+    let info: WebInfo = serde_json::from_slice(&bytes)?;
+    let url = login_url(&info);
+    if !launch_browser(&url) {
+        println!("Open this link in your browser: {url}");
     }
-    if u == 0 {
-        format!("{bytes} B")
+    Ok(())
+}
+
+/// Hands `url` to the desktop's default browser; false if that failed.
+fn launch_browser(url: &str) -> bool {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
     } else {
-        format!("{v:.1} {}", UNITS[u])
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+fn pair(app: &App, code: &str, name: Option<String>) -> Result<()> {
+    let code = code.trim();
+    if !bring_uniffi::is_valid_pairing_code(code.to_owned()) {
+        return Err("this is not a valid pairing code (typo?)".into());
     }
+    let name = name.unwrap_or_else(app::hostname);
+    let sas = app.moon.pair_start(code.to_owned(), name)?;
+    println!("Ring:  {}", sas.ring_url);
+    println!("Check: {}", sas.sas);
+    println!("Approve on the Ring if it shows the same six digits…");
+    let paired = loop {
+        match app.moon.pair_finish(10) {
+            Ok(p) => break p,
+            Err(MoonError::PairingPending) => continue,
+            Err(e) => {
+                app.moon.pair_cancel();
+                return Err(e.into());
+            }
+        }
+    };
+    app.finish_pairing(&paired)?;
+    println!(
+        "Paired with {} as {:?}. Next: bring-moon add <folder>",
+        paired.ring.name, paired.ring.device_slug
+    );
+    Ok(())
+}
+
+fn status(app: &App) -> Result<()> {
+    let rings = app.moon.rings()?;
+    if rings.is_empty() {
+        println!("Not paired. Run `bring-moon pair <code>` with the code from `bring pair`.");
+        return Ok(());
+    }
+    let tokens = app.tokens.load()?;
+    for r in &rings {
+        let short = &r.ring_id[..r.ring_id.len().min(8)];
+        println!("Ring {} ({short})", r.name);
+        println!("  LAN {}", r.lan_url);
+        if let Some(w) = &r.wan_url {
+            println!("  WAN {w}");
+        }
+        println!("  this device: {}", r.device_slug);
+        if !tokens.contains_key(&r.ring_id) {
+            println!("  ! no token stored: pair again");
+        }
+        let q = app.moon.queued_for(r.ring_id.clone())?;
+        println!("  queued: {} files, {}", q.files, human(q.bytes));
+        println!(
+            "  sent so far: {} files, {}",
+            r.transferred_files,
+            human(r.transferred_bytes)
+        );
+        let folders = app.moon.watched_folders_for(r.ring_id.clone())?;
+        if folders.is_empty() {
+            println!("  no watched folders (bring-moon add <folder>)");
+        }
+        for f in folders {
+            let off = if f.enabled { "" } else { " (disabled)" };
+            println!("  [{}] {} -> {}{off}", f.id, f.local_dir, f.ring_folder);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn human_sizes() {
-        assert_eq!(human(0), "0 B");
-        assert_eq!(human(1023), "1023 B");
-        assert_eq!(human(1536), "1.5 KiB");
-        assert_eq!(human(5 * 1024 * 1024 * 1024), "5.0 GiB");
-    }
 
     #[test]
     fn home_overrides_xdg() {
@@ -457,15 +416,12 @@ mod tests {
     }
 
     #[test]
-    fn fresh_moon_has_no_rings_and_offload_is_off() {
+    fn second_syncer_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let moon = Moon::open(dir.path().join("m.db").to_str().unwrap().to_owned()).unwrap();
-        let app = App {
-            moon,
-            tokens: TokenFile::new(&dir.path().join("cfg")).unwrap(),
-        };
-        app.prepare().unwrap();
-        assert!(app.pick_ring(None).is_err());
-        assert!(app.watched_dirs().is_empty());
+        let first = sync_lock(dir.path()).unwrap();
+        let err = sync_lock(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("already syncing"), "{err}");
+        drop(first);
+        sync_lock(dir.path()).unwrap();
     }
 }

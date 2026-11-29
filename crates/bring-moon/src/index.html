@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B-Ring</title>
+<style>
+  body { font: 14px/1.4 ui-monospace, monospace; margin: 16px; background: #fff; color: #111; }
+  @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
+</style>
+</head>
+<body>
+<p>bring-moon is running. The full interface comes next; for now this is the live <code>/api/status</code>.</p>
+<pre id="s">…</pre>
+<script>
+  async function tick() {
+    try {
+      const r = await fetch("/api/status");
+      document.getElementById("s").textContent = JSON.stringify(await r.json(), null, 2);
+    } catch (e) {
+      document.getElementById("s").textContent = "daemon not reachable: " + e;
+    }
+  }
+  tick();
+  setInterval(tick, 2000);
+</script>
+</body>
+</html>

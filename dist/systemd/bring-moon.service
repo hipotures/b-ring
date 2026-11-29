@@ -1,20 +1,19 @@
-# Linux Moon as a systemd *user* service: uploads watched folders to the Ring.
+# Desktop Moon as a systemd *user* service: sync loop + web UI on 127.0.0.1:7690.
 #
 #   cargo install --path crates/bring-moon --locked
-#   bring-moon pair <code from `bring pair` on the Ring>
-#   bring-moon add ~/Pictures
 #   install -Dm644 dist/systemd/bring-moon.service ~/.config/systemd/user/bring-moon.service
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now bring-moon
+#   bring-moon pair <code>; bring-moon add ~/Pictures; bring-moon open
 
 [Unit]
-Description=B-Ring Linux Moon (uploads watched folders to the Ring)
+Description=B-Ring desktop Moon (uploads watched folders, web UI on 127.0.0.1)
 Documentation=https://github.com/hipotures/b-ring
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.cargo/bin/bring-moon watch
+ExecStart=%h/.cargo/bin/bring-moon serve
 Restart=on-failure
 RestartSec=30
 NoNewPrivileges=yes

@@ -47,21 +47,30 @@ impl TokenFile {
         Ok(())
     }
 
-    /// Writes a `0600` temp file and renames it over the old one.
     fn save(&self, all: &BTreeMap<String, String>) -> io::Result<()> {
-        let tmp = self.path.with_extension("json.tmp");
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        // `mode` only applies on creation; tighten a leftover temp file too.
-        f.set_permissions(Permissions::from_mode(0o600))?;
-        f.write_all(&serde_json::to_vec_pretty(all).map_err(io::Error::other)?)?;
-        f.sync_all()?;
-        fs::rename(&tmp, &self.path)
+        write_private(
+            &self.path,
+            &serde_json::to_vec_pretty(all).map_err(io::Error::other)?,
+        )
     }
+}
+
+/// Writes a `0600` temp file next to `path` and renames it over `path`.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    // `mode` only applies on creation; tighten a leftover temp file too.
+    f.set_permissions(Permissions::from_mode(0o600))?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

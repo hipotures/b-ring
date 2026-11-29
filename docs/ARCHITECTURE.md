@@ -574,13 +574,46 @@ connection cancels the session.
     `suppressed`. The new desktop version is not listed while that row holds
     the path (Phase 1 limitation).
 
-### 4.2 Linux Moon (`bring-moon`)
+### 4.2 Desktop Moon (`bring-moon`)
 
-`crates/bring-moon` links `bring-uniffi` as a plain Rust library; only the
-Android shell is replaced:
+One engine, two ways to reach it: Android calls `Moon` in-process through
+UniFFI; on a desktop, `bring-moon serve` runs `Moon` in a daemon and exposes
+it over HTTP to a browser UI. `crates/bring-moon` links `bring-uniffi` as a
+plain Rust library; only the Android shell is replaced:
 
 | Android | `bring-moon` |
 |---|---|
+| Compose UI | web page served by the daemon on `127.0.0.1` |
+| Keystore token | `~/.config/bring-moon/tokens.json`, `0600` in a `0700` dir |
+| WorkManager / MediaStore triggers | sync loop: inotify (debounced) + timer (`--interval`) + "sync now" from the UI |
+| Unmetered-Wi-Fi check | always `true` (LAN probe first, then WAN) |
+| QR / Bluetooth / sound pairing | typed code (UI or `bring-moon pair <code>`), same SPAKE2 + SAS |
+| Offload threshold (100 MiB default) | forced to `u64::MAX` on every start: a desktop never deletes local files |
+
+Watched folders default to `<device_slug>/<basename>`. Symlinks and dot-files
+are skipped by the shared scanner, as on Android. The engine serialises syncs
+only inside one process, so `serve`, `watch` and `sync` take an exclusive lock
+on `moon.lock` next to the database.
+
+**Local API** (`crates/bring-moon/src/web.rs`). Routes map onto `Moon`
+methods: `GET /api/status`, `POST /api/pair/{start,finish,cancel}`
+(`finish` waits ≤ 5 s and answers `{"state":"pending"}` until approved),
+`GET|POST /api/folders`, `DELETE /api/folders/{id}`, `POST /api/sync`,
+`POST /api/rings/{ring}/forget`. The browser never talks to the Ring: the
+daemon holds the token and the certificate pin. Because any local program and
+any web page can reach `127.0.0.1`, every request must have:
+
+- `Host` = `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding);
+- for non-GET requests, a matching `Origin` or a bearer token (CSRF);
+- the session token, from the `bm` cookie (`HttpOnly`, `SameSite=Strict`) or
+  `Authorization: Bearer`. A new random token is drawn on every start and
+  written to `~/.config/bring-moon/web.json` (`0600`); `bring-moon open`
+  opens `/login?t=<token>`, which sets the cookie.
+
+Responses carry `X-Frame-Options: DENY`, `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`.
+
+---|---|
 | Keystore token | `~/.config/bring-moon/tokens.json`, `0600` in a `0700` dir |
 | WorkManager / MediaStore triggers | `watch`: inotify (debounced) + timer (`--interval`) |
 | Unmetered-Wi-Fi check | always `true` (LAN probe first, then WAN) |

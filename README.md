@@ -75,21 +75,28 @@ pairing_ttl_secs = 300
 min_free_percent = 5                     # refuse uploads below N% free disk space (1..=99)
 ```
 
-## Linux Moon (`bring-moon`)
+## Desktop Moon (`bring-moon`)
 
-A desktop can be a Moon too: `bring-moon` runs the same sync engine as the
-Android app and uploads watched folders to `<device_slug>/<folder name>` on
-the Ring. It never deletes local files (offload is forced off).
+A desktop (Linux; macOS should build too) can be a Moon: `bring-moon` runs the
+same sync engine as the Android app and uploads watched folders to
+`<device_slug>/<folder name>` on the Ring. It never deletes local files
+(offload is forced off). `bring-moon serve` is the daemon: sync loop plus a
+web UI on `127.0.0.1:7690`; `bring-moon open` opens it in the browser.
 
 ```sh
 cargo install --path crates/bring-moon --locked
-bring-moon pair <code>        # the text code printed by `bring pair` on the Ring
-bring-moon add ~/Pictures     # --as <ring folder> to choose another place
-bring-moon sync               # once; or keep syncing:
 install -Dm644 dist/systemd/bring-moon.service ~/.config/systemd/user/bring-moon.service
 systemctl --user daemon-reload && systemctl --user enable --now bring-moon
-bring-moon status
+bring-moon pair <code>        # the text code printed by `bring pair` on the Ring
+bring-moon add ~/Pictures     # --as <ring folder> for another place
+bring-moon open               # web UI (for now a live status page)
 ```
+
+`bring-moon status` prints the same as the status page. Pairing and folders
+are also in the local API, for the web UI being built on it. Without the
+daemon, `bring-moon sync`
+runs once and `bring-moon watch` keeps syncing; only one process syncs at a
+time.
 
 Data lives in `~/.local/share/bring-moon/moon.db`, the device token in
 `~/.config/bring-moon/tokens.json` (`0600`); `--home DIR` / `BRING_MOON_HOME`
