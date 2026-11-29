@@ -207,7 +207,11 @@ async fn login(State(web): State<Arc<Web>>, Query(q): Query<LoginQuery>) -> Resp
         )
             .into_response();
     }
-    let cookie = format!("{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/", web.token);
+    // Kept for a year: the token survives daemon restarts (session.key).
+    let cookie = format!(
+        "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000",
+        web.token
+    );
     (
         StatusCode::SEE_OTHER,
         [

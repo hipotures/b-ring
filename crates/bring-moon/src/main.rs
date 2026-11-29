@@ -309,9 +309,7 @@ fn serve(
     let port = listener.local_addr()?.port();
     let url = format!("http://127.0.0.1:{port}");
 
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).map_err(|e| format!("no randomness: {e}"))?;
-    let token = bring_core::codec::hex_encode(&raw);
+    let token = session_token(&info_path.with_file_name("session.key"))?;
     let info = WebInfo {
         url: url.clone(),
         token: token.clone(),
@@ -336,7 +334,7 @@ fn serve(
         "bring-moon: running. Open this link in your browser:\n\n    {}\n",
         login_url(&info)
     );
-    eprintln!("(the link changes on every start; Ctrl+C stops the daemon)");
+    eprintln!("(the browser stays signed in across restarts; Ctrl+C stops the daemon)");
     if open {
         launch_browser(&login_url(&info));
     }
@@ -368,6 +366,23 @@ fn serve(
     rt.shutdown_timeout(Duration::from_secs(2));
     served?;
     Ok(())
+}
+
+/// The web session token, kept (mode 0600) across restarts so open tabs and
+/// bookmarks stay signed in. Deleting the file signs every browser out at
+/// the next start.
+fn session_token(path: &Path) -> Result<String> {
+    if let Ok(s) = std::fs::read_to_string(path) {
+        let s = s.trim();
+        if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(s.to_owned());
+        }
+    }
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).map_err(|e| format!("no randomness: {e}"))?;
+    let token = bring_core::codec::hex_encode(&raw);
+    tokens::write_private(path, token.as_bytes())?;
+    Ok(token)
 }
 
 async fn shutdown() {

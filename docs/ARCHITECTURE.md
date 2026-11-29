@@ -623,9 +623,12 @@ any web page can reach `127.0.0.1`, every request must have:
 - `Host` = `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding);
 - for non-GET requests, a matching `Origin` or a bearer token (CSRF);
 - the session token, from the `bm` cookie (`HttpOnly`, `SameSite=Strict`) or
-  `Authorization: Bearer`. A new random token is drawn on every start and
-  written to `~/.config/bring-moon/web.json` (`0600`); `bring-moon open`
-  opens `/login?t=<token>`, which sets the cookie.
+  `Authorization: Bearer`. The random token is kept in
+  `~/.config/bring-moon/session.key` (`0600`) so open tabs and bookmarks stay
+  signed in across restarts; deleting that file signs every browser out at
+  the next start. While running, the daemon also writes it with its URL to
+  `web.json` (`0600`); `bring-moon open` opens `/login?t=<token>`, which sets
+  the cookie (one year).
 
 Responses carry `X-Frame-Options: DENY`, `Cache-Control: no-store` and
 `Referrer-Policy: no-referrer`, plus a CSP that allows only the daemon's own

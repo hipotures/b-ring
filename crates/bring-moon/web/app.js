@@ -205,7 +205,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && po
 function renderChrome() {
   const s = state.status;
   $("#host").textContent = s.hostname;
-  const route = location.hash;
+  const route = location.hash.split("?")[0];
   const navItem = (href, ic, label, extra = "") => {
     const current = route === href || (href !== "#/" && route.startsWith(href + "/"));
     return `<li><a class="tm-nav__item" href="${href}" ${current ? 'aria-current="page"' : ""} data-tm-tip="${esc(label)}" data-tm-tip-collapsed>${ic}<span class="tm-nav__label">${esc(label)}</span>${extra}</a></li>`;
@@ -240,11 +240,12 @@ function renderChrome() {
 
 function route() {
   const s = state.status;
-  const h = location.hash;
+  // "#/ring/<id>/files/<dir>?open=<name>" opens that file's preview.
+  const [h, query = ""] = location.hash.split("?");
   let m;
   let next;
   if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/)) && ringById(m[1])) next = ringView(m[1]);
-  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) next = filesView(m[1], decodeDir(m[2] || ""));
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) next = filesView(m[1], decodeDir(m[2] || ""), new URLSearchParams(query).get("open"));
   else if (h === "#/activity") next = activityView();
   else if (h === "#/pair") next = pairView();
   else if (h === "#/settings") next = settingsView();
@@ -714,7 +715,7 @@ function fileName(name) {
 const STATE_LABEL = { local: "Only here", synced: "Synced", remote: "Only on Ring" };
 const STATE_MARK = { local: "pending", synced: "complete", remote: "none" };
 
-function filesView(ringId, dir) {
+function filesView(ringId, dir, open = null) {
   let root;
   let data = null;
   let files = [];
@@ -738,6 +739,12 @@ function filesView(ringId, dir) {
       data = d;
       files = more ? files.concat(d.files) : d.files;
       render();
+      if (open) {
+        const j = files.findIndex((f) => f.name === open);
+        if (j >= 0) { open = null; openAt(j); }
+        else if (d.total_files > files.length && files.length < 5000) { loading = false; return load(true); }
+        else open = null;
+      }
     } catch (e) {
       if (my !== seq) return;
       root.querySelector("#fv-body").innerHTML = `<div class="tm-state tm-state--error" role="alert"><div class="tm-state__icon">${icon("info")}</div>
@@ -745,6 +752,13 @@ function filesView(ringId, dir) {
     } finally {
       if (my === seq) loading = false;
     }
+  }
+
+  function openAt(i) {
+    viewer(ringId, files, i, {
+      has: () => data.total_files > files.length,
+      load: () => load(true).then(() => files),
+    });
   }
 
   function head(r) {
@@ -854,10 +868,7 @@ function filesView(ringId, dir) {
         if (!b) return;
         if (b.dataset.act === "add-folder") { const r = ringById(ringId); if (r) addFolder(r); }
         else if (b.dataset.act === "more") load(true);
-        else viewer(ringId, files, +b.dataset.i, {
-          has: () => data.total_files > files.length,
-          load: () => load(true).then(() => files),
-        });
+        else openAt(+b.dataset.i);
       });
       lastSyncAt = ringById(ringId)?.last_sync?.at;
       load();
@@ -925,6 +936,8 @@ function viewer(ringId, files, start, more) {
   function show() {
     stopMedia();
     const f = files[i];
+    // The address names the open file, so it can be copied or bookmarked.
+    history.replaceState(null, "", `${location.hash.split("?")[0]}?open=${encodeURIComponent(f.name)}`);
     $("#vw-name", d).textContent = f.name;
     $("#vw-pos", d).textContent = `${num(i + 1)} / ${num(files.length)}`;
     const dl = $("#vw-dl", d);
@@ -1104,6 +1117,7 @@ function viewer(ringId, files, start, more) {
   });
   d.addEventListener("close", () => {
     stopMedia();
+    history.replaceState(null, "", location.hash.split("?")[0]);
     d.remove();
     if (trigger?.isConnected) trigger.focus();
   });
