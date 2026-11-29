@@ -19,6 +19,10 @@ use super::files::{Source, resolve};
 use super::{ApiError, ApiResult, Web};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// What ffprobe gets of a JPEG: everything it reports (size, codec, pixel
+/// format) is in the segments before the image data. Given the whole file
+/// it would read all of it (50 MB for a camera photo) for the same answer.
+const JPEG_HEAD: u64 = 512 * 1024;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub(super) struct Row {
@@ -51,6 +55,27 @@ pub(super) async fn media(
     };
     let (entry, source) = resolve(&web, ring.clone(), id).await?;
     let index_src = source.clone();
+    let head = if entry.mime.as_deref() == Some("image/jpeg") {
+        let src = source.clone();
+        let moon = web.app.moon.clone();
+        let len = JPEG_HEAD.min(entry.size);
+        tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+            match src {
+                Source::Local(p) => {
+                    use std::io::Read;
+                    let mut b = Vec::new();
+                    std::fs::File::open(p).ok()?.take(len).read_to_end(&mut b).ok()?;
+                    Some(b)
+                }
+                Source::Ring { ring_id, file_id } => moon.read_range_for(ring_id, file_id, 0, len).ok(),
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     let mut cmd = tokio::process::Command::new(ffprobe);
     cmd.args([
         "-v",
@@ -61,6 +86,9 @@ pub(super) async fn media(
         "-show_streams",
     ]);
     match source {
+        _ if head.is_some() => {
+            cmd.args(["-i", "pipe:0"]);
+        }
         Source::Local(p) => {
             cmd.arg("-i").arg(p);
         }
@@ -76,11 +104,24 @@ pub(super) async fn media(
             ]);
         }
     }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(TIMEOUT, cmd.output())
+    cmd.stdin(if head.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    })
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .kill_on_drop(true);
+    let run = async {
+        let mut child = cmd.spawn()?;
+        if let (Some(bytes), Some(mut stdin)) = (head, child.stdin.take()) {
+            use tokio::io::AsyncWriteExt;
+            // ffprobe may stop reading early; that is fine.
+            let _ = stdin.write_all(&bytes).await;
+        }
+        child.wait_with_output().await
+    };
+    let out = tokio::time::timeout(TIMEOUT, run)
         .await
         .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "ffprobe took too long".into()))?
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("ffprobe: {e}")))?;
@@ -396,8 +437,13 @@ fn summarize(v: &Value) -> Vec<Section> {
     row(
         &mut rows,
         "Container",
+        // A still picture has no container ("image2 sequence", "piped jpeg
+        // sequence" only say how ffprobe read it).
         s(&fmt, "format_long_name")
             .or_else(|| s(&fmt, "format_name"))
+            .filter(|_| {
+                !s(&fmt, "format_name").is_some_and(|f| f.ends_with("_pipe") || f == "image2")
+            })
             .map(|f| match tag(&fmt, &["major_brand"]) {
                 Some(b) => format!("{f} · {}", b.trim()),
                 None => f.to_owned(),
