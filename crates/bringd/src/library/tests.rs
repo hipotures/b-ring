@@ -8,6 +8,7 @@ struct T {
     lib: tempfile::TempDir,
     /// What the scans handed to the hasher.
     handed: std::sync::Mutex<Vec<String>>,
+    thumbs: Option<ThumbStore>,
 }
 
 fn setup() -> T {
@@ -16,6 +17,7 @@ fn setup() -> T {
         ring: tempfile::tempdir().unwrap(),
         lib: tempfile::tempdir().unwrap(),
         handed: Default::default(),
+        thumbs: None,
     }
 }
 
@@ -55,7 +57,7 @@ impl T {
                     )
                     .unwrap()
                 }
-                Some(Job::Drop(id)) => drop_rows(&self.db, id).unwrap(),
+                Some(Job::Drop(id)) => drop_rows(&self.db, id, self.thumbs.as_ref()).unwrap(),
                 None => return,
             }
         }
@@ -347,16 +349,90 @@ fn remove_tombstones_and_names_are_checked() {
     assert!(add(&c, "x", "rel/dir", t.ring.path(), &[]).is_err());
     assert!(add(&c, "x", "/tmp", t.ring.path(), &["nobody".into()]).is_err());
     remove(&c, "photos").unwrap();
+    // Not attached again until it is cleared.
+    assert!(add(&c, "photos", lib, t.ring.path(), &[]).is_err());
     drop(c);
     t.run();
     assert!(t.live().is_empty());
     assert!(list(&t.db.lock()).unwrap().is_empty());
     // The folder itself is untouched.
     assert!(t.lib.path().join("a.jpg").is_file());
-    // Added again: the same rows come back.
+    // Attached again: the rows come back.
     t.add(&[]);
     t.run();
     assert_eq!(t.live(), ["external/photos/a.jpg"]);
+}
+
+#[test]
+fn detach_clears_rows_previews_thumbnails_and_the_library() {
+    let mut t = setup();
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = ThumbStore::new(store_dir.path().join("thumbs"), "ffmpeg".into()).unwrap();
+    t.thumbs = Some(store.clone());
+    write(t.lib.path(), "a.jpg", "a");
+    write(t.lib.path(), "b.jpg", "b");
+    write(t.ring.path(), "x.jpg", "x");
+    t.device("phone");
+    t.add(&["phone"]);
+    t.run();
+    let c = t.db.lock();
+    // a.jpg has its own thumbnail, b.jpg shares one with a Ring file.
+    let own = [1u8; 32];
+    let shared = [2u8; 32];
+    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'external/photos/a.jpg'", [&own[..]]).unwrap();
+    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'external/photos/b.jpg'", [&shared[..]]).unwrap();
+    let seq = db::next_seq(&c).unwrap();
+    c.execute(
+        "INSERT INTO files (path, folder, size, mtime_ns, thumb_blake3, seq) VALUES ('phone/x.jpg', 'phone', 1, 1, ?1, ?2)",
+        params![&shared[..], seq],
+    )
+    .unwrap();
+    let rows: Vec<(i64, u64, i64)> = c
+        .prepare("SELECT id, size, mtime_ns FROM files WHERE library_id IS NOT NULL")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let previews: Vec<PathBuf> = rows
+        .iter()
+        .map(|&(id, size, mtime_ns)| {
+            let p = store_dir
+                .path()
+                .join("previews")
+                .join(format!("{}.jpg", thumbs::preview_key(id, &DiskStat { size, mtime_ns })));
+            fs::write(&p, "p").unwrap();
+            p
+        })
+        .collect();
+    for h in [own, shared] {
+        fs::write(store.path_of(&bring_core::Blake3Hash(h)), "t").unwrap();
+    }
+    let before = db::next_seq(&c).unwrap();
+    remove(&c, "photos").unwrap();
+    drop(c);
+    t.run();
+    let c = t.db.lock();
+    // Tombstones (newer than before, so devices drop the files), tied to no
+    // library; the library, its device list and errors are gone.
+    let (n, tied, newer): (i64, i64, i64) = c
+        .query_row(
+            "SELECT COUNT(*), COUNT(library_id), SUM(seq > ?1) FROM files WHERE path LIKE 'external/%' AND deleted = 1",
+            [before],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((n, tied, newer), (2, 0, 2));
+    for table in ["libraries", "library_devices", "library_errors"] {
+        let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+    // Previews gone; the own thumbnail gone, the shared one kept.
+    assert!(previews.iter().all(|p| !p.exists()));
+    assert!(!store.path_of(&bring_core::Blake3Hash(own)).exists());
+    assert!(store.path_of(&bring_core::Blake3Hash(shared)).exists());
+    // The folder is untouched.
+    assert!(t.lib.path().join("a.jpg").is_file() && t.lib.path().join("b.jpg").is_file());
 }
 
 #[test]

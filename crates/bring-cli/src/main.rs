@@ -44,10 +44,11 @@ enum Command {
 
 #[derive(Subcommand)]
 enum LibraryCmd {
-    /// Index a folder in place (read only; nothing is copied or changed).
-    /// Its files appear as `external/NAME/…`. Indexing runs in the
-    /// background; see `bring library status`.
-    Add {
+    /// Attach a folder: index it in place (read only; nothing is copied
+    /// or changed). Its files appear as `external/NAME/…`. Indexing runs in
+    /// the background; see `bring library status`.
+    #[command(alias = "add")]
+    Attach {
         name: String,
         /// Absolute path of the folder.
         path: PathBuf,
@@ -74,8 +75,10 @@ enum LibraryCmd {
         #[arg(long)]
         follow: bool,
     },
-    /// Drop a library from the index. Its folder is not touched.
-    Remove { name: String },
+    /// Detach a library: its files, previews and thumbnails leave the
+    /// Ring. Its folder is not touched.
+    #[command(alias = "remove")]
+    Detach { name: String },
     /// Files and folders that could not be read during the last scan.
     Errors { name: String },
 }
@@ -506,7 +509,7 @@ fn libraries_reply(conn: &mut Conn, req: &CtlRequest) -> Result<Vec<LibraryInfo>
 
 fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<(), String> {
     let (req, follow, only) = match cmd {
-        LibraryCmd::Add {
+        LibraryCmd::Attach {
             name,
             path,
             devices,
@@ -520,7 +523,7 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
             };
             let libs = libraries_reply(&mut conn, &req)?;
             let l = &libs[0];
-            println!("Added library `{}` ({}) as {}.", l.name, l.root, l.ring_path);
+            println!("Attached library `{}` ({}) as {}.", l.name, l.root, l.ring_path);
             if l.devices.is_empty() {
                 println!("No device gets its files yet: `bring library share {} DEVICE`.", l.name);
             } else {
@@ -539,9 +542,11 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
         LibraryCmd::Rescan { name, follow } => {
             (CtlRequest::LibraryRescan { name: name.clone() }, follow, Some(name))
         }
-        LibraryCmd::Remove { name } => {
+        LibraryCmd::Detach { name } => {
             libraries_reply(&mut conn, &CtlRequest::LibraryRemove { name: name.clone() })?;
-            println!("Removed library `{name}` from the index; its folder was not touched.");
+            println!(
+                "Detached library `{name}`: its files leave the Ring in the background; its folder was not touched."
+            );
             return Ok(());
         }
         LibraryCmd::Errors { name } => {
@@ -570,7 +575,7 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
         return match only {
             Some(n) => Err(format!("no library {n:?}")),
             None => {
-                println!("No libraries. Add one with `bring library add NAME PATH --for DEVICE`.");
+                println!("No libraries. Attach one with `bring library attach NAME PATH --for DEVICE`.");
                 Ok(())
             }
         };

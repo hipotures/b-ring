@@ -136,7 +136,7 @@ fn worker(db: &Db, wake: &(Mutex<bool>, Condvar), hand: &Handoff) {
                     }
                 }
                 Ok(Some(Job::Drop(id))) => {
-                    if let Err(e) = drop_rows(db, id) {
+                    if let Err(e) = drop_rows(db, id, hand.thumbs) {
                         warn!(error = %e, "removing a library's files failed");
                         break;
                     }
@@ -163,7 +163,8 @@ struct Lib {
 
 enum Job {
     Scan(Lib),
-    /// A removed library that still has live rows.
+    /// A removed library: its rows, previews and thumbnails are cleared,
+    /// then the library itself.
     Drop(i64),
 }
 
@@ -189,9 +190,7 @@ fn next_job(c: &Connection) -> Result<Option<Job>, DbError> {
     }
     let gone: Option<i64> = c
         .query_row(
-            "SELECT l.id FROM libraries l WHERE l.state = 'removed' AND EXISTS
-               (SELECT 1 FROM files f WHERE f.library_id = l.id AND f.deleted = 0)
-             LIMIT 1",
+            "SELECT id FROM libraries WHERE state = 'removed' LIMIT 1",
             [],
             |r| r.get(0),
         )
@@ -199,26 +198,60 @@ fn next_job(c: &Connection) -> Result<Option<Job>, DbError> {
     Ok(gone.map(Job::Drop))
 }
 
-/// Tombstones a removed library's rows, a batch at a time.
-fn drop_rows(db: &Db, id: i64) -> Result<(), DbError> {
+/// Clears a removed library from the Ring, a batch at a time: its live rows
+/// become tombstones (so devices drop them) no longer tied to the library,
+/// its previews and the thumbnails nothing else uses are deleted, and at
+/// the end the library, its errors and its device list go. Its folder is
+/// not touched.
+fn drop_rows(db: &Db, id: i64, thumbs: Option<&ThumbStore>) -> Result<(), DbError> {
     loop {
         let mut c = db.lock();
-        let ids: Vec<i64> = c
-            .prepare("SELECT id FROM files WHERE library_id = ?1 AND deleted = 0 LIMIT ?2")?
-            .query_map(params![id, BATCH_OPS as i64], |r| r.get(0))?
+        type Row = (i64, bool, u64, i64, Option<Vec<u8>>);
+        let rows: Vec<Row> = c
+            .prepare(
+                "SELECT id, deleted, size, mtime_ns, thumb_blake3 FROM files
+                 WHERE library_id = ?1 LIMIT ?2",
+            )?
+            .query_map(params![id, BATCH_OPS as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
             .collect::<Result<_, _>>()?;
-        if ids.is_empty() {
+        if rows.is_empty() {
+            let n = c.execute("DELETE FROM libraries WHERE id = ?1 AND state = 'removed'", [id])?;
+            if n > 0 {
+                info!(library = id, "removed library cleared from the Ring");
+            }
             return Ok(());
         }
         let tx = c.transaction()?;
-        for fid in ids {
-            let seq = db::next_seq(&tx)?;
-            tx.execute(
-                "UPDATE files SET deleted = 1, seq = ?1 WHERE id = ?2",
-                params![seq, fid],
-            )?;
+        for &(fid, deleted, ..) in &rows {
+            if deleted {
+                tx.execute("UPDATE files SET library_id = NULL WHERE id = ?1", [fid])?;
+            } else {
+                let seq = db::next_seq(&tx)?;
+                tx.execute(
+                    "UPDATE files SET deleted = 1, seq = ?1, library_id = NULL WHERE id = ?2",
+                    params![seq, fid],
+                )?;
+            }
         }
         tx.commit()?;
+        if let Some(store) = thumbs {
+            for (fid, _, size, mtime_ns, thumb) in rows {
+                store.remove_preview(&thumbs::preview_key(fid, &DiskStat { size, mtime_ns }));
+                let Some(hash) = thumb.and_then(|h| <[u8; 32]>::try_from(h).ok()) else {
+                    continue;
+                };
+                let used: bool = c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM files WHERE thumb_blake3 = ?1 AND deleted = 0)",
+                    [&hash[..]],
+                    |r| r.get(0),
+                )?;
+                if !used {
+                    store.remove_thumb(&bring_core::model::Blake3Hash(hash));
+                }
+            }
+        }
         drop(c);
         std::thread::sleep(YIELD);
     }
@@ -837,18 +870,10 @@ pub fn add(
         Some((_, i)) if i.state != "removed" => {
             return Err(invalid(format!("library {slug:?} exists (at {})", i.root)));
         }
-        // Added again after a remove: the same id keeps its old rows, which
-        // the scan brings back to life where the files still are.
-        Some((id, _)) => {
-            c.execute(
-                "UPDATE libraries SET root = ?1, created_at = ?2, state = 'scanning',
-                   scan_started_at = ?2, scan_finished_at = NULL, scan_cursor = NULL,
-                   dirs = 0, files = 0, bytes = 0, added = 0, changed = 0, removed = 0,
-                   errors = 0, last_error = NULL
-                 WHERE id = ?3",
-                params![root.to_string_lossy(), now, id],
-            )?;
-            id
+        Some(_) => {
+            return Err(invalid(format!(
+                "library {slug:?} is still being detached; try again in a moment"
+            )));
         }
         None => {
             c.execute(
@@ -865,7 +890,7 @@ pub fn add(
             params![id, dev],
         )?;
     }
-    info!(library = %slug, root = %root.display(), "library added");
+    info!(library = %slug, root = %root.display(), "library attached");
     let (id, info) = active(c, &slug)?;
     Ok(with_devices(c, id, info)?)
 }
@@ -934,8 +959,8 @@ pub fn rescan_for_device(c: &Connection, device: i64) -> Result<usize, DbError> 
     )?)
 }
 
-/// Drops a library from the index (the scanning thread tombstones its
-/// rows); its folder is not touched.
+/// Drops a library from the Ring: the scanning thread clears its rows,
+/// previews, thumbnails and the library itself; its folder is not touched.
 pub fn remove(c: &Connection, name: &str) -> Result<LibraryInfo, LibraryErr> {
     let (id, mut info) = active(c, name)?;
     c.execute(
@@ -943,7 +968,7 @@ pub fn remove(c: &Connection, name: &str) -> Result<LibraryInfo, LibraryErr> {
         [id],
     )?;
     info.state = "removed".into();
-    info!(library = %name, "library removed");
+    info!(library = %name, "library detached");
     Ok(info)
 }
 

@@ -135,6 +135,16 @@ impl ThumbStore {
             .or_else(|| self.ffmpeg_frame(file, false))
     }
 
+    /// Deletes a stored preview (if there is one).
+    pub fn remove_preview(&self, key: &str) {
+        let _ = std::fs::remove_file(previews_dir(&self.dir).join(format!("{key}.jpg")));
+    }
+
+    /// Deletes a stored thumbnail (if there is one).
+    pub fn remove_thumb(&self, hash: &Blake3Hash) {
+        let _ = std::fs::remove_file(self.path_of(hash));
+    }
+
     /// Where the thumbnail with this hash lives.
     pub fn path_of(&self, hash: &Blake3Hash) -> PathBuf {
         self.dir.join(format!("{hash}.jpg"))
