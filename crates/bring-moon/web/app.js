@@ -960,6 +960,7 @@ function viewer(ringId, files, start, more) {
       const now = performance.now();
       if (pb.start === null) {
         pb.start = now - pb.t0;
+        if (pb.start >= 500) serverTiming(pb, f).then(paint);
         // The details probe reads the same file; let the video start first.
         if (!$("#vw-info", d).hidden) loadMedia(f);
       }
@@ -972,22 +973,35 @@ function viewer(ringId, files, start, more) {
     });
     m.addEventListener("error", () => { if (!$("#vw-info", d).hidden) loadMedia(f); }, { once: true });
   }
+  const browserName = () => (/Firefox\//.test(navigator.userAgent) ? "Firefox" : /Edg\//.test(navigator.userAgent) ? "Edge" : /Chrome\//.test(navigator.userAgent) ? "Chrome" : "browser");
   const ms = (x) => (x < 1000 ? `${Math.round(x)} ms` : `${(x / 1000).toFixed(1)} s`);
   function playbackText(pb) {
     if (pb.start === null) return "starting…";
     const stall = pb.stalls ? ` · ${pb.stalls} stall${pb.stalls > 1 ? "s" : ""} (${ms(pb.stalled + (pb.since !== null ? performance.now() - pb.since : 0))})` : " · no stalls";
     return `started in ${ms(pb.start)}${stall}${pb.start >= 500 ? ` (${timeline(pb)})` : ""}`;
   }
+  /* The daemon's view of this file's requests (same clock as the page):
+     when each reached it and when its first bytes went out. */
+  async function serverTiming(pb, f) {
+    try {
+      const list = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/timing`);
+      const click = performance.timeOrigin + pb.t0;
+      pb.server = list.filter((r) => r.arrived >= click - 50 && r.client === "browser")
+        .map((r) => `daemon got ${r.range || "request"} at ${ms(r.arrived - click)}, sent ${r.first_byte != null ? ms(r.arrived - click + r.first_byte) : "-"}`);
+      pb.earlier = list.filter((r) => r.arrived < click - 50 && r.client === "browser").length;
+    } catch { pb.server = ["daemon timing unavailable"]; }
+  }
   /* Where a slow start went: waiting for a free connection to the daemon
      (browsers open at most 6 per server), the daemon/Ring, or decoding. */
   function timeline(pb) {
-    const parts = [];
+    const parts = [browserName()];
     const e = performance.getEntriesByName(pb.url).find((x) => x.startTime >= pb.t0 - 50);
     if (e && e.requestStart > 0) {
       parts.push(`queued ${ms(e.requestStart - e.startTime)}`);
       if (e.responseStart > 0) parts.push(`first byte ${ms(e.responseStart - pb.t0)}`);
     }
     if (pb.meta !== null) parts.push(`metadata ${ms(pb.meta)}`);
+    if (pb.server) parts.push(...pb.server, `${pb.earlier} earlier requests for this file`);
     return parts.join(", ");
   }
 

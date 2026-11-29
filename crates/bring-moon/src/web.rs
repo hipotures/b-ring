@@ -105,6 +105,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/thumbs/{thumb}", get(files::thumb))
         .route("/api/rings/{ring}/files/{id}/content", get(files::content))
         .route("/api/rings/{ring}/files/{id}/media", get(media::media))
+        .route("/api/rings/{ring}/files/{id}/timing", get(timing))
         .route("/api/dirs", get(list_dirs))
         .route("/api/places", get(places))
         .route("/api/autostart", get(autostart_get).post(autostart_set))
@@ -124,6 +125,60 @@ pub(super) const SLOW: std::time::Duration = std::time::Duration::from_millis(30
 static OPEN: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>> =
     std::sync::Mutex::new(Vec::new());
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The last file requests with wall-clock times, for the viewer's Playback
+/// row: browser and daemon share the clock, so the page can tell how long
+/// a request took to reach the daemon and to get its first bytes.
+#[derive(Clone, serde::Serialize)]
+pub(super) struct Timing {
+    #[serde(skip)]
+    id: u64,
+    #[serde(skip)]
+    path: String,
+    /// Unix ms when the request reached the daemon.
+    arrived: f64,
+    /// ms from arrival to the response head and to the first body bytes.
+    head: Option<f64>,
+    first_byte: Option<f64>,
+    range: String,
+    client: String,
+}
+static RECENT: std::sync::Mutex<std::collections::VecDeque<Timing>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn timing_update(id: u64, f: impl FnOnce(&mut Timing)) {
+    if let Some(t) = RECENT
+        .lock()
+        .expect("timings")
+        .iter_mut()
+        .rev()
+        .find(|t| t.id == id)
+    {
+        f(t);
+    }
+}
+
+/// `GET /api/rings/{ring}/files/{id}/timing`: the recent requests for the
+/// file's content.
+async fn timing(Path((_ring, id)): Path<(String, i64)>) -> Json<Vec<Timing>> {
+    let suffix = format!("/files/{id}/content");
+    Json(
+        RECENT
+            .lock()
+            .expect("timings")
+            .iter()
+            .filter(|t| t.path.ends_with(&suffix))
+            .cloned()
+            .collect(),
+    )
+}
 
 struct OpenGuard(u64);
 impl Drop for OpenGuard {
@@ -186,9 +241,48 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
     let mut resp = if authed && path.starts_with("/api/") {
         // Open until the whole body is sent or the browser drops it.
         let open = track_open(&path);
+        let id = open.0;
+        let file = path.ends_with("/content");
+        if file {
+            let h = |n: header::HeaderName| {
+                req.headers()
+                    .get(n)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let mut recent = RECENT.lock().expect("timings");
+            if recent.len() >= 300 {
+                recent.pop_front();
+            }
+            let agent = h(header::USER_AGENT);
+            recent.push_back(Timing {
+                id,
+                path: path.clone(),
+                arrived: now_ms(),
+                head: None,
+                first_byte: None,
+                range: h(header::RANGE),
+                client: if agent.starts_with("Lavf") {
+                    "ffprobe".into()
+                } else {
+                    "browser".into()
+                },
+            });
+        }
         let (parts, body) = next.run(req).await.into_parts();
+        if file {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            timing_update(id, |t| t.head = Some(ms));
+        }
+        let mut first = file;
         let body = futures_util::StreamExt::map(body.into_data_stream(), move |chunk| {
             let _ = &open;
+            if first {
+                first = false;
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                timing_update(id, |t| t.first_byte = Some(ms));
+            }
             chunk
         });
         Response::from_parts(parts, Body::from_stream(body))
