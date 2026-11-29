@@ -38,7 +38,8 @@ if [ "$force" = 0 ] && [ -n "$busy" ]; then
     exit 1
 fi
 
-gradle=(./gradlew --no-daemon --max-workers=1)
+# No configuration cache: versionName (commit count + hash) is read at configuration time.
+gradle=(./gradlew --no-daemon --max-workers=1 --no-configuration-cache)
 [ "$rust" = 0 ] && gradle+=(-x cargoAndroid -x cargoHost)
 (cd android && "${gradle[@]}" :app:assembleDebug :app:assembleRelease)
 for v in release debug; do
