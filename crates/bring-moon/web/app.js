@@ -969,12 +969,26 @@ function viewer(ringId, files, start, more) {
   function watchPlayback(m, f) {
     const pb = playback = { id: f.id, t0: performance.now(), start: null, stalls: 0, stalled: 0, since: null, meta: null, url: new URL(contentUrl(ringId, f), location.href).href, memory: memory.has(f.id) };
     m.addEventListener("loadedmetadata", () => { pb.meta = performance.now() - pb.t0; }, { once: true });
+    // When each step of the start happened, and how long the page itself was
+    // busy (a timer that fires late means the tab's main thread was blocked).
+    pb.steps = [];
+    for (const ev of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "playing"])
+      m.addEventListener(ev, () => pb.steps.push(`${ev} ${ms(performance.now() - pb.t0)}`), { once: true });
+    pb.busy = 0;
+    let tick = performance.now();
+    const probe = () => {
+      const now = performance.now();
+      pb.busy = Math.max(pb.busy, now - tick - 20);
+      tick = now;
+      if (pb.start === null && playback === pb && now - pb.t0 < 15000) setTimeout(probe, 20);
+    };
+    setTimeout(probe, 20);
     const paint = () => { if (playback === pb) { const el = $("#vw-playback", d); if (el) el.textContent = playbackText(pb); } };
     m.addEventListener("playing", () => {
       const now = performance.now();
       if (pb.start === null) {
         pb.start = now - pb.t0;
-        if (pb.start >= 500) serverTiming(pb, f).then(paint);
+        if (pb.start >= 500 && !pb.memory) serverTiming(pb, f).then(paint);
         // The details probe reads the same file; let the video start first.
         if (!$("#vw-info", d).hidden) loadMedia(f);
       }
@@ -992,7 +1006,7 @@ function viewer(ringId, files, start, more) {
   function playbackText(pb) {
     if (pb.start === null) return "starting…";
     const stall = pb.stalls ? ` · ${pb.stalls} stall${pb.stalls > 1 ? "s" : ""} (${ms(pb.stalled + (pb.since !== null ? performance.now() - pb.since : 0))})` : " · no stalls";
-    return `started in ${ms(pb.start)}${pb.memory ? " from memory" : ""}${stall}${pb.start >= 500 && !pb.memory ? ` (${timeline(pb)})` : ""}`;
+    return `started in ${ms(pb.start)}${pb.memory ? " from memory" : ""}${stall}${pb.start >= 500 ? ` (${timeline(pb)})` : ""}`;
   }
   /* The daemon's view of this file's requests (same clock as the page):
      when each reached it and when its first bytes went out. */
@@ -1018,6 +1032,10 @@ function viewer(ringId, files, start, more) {
      (browsers open at most 6 per server), the daemon/Ring, or decoding. */
   function timeline(pb) {
     const parts = [browserName()];
+    if (pb.memory) {
+      parts.push(...pb.steps, `page busy up to ${ms(Math.max(0, pb.busy))} at a time`);
+      return parts.join(", ");
+    }
     const e = performance.getEntriesByName(pb.url).find((x) => x.startTime >= pb.t0 - 50);
     if (e && e.requestStart > 0) {
       parts.push(`queued ${ms(e.requestStart - e.startTime)}`);
@@ -1026,6 +1044,7 @@ function viewer(ringId, files, start, more) {
     if (pb.meta !== null) parts.push(`metadata ${ms(pb.meta)}`);
     if (pb.server) parts.push(...pb.server, `${pb.earlier} earlier requests for this file`);
     if (pb.blockers) parts.push(pb.blockers);
+    if (pb.steps.length) parts.push(`steps: ${pb.steps.join(", ")}`, `page busy up to ${ms(Math.max(0, pb.busy))} at a time`);
     if (pb.tabs > 1) parts.push(`${pb.tabs} bring-moon tabs open (they share 6 connections)`);
     return parts.join(", ");
   }
