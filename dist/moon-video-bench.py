@@ -61,6 +61,7 @@ VIDEO_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp", ".avi")
 def session_token(home):
     """The web session key: session.key (kept across restarts), else the
     running daemon's web.json."""
+    home = home or os.environ.get("BRING_MOON_HOME")
     if home:
         dirs = [pathlib.Path(home)]
     else:
@@ -72,6 +73,18 @@ def session_token(home):
             return (d / "session.key").read_text().strip()
         if (d / "web.json").exists():
             return json.loads((d / "web.json").read_text())["token"]
+    # serve may run with --home somewhere: take the newest session.key
+    # under the home directory.
+    found = []
+    for root, sub, fs in os.walk(pathlib.Path.home()):
+        depth = len(pathlib.Path(root).relative_to(pathlib.Path.home()).parts)
+        sub[:] = [s for s in sub if depth < 6 and s not in (".cache", "node_modules", ".git", ".cargo", ".rustup")]
+        if "session.key" in fs and ((pathlib.Path(root) / "moon.db").exists() or "bring-moon" in root):
+            found.append(pathlib.Path(root) / "session.key")
+    if found:
+        k = max(found, key=lambda f: f.stat().st_mtime)
+        print(f"using {k}")
+        return k.read_text().strip()
     sys.exit("no session key in " + ", ".join(str(d) for d in dirs)
              + "; paste the login link `serve` printed as the second argument")
 
