@@ -194,7 +194,7 @@ html, .tm-main { scrollbar-gutter: stable; }
   .bm-tile { border-width: 0; }
   .bm-tile__state { top: auto; bottom: 2px; right: 2px; font-size: var(--tm-text-2xs); }
   .bm-filerow { grid-template-columns: 2.5rem minmax(0, 1fr) auto; }
-  .bm-filerow__date, .bm-filerow .tm-status { display: none; }
+  .bm-filerow__date, .bm-filerow__state { display: none; }
   .bm-tree__row .tm-meta { display: none; }
   .bm-viewer__stage { padding: 0; }
   .bm-viewer__nav { display: none; }
@@ -269,3 +269,4 @@ html, .tm-main { scrollbar-gutter: stable; }
 }
 .bm-recent__head { display: flex; align-items: center; justify-content: space-between; gap: var(--tm-space-3); margin-bottom: var(--tm-space-2); }
 .bm-recent__head .bm-section-meta { margin: 0; }
+.bm-filerow__state { text-align: right; white-space: nowrap; }

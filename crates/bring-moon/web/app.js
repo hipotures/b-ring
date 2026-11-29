@@ -1099,7 +1099,15 @@ function filesView(ringId, dir, open = null, show = null) {
       <span class="bm-filerow__name">${fileName(f.name)}${withDir ? `<span class="tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
       <span class="tm-meta tm-num bm-filerow__size">${bytes(f.size)}</span>
       <span class="tm-meta tm-num bm-filerow__date">${esc(fmtDate(f.mtime))}</span>
-      ${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</button></li>`;
+      <span class="bm-filerow__state">${rowState(f)}</span></button></li>`;
+  }
+
+  /* Most files are only on the Ring: say nothing for those, like the
+     tiles. A copy on this computer, or a file not sent yet, is the news. */
+  function rowState(f) {
+    if (f.state === "local") return `<span class="tm-badge tm-badge--pending">${STATE_LABEL.local}</span>`;
+    if (f.state === "synced") return `<span class="tm-meta" title="A copy is on this computer too">On this computer</span>`;
+    return "";
   }
 
   /* Where a match lives, relative to the folder being searched. */
