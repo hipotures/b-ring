@@ -1334,8 +1334,12 @@ function viewer(ringId, files, start, more) {
   // Space as a click). On the document, not the dialog: paging removes a
   // clicked video, and focus then falls out of the dialog.
   const onKey = (e) => {
-    if (!d.open || e.target.closest?.("input, textarea") || e.altKey || e.ctrlKey || e.metaKey) return;
+    // Text fields keep their keys; a clicked checkbox (Advanced) keeps only
+    // Space, so ←/→ still page after it.
+    if (!d.open || e.target.closest?.("textarea, select, input:not([type=checkbox]):not([type=radio])") || e.altKey || e.ctrlKey || e.metaKey) return;
+    const box = e.target.matches?.("input");
     const m = $("video, audio", stage);
+    if (e.key === " " && box) return;
     if (e.key === " " && m && !e.target.closest(".bm-copyval")) {
       e.preventDefault(); e.stopPropagation();
       if (!e.repeat) { if (m.paused) m.play(); else m.pause(); }
