@@ -341,9 +341,26 @@ fn serve(
         launch_browser(&login_url(&info));
     }
     let served = rt.block_on(async move {
-        axum::serve(listener, web::router(web))
-            .with_graceful_shutdown(shutdown())
-            .await
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = axum::serve(listener, web::router(web))
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .into_future();
+        tokio::pin!(server);
+        tokio::select! {
+            r = &mut server => return r,
+            () = shutdown() => {}
+        }
+        let _ = stop.send(());
+        // Open responses (a paused video keeps one open forever) get a few
+        // seconds to finish; a second Ctrl+C does not wait at all.
+        eprintln!("bring-moon: stopping (Ctrl+C again to stop now)");
+        tokio::select! {
+            r = &mut server => r,
+            () = tokio::time::sleep(Duration::from_secs(3)) => Ok(()),
+            () = shutdown() => Ok(()),
+        }
     });
     // Stop a running upload at the next chunk; the engine resumes it later.
     app.moon.cancel();
