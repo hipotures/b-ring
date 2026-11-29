@@ -678,13 +678,14 @@ function filesView(ringId, dir) {
 
   function head(r) {
     const parts = dir ? dir.split("/") : [];
-    const crumbs = [`<li><a href="${filesHref(ringId)}">${esc(r.name)}</a></li>`]
+    // The root is labelled "All files", not the Ring's name: a Ring named like
+    // a device folder (e.g. "desktop / desktop / …") reads as a nested folder.
+    const crumbs = [`<li><a href="${filesHref(ringId)}">${icon("home", "tm-icon--sm")}All files</a></li>`]
       .concat(parts.map((p, i) => i === parts.length - 1
         ? `<li><span aria-current="page">${esc(p)}</span></li>`
         : `<li><a href="${filesHref(ringId, parts.slice(0, i + 1).join("/"))}">${esc(p)}</a></li>`));
-    if (!parts.length) crumbs[0] = `<li><span aria-current="page">${esc(r.name)}</span></li>`;
     return `<header class="tm-page-head">
-      <div class="tm-page-head__text"><div class="tm-eyebrow">Ring files</div>
+      <div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">Files on ${esc(r.name)}</div>
         <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
         ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : ""}</div>
       <div class="bm-actions">
