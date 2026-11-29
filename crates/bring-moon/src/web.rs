@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::app::{Activity, App, SyncRun, Transfer, Wake, hostname};
+use crate::autostart;
 use crate::dirs;
 
 mod files;
@@ -50,6 +51,8 @@ pub struct Web {
     hosts: [String; 2],
     origins: [String; 2],
     wake: Sender<Wake>,
+    /// What "start at login" would run; `None` hides the setting.
+    autostart: Option<autostart::Setup>,
 }
 
 impl Web {
@@ -63,7 +66,13 @@ impl Web {
                 format!("http://localhost:{port}"),
             ],
             wake,
+            autostart: None,
         }
+    }
+
+    pub fn with_autostart(mut self, setup: autostart::Setup) -> Self {
+        self.autostart = Some(setup);
+        self
     }
 
     fn token_ok(&self, given: &str) -> bool {
@@ -95,6 +104,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/files/{id}/content", get(files::content))
         .route("/api/dirs", get(list_dirs))
         .route("/api/places", get(places))
+        .route("/api/autostart", get(autostart_get).post(autostart_set))
         .fallback(get(asset))
         .layer(middleware::from_fn_with_state(web.clone(), guard))
         .with_state(web)
@@ -324,6 +334,8 @@ struct RingDto {
 #[derive(Serialize)]
 struct StatusDto {
     version: &'static str,
+    /// `linux`, `macos`, … (for platform-specific hints in the UI).
+    platform: &'static str,
     hostname: String,
     /// The user's home folder, to shorten paths to `~/…`.
     home: Option<String>,
@@ -374,6 +386,7 @@ async fn status(State(web): State<Arc<Web>>) -> ApiResult<StatusDto> {
             .collect::<Result<_, _>>()?;
         Ok(Json(StatusDto {
             version: env!("CARGO_PKG_VERSION"),
+            platform: std::env::consts::OS,
             hostname: hostname(),
             home: dirs::home().map(|h| h.to_string_lossy().into_owned()),
             syncing: act.syncing,
@@ -610,6 +623,43 @@ async fn list_dirs(Query(q): Query<DirsQuery>) -> ApiResult<dirs::Listing> {
 
 async fn places() -> Json<Vec<dirs::Place>> {
     Json(dirs::places())
+}
+
+// --- Start at login -------------------------------------------------------------
+
+fn autostart_setup(web: &Web) -> Result<autostart::Setup, ApiError> {
+    web.autostart.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "start at login is not available here".into(),
+        )
+    })
+}
+
+async fn autostart_get(State(web): State<Arc<Web>>) -> ApiResult<autostart::State> {
+    let setup = autostart_setup(&web)?;
+    blocking(move || Ok(Json(setup.state().map_err(ApiError::from)?))).await
+}
+
+#[derive(Deserialize)]
+struct AutostartReq {
+    enabled: bool,
+}
+
+async fn autostart_set(
+    State(web): State<Arc<Web>>,
+    Json(req): Json<AutostartReq>,
+) -> ApiResult<autostart::State> {
+    let setup = autostart_setup(&web)?;
+    blocking(move || {
+        let st = if req.enabled {
+            setup.enable()
+        } else {
+            setup.disable()
+        };
+        Ok(Json(st.map_err(ApiError::from)?))
+    })
+    .await
 }
 
 #[cfg(test)]

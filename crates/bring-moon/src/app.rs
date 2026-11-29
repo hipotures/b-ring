@@ -196,6 +196,9 @@ impl App {
         if !dir.is_dir() {
             return Err(format!("{} is not a directory", dir.display()).into());
         }
+        // Fail now rather than on every sync (e.g. macOS privacy settings).
+        std::fs::read_dir(&dir)
+            .map_err(|e| format!("{}: {e}{}", dir.display(), crate::dirs::access_hint(&e)))?;
         let local = dir.to_str().ok_or("non-UTF-8 path")?.to_owned();
         let f = self
             .moon
@@ -399,10 +402,31 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// This computer's name: on macOS the name from Sharing settings
+/// ("Anna's MacBook Air"), on Linux the kernel hostname; `uname -n` without
+/// `.local` as a fallback. Looked up once (the status poll asks often).
 pub fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|s| s.trim().to_owned())
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(lookup_hostname).clone()
+}
+
+fn lookup_hostname() -> String {
+    let run = |cmd: &str, args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new(cmd).args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8(out.stdout).ok()?.trim().to_owned())
+    };
+    let name = if cfg!(target_os = "macos") {
+        run("scutil", &["--get", "ComputerName"])
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .map(|s| s.trim().to_owned())
+    };
+    name.filter(|s| !s.is_empty())
+        .or_else(|| run("uname", &["-n"]).map(|s| s.trim_end_matches(".local").to_owned()))
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "desktop".to_owned())

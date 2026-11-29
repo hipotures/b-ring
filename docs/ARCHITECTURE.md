@@ -584,8 +584,9 @@ plain Rust library; only the Android shell is replaced:
 | Android | `bring-moon` |
 |---|---|
 | Compose UI | web page served by the daemon on `127.0.0.1` |
-| Keystore token | `~/.config/bring-moon/tokens.json`, `0600` in a `0700` dir |
-| WorkManager / MediaStore triggers | sync loop: inotify (debounced) + timer (`--interval`) + "sync now" from the UI |
+| Keystore token | `~/.config/bring-moon/tokens.json` (macOS: `~/Library/Application Support/bring-moon/`), `0600` in a `0700` dir |
+| WorkManager / MediaStore triggers | sync loop: file events (inotify / FSEvents, debounced) + timer (`--interval`) + "sync now" from the UI |
+| Started by Android | `bring-moon autostart on` (or the Settings switch): systemd user unit on Linux, LaunchAgent on macOS |
 | Unmetered-Wi-Fi check | always `true` (LAN probe first, then WAN) |
 | QR / Bluetooth / sound pairing | typed code (UI or `bring-moon pair <code>`), same SPAKE2 + SAS |
 | Offload threshold (100 MiB default) | forced to `u64::MAX` on every start: a desktop never deletes local files |
@@ -594,6 +595,22 @@ Watched folders default to `<device_slug>/<basename>`. Symlinks and dot-files
 are skipped by the shared scanner, as on Android. The engine serialises syncs
 only inside one process, so `serve`, `watch` and `sync` take an exclusive lock
 on `moon.lock` next to the database.
+
+**Start at login** (`crates/bring-moon/src/autostart.rs`). The entry runs the
+same binary with the same `--home`. Linux: `bring-moon.service` in
+`$XDG_CONFIG_HOME/systemd/user/`, enabled like `systemctl --user enable`
+does it (a `default.target.wants/` symlink), then a best-effort
+`daemon-reload`. macOS: `~/Library/LaunchAgents/io.github.hipotures.bring-moon.plist`
+(`RunAtLoad`, restarted after a crash but not after a clean exit). Turning it
+on never starts a second daemon beside a running one; turning it off on macOS
+also unloads the agent. `GET|POST /api/autostart` drives the Settings switch.
+
+**macOS.** The computer's name comes from `scutil --get ComputerName`. Privacy
+protection (TCC) denies a daemon access to Desktop, Documents, Downloads and
+removable volumes without a prompt; adding such a folder fails at once with
+a hint to System Settings → Privacy & Security, and the "folder missing"
+banner repeats it. Not tested on a Mac yet: the macOS paths compile and are
+unit-tested on Linux (`cfg!` branches, not `#[cfg]`).
 
 **Local API** (`crates/bring-moon/src/web.rs`). Routes map onto `Moon`
 methods: `GET /api/status`, `POST /api/pair/{start,finish,cancel}`

@@ -293,7 +293,7 @@ function ringAlerts(r, link = false) {
   }
   if (last?.unavailable_folders) {
     alerts.push(`<div class="tm-alert tm-alert--warning" role="status"><div class="tm-alert__body"><div class="tm-alert__title">${plural(last.unavailable_folders, "watched folder is", "watched folders are")} missing or unreadable</div>
-      Files from it stay on the Ring; nothing is deleted.${more}</div></div>`);
+      Files from it stay on the Ring; nothing is deleted.${s.platform === "macos" ? " On macOS, allow bring-moon in System Settings → Privacy &amp; Security → Files and Folders." : ""}${more}</div></div>`);
   }
   return alerts.join("");
 }
@@ -1142,6 +1142,10 @@ function settingsView() {
         <div class="tm-panel__body"><fieldset class="tm-segmented" id="theme" aria-label="Theme"><legend class="tm-sr-only">Theme</legend>
           ${themes.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="theme" value="${id}" ${id === cur ? "checked" : ""}>${label}</label>`).join("")}
         </fieldset><p class="tm-meta bm-mt">Saved in this browser only.</p></div></section>
+      <section class="tm-panel" aria-labelledby="h-start" id="start-panel" hidden><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-start">Start at login</h2></header>
+        <div class="tm-panel__body bm-stack">
+          <label class="bm-switchrow"><input type="checkbox" class="tm-switch" role="switch" id="autostart"><span>Start bring-moon when I log in</span></label>
+          <p class="tm-meta" id="autostart-meta"></p></div></section>
       <section class="tm-panel" aria-labelledby="h-about"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-about">About</h2></header>
         <div class="tm-panel__body"><dl class="bm-kv">
           <dt>Daemon</dt><dd class="tm-mono">bring-moon ${esc(s.version)}</dd>
@@ -1150,9 +1154,31 @@ function settingsView() {
           <dt>Listens on</dt><dd class="tm-mono">${esc(location.host)} (this computer only)</dd>
           <dt>Local files</dt><dd>Never deleted or moved</dd>
         </dl>
-        <p class="tm-meta bm-mt">The daemon does the uploads; closing this page does not stop them. A new link is needed after the daemon restarts: run <span class="tm-mono">bring-moon open</span>.</p></div></section>`;
+        <p class="tm-meta bm-mt">The daemon does the uploads; closing this page does not stop them. After a restart the daemon prints a new link (or run <span class="tm-mono">bring-moon open</span>).</p></div></section>`;
       main.append(root);
       $("#theme", root).addEventListener("change", (e) => window.bmTheme.set(e.target.value));
+      const sw = $("#autostart", root);
+      const showStart = (st) => {
+        sw.checked = st.enabled;
+        const what = st.manager === "launchd" ? "LaunchAgent" : "systemd user unit";
+        $("#autostart-meta", root).innerHTML = st.enabled
+          ? `${what}: <span class="tm-mono tm-wrap-anywhere">${esc(tilde(st.file))}</span>. It runs <span class="tm-mono tm-wrap-anywhere">${esc(tilde(st.exe))}</span>.`
+          : `Off. Turning it on writes a ${what}; it takes over from the next login.`;
+        $("#start-panel", root).hidden = false;
+      };
+      api("GET", "/api/autostart").then(showStart).catch(() => { /* not available: keep hidden */ });
+      sw.addEventListener("change", async () => {
+        sw.disabled = true;
+        try {
+          showStart(await api("POST", "/api/autostart", { enabled: sw.checked }));
+          toast({ tone: "success", title: sw.checked ? "Starts at login" : "No longer starts at login" });
+        } catch (e) {
+          sw.checked = !sw.checked;
+          toast({ tone: "danger", title: "That did not work", body: e.message });
+        } finally {
+          sw.disabled = false;
+        }
+      });
     },
   };
 }

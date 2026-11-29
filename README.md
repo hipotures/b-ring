@@ -77,16 +77,17 @@ min_free_percent = 5                     # refuse uploads below N% free disk spa
 
 ## Desktop Moon (`bring-moon`)
 
-A desktop (Linux; macOS should build too) can be a Moon: `bring-moon` runs the
+A desktop (Linux; macOS is written for but not yet tested on a Mac) can be a Moon: `bring-moon` runs the
 same sync engine as the Android app and uploads watched folders to
 `<device_slug>/<folder name>` on the Ring. It never deletes local files
 (offload is forced off). `bring-moon serve` is the daemon: sync loop plus a
-web UI on `127.0.0.1:7690`; `bring-moon open` opens it in the browser.
+web UI on `127.0.0.1:7690`; it prints the login link when it starts, and
+`bring-moon open` opens it in the browser later.
 
 ```sh
 cargo install --path crates/bring-moon --locked
-install -Dm644 dist/systemd/bring-moon.service ~/.config/systemd/user/bring-moon.service
-systemctl --user daemon-reload && systemctl --user enable --now bring-moon
+bring-moon serve              # prints the link to the web UI; Ctrl+C stops it
+bring-moon autostart on       # start at login (systemd user unit / macOS LaunchAgent)
 bring-moon pair <code>        # the text code printed by `bring pair` on the Ring
 bring-moon add ~/Pictures     # --as <ring folder> for another place
 bring-moon open               # web UI: pairing, folders, activity
@@ -100,9 +101,21 @@ prints the state in the terminal. Without the daemon, `bring-moon sync`
 runs once and `bring-moon watch` keeps syncing; only one process syncs at a
 time.
 
+Start at login is also a switch in the web UI's Settings; `autostart off`
+removes it. On Linux it is a systemd user unit (the hand-written
+`dist/systemd/bring-moon.service` works too), on macOS a LaunchAgent that logs
+to `~/Library/Logs/bring-moon.log`. Turning it on does not start a second
+daemon; the entry takes over from the next login.
+
 Data lives in `~/.local/share/bring-moon/moon.db`, the device token in
-`~/.config/bring-moon/tokens.json` (`0600`); `--home DIR` / `BRING_MOON_HOME`
-puts both in one directory (handy for containers).
+`~/.config/bring-moon/tokens.json` (`0600`); on macOS both are in
+`~/Library/Application Support/bring-moon/`. `--home DIR` / `BRING_MOON_HOME`
+puts both in one directory (handy for containers); autostart keeps it.
+
+On macOS, Desktop, Documents, Downloads and external drives are protected:
+the daemon cannot ask for access, so give `bring-moon` access in System
+Settings → Privacy & Security → Files and Folders (or Full Disk Access).
+The folder picker and `add` say so when macOS denies access.
 
 ## Development
 

@@ -204,3 +204,4 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-tile__iconname { display: none; font-size: var(--tm-text-2xs); color: var(--tm-text-2); text-align: center; overflow: hidden; overflow-wrap: anywhere; max-height: 2.6em; }
 @media (max-width: 899px) { .bm-tile__iconname { display: block; } }
 .bm-crumbs a { display: inline-flex; align-items: center; gap: var(--tm-space-1); }
+.bm-switchrow { display: inline-flex; align-items: center; gap: var(--tm-space-2); cursor: pointer; }

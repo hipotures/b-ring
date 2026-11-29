@@ -57,8 +57,9 @@ pub fn list(path: Option<&str>) -> Result<Listing, String> {
     }
     let dir = dir
         .canonicalize()
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        .map_err(|e| format!("{}: {e}{}", dir.display(), access_hint(&e)))?;
+    let rd = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}{}", dir.display(), access_hint(&e)))?;
     let mut dirs = Vec::new();
     let mut truncated = false;
     for entry in rd.flatten() {
@@ -88,6 +89,17 @@ pub fn list(path: Option<&str>) -> Result<Listing, String> {
         dirs,
         truncated,
     })
+}
+
+/// macOS asks before an app may read Desktop, Documents, Downloads and
+/// removable volumes; a daemon cannot show that prompt, so access is simply
+/// denied. Says where to grant it.
+pub fn access_hint(e: &std::io::Error) -> &'static str {
+    if cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::PermissionDenied {
+        " (macOS blocks this folder: allow bring-moon in System Settings → Privacy & Security → Files and Folders, or Full Disk Access)"
+    } else {
+        ""
+    }
 }
 
 /// Home plus the standard user folders that exist.

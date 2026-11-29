@@ -11,6 +11,7 @@
 //! forced to "never" on each start.
 
 mod app;
+mod autostart;
 mod dirs;
 mod tokens;
 mod web;
@@ -39,7 +40,8 @@ const DEFAULT_PORT: u16 = 7690;
 )]
 struct Cli {
     /// Keep the database and tokens here instead of the XDG directories
-    /// (`$XDG_DATA_HOME/bring-moon`, `$XDG_CONFIG_HOME/bring-moon`).
+    /// (`$XDG_DATA_HOME/bring-moon`, `$XDG_CONFIG_HOME/bring-moon`; on macOS
+    /// `~/Library/Application Support/bring-moon`).
     #[arg(long, global = true, env = "BRING_MOON_HOME", value_name = "DIR")]
     home: Option<PathBuf>,
     #[command(subcommand)]
@@ -93,6 +95,18 @@ enum Command {
     },
     /// Forget a Ring (its index and token). Local files are not touched.
     Forget { ring: String },
+    /// Start `serve` at login (systemd user unit on Linux, LaunchAgent on macOS).
+    Autostart {
+        #[arg(value_enum, default_value = "status")]
+        action: AutostartAction,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum AutostartAction {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(clap::Args)]
@@ -139,15 +153,19 @@ fn run(cli: Cli) -> Result<()> {
     if let Command::Open = cli.command {
         return open_ui(&web_info);
     }
+    if let Command::Autostart { action } = cli.command {
+        return autostart_cmd(action, cli.home.as_deref());
+    }
 
     let verbose = !matches!(cli.command, Command::Serve { .. });
     let app = App::open(&data_dir, &config_dir, verbose)?;
 
     match cli.command {
-        Command::Open => unreachable!("handled above"),
+        Command::Open | Command::Autostart { .. } => unreachable!("handled above"),
         Command::Serve { port, timing, open } => {
             let _lock = sync_lock(&data_dir)?;
-            serve(Arc::new(app), port, &timing, open, &web_info)
+            let setup = autostart::Setup::current(cli.home.as_deref())?;
+            serve(Arc::new(app), port, &timing, open, &web_info, setup)
         }
         Command::Pair { code, name } => pair(&app, &code, name),
         Command::Status => status(&app),
@@ -209,10 +227,17 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// `(data, config)` directories.
+/// `(data, config)` directories: `--home`, else the XDG directories, else
+/// on macOS `~/Library/Application Support/bring-moon` for both.
 fn dirs(home: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
     if let Some(h) = home {
         return Ok((h.to_owned(), h.to_owned()));
+    }
+    let set = |var: &str| std::env::var_os(var).is_some_and(|p| Path::new(&p).is_absolute());
+    if cfg!(target_os = "macos") && !set("XDG_DATA_HOME") && !set("XDG_CONFIG_HOME") {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let d = PathBuf::from(home).join("Library/Application Support/bring-moon");
+        return Ok((d.clone(), d));
     }
     let xdg = |var: &str, fallback: &str| -> Result<PathBuf> {
         match std::env::var_os(var).map(PathBuf::from) {
@@ -243,7 +268,36 @@ fn sync_lock(data_dir: &Path) -> Result<File> {
     }
 }
 
-fn serve(app: Arc<App>, port: u16, timing: &Timing, open: bool, info_path: &Path) -> Result<()> {
+fn autostart_cmd(action: AutostartAction, home: Option<&Path>) -> Result<()> {
+    let setup = autostart::Setup::current(home)?;
+    let st = match action {
+        AutostartAction::On => setup.enable()?,
+        AutostartAction::Off => setup.disable()?,
+        AutostartAction::Status => setup.state()?,
+    };
+    if st.enabled {
+        println!("Autostart is on ({}): {}", st.manager, st.file);
+        println!("It runs {} at login.", st.exe);
+        if matches!(action, AutostartAction::On) {
+            println!(
+                "A daemon you started by hand keeps running; from the next login the {} entry starts it.",
+                st.manager
+            );
+        }
+    } else {
+        println!("Autostart is off. Turn it on with `bring-moon autostart on`.");
+    }
+    Ok(())
+}
+
+fn serve(
+    app: Arc<App>,
+    port: u16,
+    timing: &Timing,
+    open: bool,
+    info_path: &Path,
+    autostart: autostart::Setup,
+) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("bring-moon-web")
@@ -265,7 +319,8 @@ fn serve(app: Arc<App>, port: u16, timing: &Timing, open: bool, info_path: &Path
     tokens::write_private(info_path, &serde_json::to_vec(&info)?)?;
 
     let (tx, rx) = mpsc::channel();
-    let web = Arc::new(web::Web::new(app.clone(), token, port, tx.clone()));
+    let web =
+        Arc::new(web::Web::new(app.clone(), token, port, tx.clone()).with_autostart(autostart));
     let (interval, debounce) = timing.durations();
     let looper = app.clone();
     std::thread::Builder::new()

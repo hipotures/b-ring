@@ -1,6 +1,7 @@
 # Desktop Moon as a systemd *user* service: sync loop + web UI on 127.0.0.1:7690.
 #
 #   cargo install --path crates/bring-moon --locked
+#   (or simply: bring-moon autostart on, which writes this unit with the right path)
 #   install -Dm644 dist/systemd/bring-moon.service ~/.config/systemd/user/bring-moon.service
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now bring-moon
