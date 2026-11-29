@@ -1,7 +1,7 @@
 //! The Moon engine plus what the desktop adds around it: tokens on disk,
 //! "never offload", one sync loop and the state the web UI reads.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,11 +38,32 @@ pub struct Transfer {
     pub total_bytes: u64,
 }
 
-/// Outcome of the last sync of one Ring.
+/// What started a sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Trigger {
+    /// The daemon (or `watch`) just started.
+    Start,
+    /// Files changed in a watched folder.
+    Files,
+    /// The periodic timer.
+    Timer,
+    /// The user asked (web UI, CLI, folder added).
+    Manual,
+}
+
+/// How many finished syncs the activity log keeps.
+const HISTORY: usize = 200;
+
+/// Outcome of one sync of one Ring.
 #[derive(Debug, Clone, Serialize)]
-pub struct LastSync {
+pub struct SyncRun {
+    pub ring_id: String,
+    pub ring_name: String,
     /// Unix seconds when it finished.
     pub at: u64,
+    pub duration_ms: u64,
+    pub trigger: Trigger,
     pub ok: bool,
     pub error: Option<String>,
     pub route: Option<String>,
@@ -54,15 +75,23 @@ pub struct LastSync {
     pub failed: u32,
     pub remaining: u32,
     pub unavailable_folders: u32,
+    /// Bytes of the files uploaded in this sync.
+    pub uploaded_bytes: u64,
 }
 
 /// What the daemon is doing; read by the web UI.
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Activity {
-    pub syncing: bool,
+    /// Hex `ring_id` of the Ring being synced right now.
+    pub syncing: Option<String>,
     pub current: Option<Transfer>,
-    /// Keyed by hex `ring_id`.
-    pub last: BTreeMap<String, LastSync>,
+    /// Last sync per hex `ring_id`.
+    pub last: BTreeMap<String, SyncRun>,
+    /// Finished syncs, newest first.
+    pub history: VecDeque<SyncRun>,
+    /// Bytes of files finished in the sync running now.
+    #[serde(skip)]
+    run_bytes: u64,
 }
 
 pub struct App {
@@ -147,7 +176,9 @@ impl App {
     pub fn forget(&self, ring: &RingInfo) -> Result<()> {
         self.moon.forget_ring_by_id(ring.ring_id.clone())?;
         self.tokens.remove(&ring.ring_id)?;
-        self.activity_lock().last.remove(&ring.ring_id);
+        let mut a = self.activity_lock();
+        a.last.remove(&ring.ring_id);
+        a.history.retain(|h| h.ring_id != ring.ring_id);
         Ok(())
     }
 
@@ -173,50 +204,55 @@ impl App {
     }
 
     /// One sync of one Ring; the outcome is also kept for the web UI.
-    pub fn sync(&self, r: &RingInfo) -> Result<SyncReport> {
+    pub fn sync(&self, r: &RingInfo, trigger: Trigger) -> Result<SyncReport> {
         let started = Instant::now();
-        self.activity_lock().syncing = true;
-        let res = self.sync_inner(r);
-        let (route, outcome) = match res {
+        {
+            let mut a = self.activity_lock();
+            a.syncing = Some(r.ring_id.clone());
+            a.current = None;
+            a.run_bytes = 0;
+        }
+        let (route, outcome) = match self.sync_inner(r) {
             Ok((route, rep)) => (Some(route), Ok(rep)),
             Err(e) => (None, Err(e)),
         };
-        let last = match &outcome {
-            Ok(rep) => LastSync {
-                at: now_secs(),
-                ok: rep.outbox.failed == 0,
-                error: None,
-                route: route.map(|r| format!("{r:?}").to_lowercase()),
-                new_files: rep.scan.new_files,
-                changed: rep.scan.changed,
-                gone: rep.scan.gone,
-                uploaded: rep.outbox.uploaded,
-                deduplicated: rep.outbox.deduplicated,
-                failed: rep.outbox.failed,
-                remaining: rep.outbox.remaining,
-                unavailable_folders: rep.scan.unavailable_folders,
-            },
-            Err(e) => LastSync {
-                at: now_secs(),
-                ok: false,
-                error: Some(e.to_string()),
-                route: None,
-                new_files: 0,
-                changed: 0,
-                gone: 0,
-                uploaded: 0,
-                deduplicated: 0,
-                failed: 0,
-                remaining: 0,
-                unavailable_folders: 0,
-            },
+        let mut a = self.activity_lock();
+        let mut run = SyncRun {
+            ring_id: r.ring_id.clone(),
+            ring_name: r.name.clone(),
+            at: now_secs(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            trigger,
+            ok: outcome.is_ok(),
+            error: outcome.as_ref().err().map(|e| e.to_string()),
+            route: route.map(|r| format!("{r:?}").to_lowercase()),
+            new_files: 0,
+            changed: 0,
+            gone: 0,
+            uploaded: 0,
+            deduplicated: 0,
+            failed: 0,
+            remaining: 0,
+            unavailable_folders: 0,
+            uploaded_bytes: a.run_bytes,
         };
-        {
-            let mut a = self.activity_lock();
-            a.syncing = false;
-            a.current = None;
-            a.last.insert(r.ring_id.clone(), last);
+        if let Ok(rep) = &outcome {
+            run.ok = rep.outbox.failed == 0;
+            run.new_files = rep.scan.new_files;
+            run.changed = rep.scan.changed;
+            run.gone = rep.scan.gone;
+            run.uploaded = rep.outbox.uploaded;
+            run.deduplicated = rep.outbox.deduplicated;
+            run.failed = rep.outbox.failed;
+            run.remaining = rep.outbox.remaining;
+            run.unavailable_folders = rep.scan.unavailable_folders;
         }
+        a.syncing = None;
+        a.current = None;
+        a.last.insert(r.ring_id.clone(), run.clone());
+        a.history.push_front(run);
+        a.history.truncate(HISTORY);
+        drop(a);
         let rep = outcome?;
         if self.verbose {
             println!(
@@ -256,11 +292,11 @@ impl App {
         Ok((route, rep))
     }
 
-    pub fn sync_all(&self) {
+    pub fn sync_all(&self, trigger: Trigger) {
         match self.moon.rings() {
             Ok(rings) => {
                 for r in &rings {
-                    if let Err(e) = self.sync(r) {
+                    if let Err(e) = self.sync(r, trigger) {
                         eprintln!("{}: {e}", r.name);
                     }
                 }
@@ -297,6 +333,7 @@ impl App {
             }
         })?;
         let mut watching = BTreeSet::new();
+        let mut trigger = Trigger::Start;
         loop {
             // Pick up folders added or removed since the last round.
             let want = self.watched_dirs();
@@ -310,7 +347,7 @@ impl App {
             }
             watching = want;
 
-            self.sync_all();
+            self.sync_all(trigger);
             // Changes made while syncing are already uploaded or will be seen
             // by the next scan; only an explicit request forces another round.
             let mut again = false;
@@ -318,13 +355,16 @@ impl App {
                 again |= w == Wake::Now;
             }
             if again {
+                trigger = Trigger::Manual;
                 continue;
             }
 
-            match wake.recv_timeout(interval) {
-                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            trigger = match wake.recv_timeout(interval) {
+                Ok(Wake::Files) => Trigger::Files,
+                Ok(Wake::Now) => Trigger::Manual,
+                Err(RecvTimeoutError::Timeout) => Trigger::Timer,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            }
+            };
         }
     }
 }
@@ -340,10 +380,11 @@ impl TransferListener for Progress {
         if self.print && sent_bytes == total_bytes {
             println!("  ↑ {ring_path} ({})", human(total_bytes));
         }
-        self.activity
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .current = Some(Transfer {
+        let mut a = self.activity.lock().unwrap_or_else(|p| p.into_inner());
+        if sent_bytes == total_bytes {
+            a.run_bytes += total_bytes;
+        }
+        a.current = Some(Transfer {
             ring_path,
             sent_bytes,
             total_bytes,
@@ -405,6 +446,6 @@ pub(crate) mod tests {
         let (_d, app) = temp_app();
         assert!(app.pick_ring(None).is_err());
         assert!(app.watched_dirs().is_empty());
-        assert!(!app.activity().syncing);
+        assert!(app.activity().syncing.is_none());
     }
 }

@@ -1,0 +1,803 @@
+// B-Ring desktop UI. Talks only to the local bring-moon daemon; the daemon
+// does the pairing, scanning and uploads. One page, hash routes:
+//   #/ring/<id>   one Ring (folders, overview, recent syncs, forget)
+//   #/activity    syncs of all Rings
+//   #/pair        pair a new Ring
+//   #/settings    theme, about
+// Wide screens get the sidebar shell; below 900px the sidebar becomes a
+// horizontal bar of Ring tabs, as in the Android app.
+
+import { init, toast, confirmDialog, setFieldError } from "./vendor/the-mechanics/the-mechanics.js";
+
+/* ---------- Small helpers -------------------------------------------- */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const PATHS = {
+  ring: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  activity: "M1 8h3l2-5 4 10 2-5h3",
+  plus: "M8 2.5v11M2.5 8h11",
+  settings: "M2 4h7M12 4h2M2 8h2M7 8h7M2 12h9M14 12h0M9 2.5v3M4 6.5v3M11 10.5v3",
+  folder: "M1.5 3h5l1.5 1.5h6.5v9h-13z",
+  trash: "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4",
+  refresh: "M13 3v3.5H9.5M12.6 6.5A5 5 0 1 0 13 9",
+  edit: "M10.5 2.5l3 3L6 13H3v-3zM9 4l3 3",
+  arrowRight: "M3 8h10M9 4l4 4-4 4",
+  chevronRight: "M6 3.5l4.5 4.5L6 12.5",
+  chevronLeft: "M10 3.5L5.5 8l4.5 4.5",
+  up: "M8 13V3M4 7l4-4 4 4",
+  home: "M2 7.5L8 2l6 5.5M3.5 6.5v7h9v-7",
+  copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3",
+  check: "M3 8.5l3 3 7-7",
+};
+const icon = (name, cls = "") =>
+  `<svg class="tm-icon ${cls}" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="${PATHS[name] || PATHS.ring}"/></svg>`;
+
+function bytes(n) {
+  if (!n) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${u[i]}`;
+}
+const num = (n) => new Intl.NumberFormat().format(n);
+const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
+
+function ago(secs) {
+  if (!secs) return "never";
+  const d = Math.max(0, Date.now() / 1000 - secs);
+  if (d < 45) return "just now";
+  if (d < 3600) return `${Math.round(d / 60)} min ago`;
+  if (d < 86400) return `${Math.round(d / 3600)} h ago`;
+  return new Date(secs * 1000).toLocaleDateString();
+}
+function clock(secs) {
+  const t = new Date(secs * 1000);
+  const today = new Date().toDateString() === t.toDateString();
+  const hm = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return today ? `Today ${hm}` : `${t.toLocaleDateString()} ${hm}`;
+}
+const dur = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min`);
+const mark = (state) => `<span class="tm-mark" data-state="${state}" aria-hidden="true"></span>`;
+const status = (state, label, sm = false) => `<span class="tm-status${sm ? " tm-status--sm" : ""}">${mark(state)}${esc(label)}</span>`;
+const tilde = (p) => {
+  const h = state.status?.home;
+  return h && (p === h || p.startsWith(h + "/")) ? "~" + p.slice(h.length) : p;
+};
+const basename = (p) => p.replace(/\/+$/, "").split("/").pop() || p;
+
+/* ---------- API ------------------------------------------------------- */
+
+class ApiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+async function api(method, path, body) {
+  const opt = { method, headers: {}, credentials: "same-origin" };
+  if (body !== undefined) {
+    opt.headers["Content-Type"] = "application/json";
+    opt.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, opt);
+  } catch {
+    throw new ApiError(0, "The bring-moon daemon is not running.");
+  }
+  if (res.status === 401) {
+    session(false);
+    throw new ApiError(401, "Session expired.");
+  }
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  if (!res.ok) throw new ApiError(res.status, data?.error || text || res.statusText);
+  return data;
+}
+
+/* ---------- State ----------------------------------------------------- */
+
+const state = {
+  status: null,      // GET /api/status
+  history: [],       // GET /api/activity
+  historyAt: -1,     // newest last_sync.at the history was fetched for
+  offline: false,
+  lastStatusJson: "",
+};
+
+let view = null;      // { name, ring, render(), poll? }
+let pollTimer = 0;
+
+function ringById(id) {
+  return state.status?.rings.find((r) => r.ring_id === id);
+}
+
+function ringState(r) {
+  const s = state.status;
+  if (!r.has_token) return { mark: "error", label: "Pair again", tone: "danger" };
+  if (s.syncing === r.ring_id) return { mark: "active", label: "Syncing", tone: "info" };
+  const last = r.last_sync;
+  if (last && !last.ok) return { mark: "error", label: last.error ? "Unreachable" : "Failed", tone: "danger" };
+  if (r.queued_files > 0) return { mark: "pending", label: `${num(r.queued_files)} queued`, tone: "pending" };
+  if (!r.folders.length) return { mark: "none", label: "No folders", tone: "neutral" };
+  if (last) return { mark: "complete", label: "Up to date", tone: "success" };
+  return { mark: "pending", label: "Waiting", tone: "neutral" };
+}
+
+/* ---------- Session / offline screens --------------------------------- */
+
+function session(ok) {
+  if (ok) return;
+  stopPoll();
+  $("#nav").innerHTML = "";
+  $("#top-status").innerHTML = "";
+  $("#main").innerHTML = `<div class="bm-page bm-narrow"><div class="tm-state tm-state--warning" role="alert">
+    <div class="tm-state__icon">${icon("ring")}</div>
+    <h1 class="tm-state__title">Open B-Ring from the daemon</h1>
+    <p class="tm-state__body">This page needs the link printed by <code class="tm-code">bring-moon open</code>.
+    The link changes every time the daemon starts.</p></div></div>`;
+}
+
+function offline(on) {
+  if (state.offline === on) return;
+  state.offline = on;
+  document.body.classList.toggle("bm-offline", on);
+  if (on) {
+    $("#top-status").innerHTML = `<span class="tm-badge tm-badge--danger">Daemon offline</span>`;
+    toast({ tone: "danger", title: "Lost the daemon", body: "bring-moon is not answering. Start it with “bring-moon serve” or “systemctl --user start bring-moon”." });
+  }
+}
+
+/* ---------- Polling --------------------------------------------------- */
+
+async function refresh() {
+  let s;
+  try {
+    s = await api("GET", "/api/status");
+  } catch (e) {
+    if (e.status === 0) offline(true);
+    return false;
+  }
+  offline(false);
+  const json = JSON.stringify(s);
+  const changed = json !== state.lastStatusJson;
+  state.status = s;
+  state.lastStatusJson = json;
+  const newest = Math.max(0, ...s.rings.map((r) => r.last_sync?.at || 0));
+  if (newest !== state.historyAt) {
+    try {
+      state.history = await api("GET", "/api/activity");
+      state.historyAt = newest;
+    } catch { /* keep the old list */ }
+  }
+  if (changed) {
+    renderChrome();
+    view?.update?.();
+  }
+  return true;
+}
+
+function schedule() {
+  clearTimeout(pollTimer);
+  const fast = state.status?.syncing || state.offline;
+  pollTimer = setTimeout(async () => {
+    if (!document.hidden) await refresh();
+    schedule();
+  }, fast ? 1000 : 3000);
+}
+function stopPoll() { clearTimeout(pollTimer); pollTimer = -1; }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && pollTimer !== -1) refresh(); });
+
+/* ---------- Chrome: host, nav, top status ----------------------------- */
+
+function renderChrome() {
+  const s = state.status;
+  $("#host").textContent = s.hostname;
+  const route = location.hash;
+  const navItem = (href, ic, label, extra = "") => {
+    const current = route === href || (href !== "#/" && route.startsWith(href + "/"));
+    return `<li><a class="tm-nav__item" href="${href}" ${current ? 'aria-current="page"' : ""} data-tm-tip="${esc(label)}" data-tm-tip-collapsed>${ic}<span class="tm-nav__label">${esc(label)}</span>${extra}</a></li>`;
+  };
+  const rings = s.rings.map((r) => {
+    const st = ringState(r);
+    return navItem(`#/ring/${r.ring_id}`, mark(st.mark), r.name);
+  });
+  $("#nav").innerHTML = `
+    <div class="tm-nav__group">
+      <div class="tm-nav__section tm-label bm-hide-sm">Rings</div>
+      <ul class="tm-nav">${rings.join("")}${navItem("#/pair", icon("plus"), s.rings.length ? "Add Ring" : "Pair a Ring")}</ul>
+    </div>
+    <div class="tm-nav__group">
+      <div class="tm-nav__section tm-label bm-hide-sm">Daemon</div>
+      <ul class="tm-nav">${navItem("#/activity", icon("activity"), "Activity")}${navItem("#/settings", icon("settings"), "Settings")}</ul>
+    </div>
+    <p class="tm-meta bm-version" data-tm-desktop-only>bring-moon ${esc(s.version)}</p>`;
+
+  let top = "";
+  if (s.syncing) {
+    const r = ringById(s.syncing);
+    top = `<span class="tm-badge tm-badge--info">Syncing${r ? ` ${esc(r.name)}` : ""}</span>`;
+  } else if (s.rings.some((r) => !r.has_token || (r.last_sync && !r.last_sync.ok))) {
+    top = `<span class="tm-badge tm-badge--danger">Attention</span>`;
+  }
+  $("#top-status").innerHTML = top;
+  $("#sync-all").disabled = !s.rings.length || !!s.syncing;
+}
+
+/* ---------- Router ---------------------------------------------------- */
+
+function route() {
+  const s = state.status;
+  const h = location.hash;
+  let m;
+  let next;
+  if ((m = h.match(/^#\/ring\/([0-9a-f]+)$/)) && ringById(m[1])) next = ringView(m[1]);
+  else if (h === "#/activity") next = activityView();
+  else if (h === "#/pair") next = pairView();
+  else if (h === "#/settings") next = settingsView();
+  else {
+    location.replace(s.rings.length ? `#/ring/${s.rings[0].ring_id}` : "#/pair");
+    return;
+  }
+  view?.leave?.();
+  view = next;
+  const main = $("#main");
+  main.innerHTML = "";
+  view.mount(main);
+  renderChrome();
+  if (!route.first) main.focus({ preventScroll: true });
+  route.first = false;
+  window.scrollTo(0, 0);
+}
+route.first = true;
+window.addEventListener("hashchange", () => { if (state.status) route(); });
+
+/* Re-renders `root`; the focused control (by data-act / data-id) keeps focus. */
+function replaceKeepingFocus(root, html) {
+  const a = document.activeElement;
+  const key = root.contains(a) && a.dataset.act ? `[data-act="${a.dataset.act}"]${a.dataset.id ? `[data-id="${a.dataset.id}"]` : ""}` : null;
+  root.innerHTML = html;
+  if (key) $(key, root)?.focus({ preventScroll: true });
+}
+
+/* ---------- Ring view ------------------------------------------------- */
+
+function ringView(ringId) {
+  let root;
+  let lastHtml = "";
+  const update = () => {
+    const r = ringById(ringId);
+    if (!r) { location.hash = "#/"; return; }
+    const html = ringHtml(r);
+    if (html === lastHtml) return;
+    lastHtml = html;
+    replaceKeepingFocus(root, html);
+  };
+  return {
+    mount(main) {
+      root = document.createElement("div");
+      root.className = "bm-page";
+      main.append(root);
+      root.addEventListener("click", (e) => onRingClick(e, ringId));
+      update();
+    },
+    update,
+  };
+}
+
+function ringHtml(r) {
+  const s = state.status;
+  const st = ringState(r);
+  const last = r.last_sync;
+  const syncingThis = s.syncing === r.ring_id;
+  const cur = syncingThis ? s.current : null;
+
+  const alerts = [];
+  if (!r.has_token) {
+    alerts.push(`<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body"><div class="tm-alert__title">This device has no token for ${esc(r.name)}</div>
+      The token file lost it. Forget this Ring below and pair again.</div></div>`);
+  }
+  if (last && !last.ok && !syncingThis) {
+    const why = last.error
+      ? esc(last.error)
+      : `${plural(last.failed, "file", "files")} failed to upload; they will be retried.`;
+    alerts.push(`<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body"><div class="tm-alert__title">Last sync failed · ${esc(clock(last.at))}</div>${why}</div></div>`);
+  }
+  if (last?.unavailable_folders) {
+    alerts.push(`<div class="tm-alert tm-alert--warning" role="status"><div class="tm-alert__body"><div class="tm-alert__title">${plural(last.unavailable_folders, "watched folder is", "watched folders are")} missing or unreadable</div>
+      Files from it stay on the Ring; nothing is deleted.</div></div>`);
+  }
+
+  const transfer = cur
+    ? `<section class="tm-panel bm-transfer" aria-label="Upload in progress"><div class="tm-panel__body">
+        <div class="bm-transfer__head"><span class="tm-truncate tm-mono" data-tm-tip="${esc(cur.ring_path)}">${esc(cur.ring_path)}</span>
+        <span class="tm-num tm-meta">${bytes(cur.sent_bytes)} / ${bytes(cur.total_bytes)}</span></div>
+        <progress class="tm-progress" max="${cur.total_bytes || 1}" value="${cur.sent_bytes}" aria-label="Upload progress"></progress>
+      </div></section>`
+    : syncingThis
+      ? `<section class="tm-panel bm-transfer" aria-label="Sync in progress"><div class="tm-panel__body"><span class="tm-status">${mark("active")}Scanning folders and talking to the Ring…</span><progress class="tm-progress" aria-label="Sync in progress"></progress></div></section>`
+      : "";
+
+  const route = r.route === "wan" ? "WAN" : "LAN";
+  const kpis = `<section class="tm-kpi-strip bm-kpis" aria-label="${esc(r.name)} in numbers">
+    <div class="tm-kpi"><div class="tm-kpi__label">Queued</div><div class="tm-kpi__value tm-num">${num(r.queued_files)}</div><div class="tm-kpi__foot">${bytes(r.queued_bytes)}</div></div>
+    <div class="tm-kpi"><div class="tm-kpi__label">Uploaded</div><div class="tm-kpi__value tm-num">${num(r.transferred_files)}</div><div class="tm-kpi__foot">${bytes(r.transferred_bytes)} total</div></div>
+    <div class="tm-kpi"><div class="tm-kpi__label">Folders</div><div class="tm-kpi__value tm-num">${num(r.folders.length)}</div><div class="tm-kpi__foot">watched</div></div>
+    <div class="tm-kpi"><div class="tm-kpi__label">Last sync</div><div class="tm-kpi__value bm-kpi-text">${esc(last ? ago(last.at) : "never")}</div><div class="tm-kpi__foot">${last?.route ? esc(last.route.toUpperCase()) : "—"}</div></div>
+  </section>`;
+
+  const folders = r.folders.length
+    ? `<ul class="tm-list bm-folders">${r.folders.map((f) => `<li class="tm-row bm-folder">
+        <span class="bm-folder__icon">${icon("folder")}</span>
+        <span class="bm-folder__text"><span class="tm-truncate bm-folder__local" data-tm-tip="${esc(f.local_dir)}">${esc(tilde(f.local_dir))}</span>
+          <span class="tm-meta tm-truncate">${icon("arrowRight", "tm-icon--sm")} ${esc(f.ring_folder)}</span></span>
+        <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-act="remove-folder" data-id="${f.id}" data-dir="${esc(f.local_dir)}" aria-label="Stop watching ${esc(basename(f.local_dir))}" data-tm-tip="Stop watching">${icon("trash")}</button>
+      </li>`).join("")}</ul>`
+    : `<div class="tm-state"><div class="tm-state__icon">${icon("folder")}</div><h3 class="tm-state__title">No watched folders</h3>
+        <p class="tm-state__body">Add a folder and its files go to ${esc(r.name)} under <span class="tm-mono">${esc(r.device_slug)}/</span>. Local files are never deleted.</p></div>`;
+
+  const runs = state.history.filter((h) => h.ring_id === r.ring_id).slice(0, 6);
+  const recent = runs.length
+    ? `<ul class="tm-list">${runs.map((h) => runRow(h)).join("")}</ul>`
+    : `<p class="tm-meta bm-pad">No syncs since the daemon started.</p>`;
+
+  return `
+  <header class="tm-page-head">
+    <div class="tm-page-head__text">
+      <div class="tm-eyebrow">Ring</div>
+      <h1 class="tm-page-title">${esc(r.name)}</h1>
+      <p class="tm-meta-row">${status(st.mark, st.label)}<span>${route}</span><span class="tm-mono">${esc(r.device_slug)}/</span></p>
+    </div>
+    <div class="bm-actions">
+      <button class="tm-btn tm-btn--outline" type="button" data-act="sync" ${s.syncing ? "disabled" : ""}>${icon("refresh", "tm-icon--sm")}Sync now</button>
+      <button class="tm-btn tm-btn--primary" type="button" data-act="add-folder" ${r.has_token ? "" : "disabled"}>${icon("plus", "tm-icon--sm")}Add folder</button>
+    </div>
+  </header>
+  ${alerts.join("")}
+  ${transfer}
+  ${kpis}
+  <div class="bm-grid">
+    <section class="tm-panel bm-span" aria-labelledby="h-folders">
+      <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-folders">Watched folders</h2><span class="tm-panel__meta">${plural(r.folders.length, "folder", "folders")}</span></header>
+      <div class="tm-panel__body tm-panel__body--flush">${folders}</div>
+    </section>
+    <section class="tm-panel" aria-labelledby="h-recent">
+      <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-recent">Recent syncs</h2><a class="tm-panel__meta" href="#/activity">All activity</a></header>
+      <div class="tm-panel__body tm-panel__body--flush">${recent}</div>
+    </section>
+    <section class="tm-panel" aria-labelledby="h-overview">
+      <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-overview">Overview</h2></header>
+      <div class="tm-panel__body">
+        <dl class="bm-kv">
+          <dt>Name here</dt><dd><span>${esc(r.name)}</span><button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-act="rename-ring" aria-label="Rename this Ring" data-tm-tip="Rename (only on this computer)">${icon("edit")}</button></dd>
+          <dt>Folder on Ring</dt><dd><span class="tm-mono">${esc(r.device_slug)}/</span><button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-act="rename-device" aria-label="Rename this computer on the Ring" data-tm-tip="Rename this computer on the Ring">${icon("edit")}</button></dd>
+          <dt>LAN</dt><dd class="tm-mono tm-wrap-anywhere">${esc(r.lan_url)}</dd>
+          <dt>WAN</dt><dd class="tm-mono tm-wrap-anywhere">${r.wan_url ? esc(r.wan_url) : '<span class="tm-muted">none</span>'}</dd>
+          <dt>Route</dt><dd>${route}</dd>
+          <dt>Ring ID</dt><dd class="tm-mono" data-tm-tip="${esc(r.ring_id)}">${esc(r.ring_id.slice(0, 16))}…</dd>
+          <dt>TLS key</dt><dd class="tm-mono" data-tm-tip="SHA-256 of the Ring's certificate, pinned at pairing">${esc(r.tls_cert_sha256.slice(0, 16))}…</dd>
+          <dt>Local copies</dt><dd>Always kept</dd>
+        </dl>
+      </div>
+    </section>
+    <section class="tm-panel bm-span" aria-labelledby="h-danger">
+      <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-danger">Pairing</h2></header>
+      <div class="tm-panel__body tm-danger-zone">
+        <p>Forget ${esc(r.name)} on this computer. Files already on the Ring stay there; watched folders for it are dropped.</p>
+        <button class="tm-btn tm-btn--danger-outline" type="button" data-act="forget">${icon("trash", "tm-icon--sm")}Forget Ring</button>
+      </div>
+    </section>
+  </div>`;
+}
+
+const TRIGGER = { start: "Start", files: "Files changed", timer: "Timer", manual: "Manual" };
+
+function runSummary(h) {
+  if (h.error) return h.error;
+  const parts = [];
+  if (h.uploaded) parts.push(`${plural(h.uploaded, "file", "files")} up · ${bytes(h.uploaded_bytes)}`);
+  if (h.deduplicated) parts.push(`${num(h.deduplicated)} already there`);
+  if (h.failed) parts.push(`${num(h.failed)} failed`);
+  if (h.remaining) parts.push(`${num(h.remaining)} left`);
+  if (!parts.length) parts.push(h.new_files || h.changed ? "Scanned" : "No changes");
+  return parts.join(" · ");
+}
+
+/* Phone: one row per sync, with the Ring name in front. */
+const runList = (h) => runRow(h, true);
+
+function runRow(h, withRing = false) {
+  return `<li class="tm-row bm-run">
+    ${status(h.ok ? "complete" : "error", h.ok ? "OK" : "Failed", true)}
+    <span class="bm-run__text">${withRing ? `<strong class="tm-truncate">${esc(h.ring_name)}</strong>` : ""}<span class="${h.ok ? "tm-truncate" : "tm-text-danger"}">${esc(runSummary(h))}</span>
+    <span class="tm-meta">${esc(clock(h.at))} · ${esc(TRIGGER[h.trigger] || h.trigger)}${h.route ? ` · ${esc(h.route.toUpperCase())}` : ""} · ${dur(h.duration_ms)}</span></span>
+  </li>`;
+}
+
+async function onRingClick(e, ringId) {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const r = ringById(ringId);
+  if (!r) return;
+  switch (b.dataset.act) {
+    case "sync": return syncNow(b);
+    case "add-folder": return addFolder(r);
+    case "remove-folder": {
+      const ok = await confirmDialog({
+        title: "Stop watching this folder?",
+        body: `${b.dataset.dir} will no longer be uploaded to ${r.name}. Files already on the Ring stay there and nothing on this computer is deleted.`,
+        confirm: "Stop watching",
+        danger: true,
+      });
+      if (!ok) return;
+      return act(() => api("DELETE", `/api/folders/${b.dataset.id}`), "Folder removed");
+    }
+    case "rename-ring": {
+      const name = await askText({ title: "Rename Ring", label: "Name on this computer", value: r.name, hint: "Only this computer uses this name." });
+      if (name) return act(() => api("POST", `/api/rings/${r.ring_id}/rename`, { name }), "Ring renamed");
+      return;
+    }
+    case "rename-device": {
+      const name = await askText({ title: "Rename this computer", label: "Name on the Ring", value: r.device_slug, hint: "The Ring renames this computer's folder too." });
+      if (name) return act(() => api("POST", `/api/rings/${r.ring_id}/device-name`, { name }), "Renamed on the Ring");
+      return;
+    }
+    case "forget": {
+      const ok = await confirmDialog({
+        title: `Forget ${r.name}?`,
+        body: "This computer stops uploading to it and drops its watched folders. Files on the Ring stay. To use it again you need a new pairing code.",
+        confirm: "Forget Ring",
+        danger: true,
+      });
+      if (!ok) return;
+      await act(() => api("POST", `/api/rings/${r.ring_id}/forget`), `${r.name} forgotten`);
+      location.hash = "#/";
+    }
+  }
+}
+
+async function act(fn, done) {
+  try {
+    await fn();
+    if (done) toast({ tone: "success", title: done });
+  } catch (e) {
+    toast({ tone: "danger", title: "That did not work", body: e.message });
+  }
+  await refresh();
+}
+
+async function syncNow(btn) {
+  if (btn) btn.disabled = true;
+  await act(() => api("POST", "/api/sync"));
+  schedule();
+}
+
+/* ---------- Dialogs --------------------------------------------------- */
+
+function dialog(html, { wide = false } = {}) {
+  const d = document.createElement("dialog");
+  d.className = `tm-dialog${wide ? " bm-dialog--wide" : ""}`;
+  d.innerHTML = html;
+  document.body.append(d);
+  const trigger = document.activeElement;
+  d.addEventListener("close", () => {
+    d.remove();
+    if (trigger?.isConnected) trigger.focus();
+  });
+  d.addEventListener("click", (e) => { if (e.target === d) d.close("cancel"); });
+  init(d);
+  d.showModal();
+  return d;
+}
+
+function askText({ title, label, value = "", hint = "" }) {
+  return new Promise((resolve) => {
+    const d = dialog(`<form method="dialog">
+      <div class="tm-dialog__head"><h2 class="tm-dialog__title">${esc(title)}</h2>
+        <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
+      <div class="tm-dialog__body"><div class="tm-field"><label class="tm-field__label" for="ask-v">${esc(label)}</label>
+        <input class="tm-input" id="ask-v" name="v" value="${esc(value)}" required maxlength="80" autocomplete="off">
+        ${hint ? `<span class="tm-field__hint">${esc(hint)}</span>` : ""}</div></div>
+      <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Cancel</button><button class="tm-btn tm-btn--primary" value="ok">Save</button></div>
+    </form>`);
+    const input = $("#ask-v", d);
+    input.select();
+    d.addEventListener("close", () => {
+      const v = input.value.trim();
+      resolve(d.returnValue === "ok" && v && v !== value ? v : null);
+    });
+  });
+}
+
+/* Folder picker: the daemon lists directories, because a browser never
+   reveals a folder's full path. */
+async function addFolder(r) {
+  let places = [];
+  try { places = await api("GET", "/api/places"); } catch { /* none */ }
+  let listing = null;
+  let custom = false;
+  const d = dialog(`<form method="dialog" class="bm-picker">
+    <div class="tm-dialog__head"><h2 class="tm-dialog__title">Add a folder to ${esc(r.name)}</h2>
+      <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
+    <div class="tm-dialog__body">
+      <div class="bm-places" role="group" aria-label="Places">${places.map((p) => `<button type="button" class="tm-chip" data-path="${esc(p.path)}">${esc(p.label)}</button>`).join("")}</div>
+      <div class="bm-crumb"><button type="button" class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" data-up aria-label="Parent folder" data-tm-tip="Parent folder">${icon("up")}</button>
+        <input class="tm-input tm-input--sm tm-input--mono" id="pk-path" aria-label="Folder path" autocomplete="off" spellcheck="false"></div>
+      <div class="bm-dirlist" id="pk-list" aria-live="polite"></div>
+      <div class="tm-field bm-mt"><label class="tm-field__label" for="pk-ring">Folder on the Ring</label>
+        <input class="tm-input tm-input--mono" id="pk-ring" autocomplete="off" spellcheck="false">
+        <span class="tm-field__hint">Where the files land on ${esc(r.name)}. Local files are never deleted.</span></div>
+    </div>
+    <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Cancel</button>
+      <button class="tm-btn tm-btn--primary" value="ok" id="pk-ok">${icon("check", "tm-icon--sm")}Watch this folder</button></div>
+  </form>`, { wide: true });
+  const list = $("#pk-list", d);
+  const pathInput = $("#pk-path", d);
+  const ringInput = $("#pk-ring", d);
+
+  const setRingDefault = () => {
+    if (!custom && listing) ringInput.value = `${r.device_slug}/${basename(listing.path)}`;
+  };
+  ringInput.addEventListener("input", () => { custom = true; });
+
+  async function go(path) {
+    list.setAttribute("aria-busy", "true");
+    try {
+      listing = await api("GET", `/api/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`);
+      setFieldError(pathInput, "");
+    } catch (e) {
+      setFieldError(pathInput, e.message);
+      list.removeAttribute("aria-busy");
+      return;
+    }
+    pathInput.value = listing.path;
+    pathInput.scrollLeft = pathInput.scrollWidth;
+    $("[data-up]", d).disabled = !listing.parent;
+    list.innerHTML = listing.dirs.length
+      ? `<ul class="tm-list">${listing.dirs.map((x) => `<li><button type="button" class="tm-row tm-row--interactive bm-dir" data-path="${esc(x.path)}">${icon("folder")}<span class="tm-truncate">${esc(x.name)}</span>${icon("chevronRight", "tm-icon--sm bm-dir__go")}</button></li>`).join("")}</ul>
+         ${listing.truncated ? `<p class="tm-meta bm-pad">Only the first ${num(listing.dirs.length)} folders are shown; type a path above.</p>` : ""}`
+      : `<p class="tm-meta bm-pad">No subfolders. Choose this folder or go up.</p>`;
+    list.removeAttribute("aria-busy");
+    list.scrollTop = 0;
+    setRingDefault();
+  }
+
+  d.addEventListener("click", (e) => {
+    const p = e.target.closest("[data-path]");
+    if (p) go(p.dataset.path);
+    if (e.target.closest("[data-up]") && listing?.parent) go(listing.parent);
+  });
+  pathInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); go(pathInput.value.trim()); }
+  });
+  $("#pk-ok", d).addEventListener("click", async (e) => {
+    e.preventDefault();
+    if (!listing) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api("POST", "/api/folders", { dir: listing.path, ring: r.ring_id, ring_folder: ringInput.value.trim() || null });
+      d.close("ok");
+      toast({ tone: "success", title: "Folder added", body: `${listing.path} → ${ringInput.value.trim()}. Uploading starts now.` });
+      await refresh();
+      schedule();
+    } catch (err) {
+      setFieldError(ringInput, err.message);
+      btn.disabled = false;
+    }
+  });
+  go(places.find((p) => p.label === "Pictures")?.path || null);
+}
+
+/* ---------- Activity view --------------------------------------------- */
+
+function activityView() {
+  let root;
+  let lastHtml = "";
+  const update = () => {
+    const html = activityHtml();
+    if (html === lastHtml) return;
+    lastHtml = html;
+    replaceKeepingFocus(root, html);
+  };
+  return {
+    mount(main) {
+      root = document.createElement("div");
+      root.className = "bm-page";
+      main.append(root);
+      update();
+    },
+    update,
+  };
+}
+
+function activityHtml() {
+  const s = state.status;
+  const h = state.history;
+  const queued = s.rings.reduce((a, r) => a + r.queued_files, 0);
+  const queuedB = s.rings.reduce((a, r) => a + r.queued_bytes, 0);
+  const up = h.reduce((a, x) => a + x.uploaded, 0);
+  const upB = h.reduce((a, x) => a + x.uploaded_bytes, 0);
+  const failed = h.filter((x) => !x.ok).length;
+  const lastAt = Math.max(0, ...h.map((x) => x.at));
+  const rows = h.map((x) => `<tr>
+      <td>${status(x.ok ? "complete" : "error", x.ok ? "OK" : "Failed", true)}</td>
+      <td class="tm-table__primary">${esc(x.ring_name)}</td>
+      <td class="${x.ok ? "" : "tm-text-danger"}">${esc(runSummary(x))}</td>
+      <td>${esc(TRIGGER[x.trigger] || x.trigger)}</td>
+      <td>${x.route ? esc(x.route.toUpperCase()) : "—"}</td>
+      <td class="tm-col-num tm-num">${dur(x.duration_ms)}</td>
+      <td class="tm-col-num tm-num">${esc(clock(x.at))}</td>
+    </tr>`).join("");
+  return `
+  <header class="tm-page-head"><div class="tm-page-head__text"><div class="tm-eyebrow">All Rings</div><h1 class="tm-page-title">Activity</h1>
+    <p class="tm-meta-row"><span>Since the daemon started</span><span>Watches folders and syncs every 15 min</span></p></div></header>
+  <section class="tm-kpi-strip bm-kpis" aria-label="All Rings in numbers">
+    <div class="tm-kpi"><div class="tm-kpi__label">Queued</div><div class="tm-kpi__value tm-num">${num(queued)}</div><div class="tm-kpi__foot">${bytes(queuedB)}</div></div>
+    <div class="tm-kpi"><div class="tm-kpi__label">Uploaded</div><div class="tm-kpi__value tm-num">${num(up)}</div><div class="tm-kpi__foot">${bytes(upB)}</div></div>
+    <div class="tm-kpi"><div class="tm-kpi__label">Failed syncs</div><div class="tm-kpi__value tm-num ${failed ? "tm-text-danger" : ""}">${num(failed)}</div><div class="tm-kpi__foot">of ${num(h.length)}</div></div>
+    <div class="tm-kpi"><div class="tm-kpi__label">Last check</div><div class="tm-kpi__value bm-kpi-text">${esc(lastAt ? ago(lastAt) : "never")}</div><div class="tm-kpi__foot">${lastAt ? esc(clock(lastAt)) : "—"}</div></div>
+  </section>
+  <section class="tm-panel" aria-labelledby="h-syncs">
+    <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-syncs">Syncs</h2><span class="tm-panel__meta">newest first · last ${num(h.length)}</span></header>
+    <div class="tm-panel__body tm-panel__body--flush">${
+      h.length
+        ? `<div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table bm-wide-only"><thead><tr><th>Result</th><th>Ring</th><th>What happened</th><th>Trigger</th><th>Route</th><th class="tm-col-num">Took</th><th class="tm-col-num">When</th></tr></thead><tbody>${rows}</tbody></table></div><ul class="tm-list bm-narrow-only">${h.map(runList).join("")}</ul>`
+        : `<div class="tm-state"><div class="tm-state__icon">${icon("activity")}</div><h3 class="tm-state__title">No syncs yet</h3><p class="tm-state__body">${s.rings.length ? "The first sync runs right after the daemon starts." : "Pair a Ring first."}</p></div>`
+    }</div>
+  </section>`;
+}
+
+/* ---------- Pair view ------------------------------------------------- */
+
+function pairView() {
+  let cancelled = false;
+  let pairing = false;
+  return {
+    mount(main) {
+      const s = state.status;
+      const root = document.createElement("div");
+      root.className = "bm-page bm-narrow";
+      root.innerHTML = `
+      <header class="tm-page-head"><div class="tm-page-head__text"><div class="tm-eyebrow">${s.rings.length ? "Add Ring" : "Welcome"}</div><h1 class="tm-page-title">Pair with a Ring</h1>
+        <p class="tm-meta-row"><span>Create a pairing code in the Ring's web panel or with <span class="tm-mono">bring pair</span>.</span></p></div></header>
+      <form class="tm-panel" id="pair-form" novalidate>
+        <div class="tm-panel__body bm-stack">
+          <h2 class="tm-label">1. Pairing code</h2>
+          <div class="tm-field"><label class="tm-field__label" for="pair-code">Pairing code</label>
+            <textarea class="tm-textarea tm-input--mono" id="pair-code" rows="3" required autocomplete="off" spellcheck="false" placeholder="bring1:…"></textarea>
+            <span class="tm-field__hint">Paste the whole code; it holds the Ring's address and a one-time secret.</span></div>
+          <h2 class="tm-label">2. Names</h2>
+          <div class="tm-field"><label class="tm-field__label" for="pair-device">This computer on the Ring</label>
+            <input class="tm-input" id="pair-device" placeholder="${esc(s.hostname)}" maxlength="80" autocomplete="off">
+            <span class="tm-field__hint">Its files go to a folder with this name. Empty = ${esc(s.hostname)}.</span></div>
+          <div class="tm-field"><label class="tm-field__label" for="pair-ring">Ring name on this computer</label>
+            <input class="tm-input" id="pair-ring" placeholder="As the Ring calls itself" maxlength="80" autocomplete="off"></div>
+        </div>
+        <div class="tm-panel__foot bm-foot"><button class="tm-btn tm-btn--primary" id="pair-go" type="submit">Pair</button></div>
+      </form>
+      <section class="tm-panel" id="pair-sas" hidden aria-live="polite"></section>`;
+      main.append(root);
+      const form = $("#pair-form", root);
+      const sasBox = $("#pair-sas", root);
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const code = $("#pair-code", root).value.trim();
+        if (!code) { setFieldError($("#pair-code", root), "Paste the pairing code."); return; }
+        setFieldError($("#pair-code", root), "");
+        const go = $("#pair-go", root);
+        go.disabled = true;
+        go.setAttribute("aria-busy", "true");
+        let sas;
+        try {
+          sas = await api("POST", "/api/pair/start", { code, name: $("#pair-device", root).value.trim() || null });
+        } catch (err) {
+          setFieldError($("#pair-code", root), err.message);
+          go.disabled = false;
+          go.removeAttribute("aria-busy");
+          return;
+        }
+        pairing = true;
+        form.hidden = true;
+        sasBox.hidden = false;
+        sasBox.innerHTML = `<header class="tm-panel__head"><h2 class="tm-panel__title">3. Compare and approve</h2><span class="tm-panel__meta tm-mono">${esc(sas.ring_url)}</span></header>
+          <div class="tm-panel__body bm-stack">
+            <p>The Ring shows a code. Approve there only if it is the same as this one:</p>
+            <p class="bm-sas tm-num" aria-label="Verification code ${esc(sas.sas.split("").join(" "))}">${esc(sas.sas)}</p>
+            <span class="tm-status" id="pair-state">${mark("active")}Waiting for approval on the Ring…</span>
+          </div>
+          <div class="tm-panel__foot bm-foot"><button class="tm-btn tm-btn--outline" type="button" id="pair-cancel">Cancel</button></div>`;
+        $("#pair-cancel", root).addEventListener("click", async () => {
+          cancelled = true;
+          pairing = false;
+          try { await api("POST", "/api/pair/cancel"); } catch { /* gone anyway */ }
+          location.hash = "#/";
+        });
+        const ringName = $("#pair-ring", root).value.trim() || null;
+        while (!cancelled) {
+          let res;
+          try {
+            res = await api("POST", "/api/pair/finish", { ring_name: ringName });
+          } catch (err) {
+            pairing = false;
+            if (cancelled) return;
+            $("#pair-state", root).outerHTML = `<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body"><div class="tm-alert__title">Pairing failed</div>${esc(err.message)}</div></div>`;
+            $("#pair-cancel", root).textContent = "Start over";
+            return;
+          }
+          if (res.state === "paired") {
+            pairing = false;
+            toast({ tone: "success", title: `Paired with ${res.name}`, body: `This computer's files go to ${res.device_slug}/ on it.` });
+            await refresh();
+            location.hash = `#/ring/${res.ring_id}`;
+            return;
+          }
+        }
+      });
+    },
+    leave() {
+      if (pairing) {
+        cancelled = true;
+        api("POST", "/api/pair/cancel").catch(() => {});
+      }
+    },
+  };
+}
+
+/* ---------- Settings view --------------------------------------------- */
+
+function settingsView() {
+  return {
+    mount(main) {
+      const s = state.status;
+      const cur = window.bmTheme.get();
+      const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"], ["coffee", "Coffee"]];
+      const root = document.createElement("div");
+      root.className = "bm-page bm-narrow";
+      root.innerHTML = `
+      <header class="tm-page-head"><div class="tm-page-head__text"><div class="tm-eyebrow">Daemon</div><h1 class="tm-page-title">Settings</h1></div></header>
+      <section class="tm-panel" aria-labelledby="h-look"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-look">Appearance</h2></header>
+        <div class="tm-panel__body"><fieldset class="tm-segmented" id="theme" aria-label="Theme"><legend class="tm-sr-only">Theme</legend>
+          ${themes.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="theme" value="${id}" ${id === cur ? "checked" : ""}>${label}</label>`).join("")}
+        </fieldset><p class="tm-meta bm-mt">Saved in this browser only.</p></div></section>
+      <section class="tm-panel" aria-labelledby="h-about"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-about">About</h2></header>
+        <div class="tm-panel__body"><dl class="bm-kv">
+          <dt>Daemon</dt><dd class="tm-mono">bring-moon ${esc(s.version)}</dd>
+          <dt>Computer</dt><dd>${esc(s.hostname)}</dd>
+          <dt>Rings</dt><dd>${num(s.rings.length)}</dd>
+          <dt>Listens on</dt><dd class="tm-mono">${esc(location.host)} (this computer only)</dd>
+          <dt>Local files</dt><dd>Never deleted or moved</dd>
+        </dl>
+        <p class="tm-meta bm-mt">The daemon does the uploads; closing this page does not stop them. A new link is needed after the daemon restarts: run <span class="tm-mono">bring-moon open</span>.</p></div></section>`;
+      main.append(root);
+      $("#theme", root).addEventListener("change", (e) => window.bmTheme.set(e.target.value));
+    },
+  };
+}
+
+/* ---------- Start ----------------------------------------------------- */
+
+$("#sync-all").addEventListener("click", (e) => syncNow(e.currentTarget));
+
+async function start() {
+  init(document);
+  for (let i = 0; ; i++) {
+    try {
+      state.status = await api("GET", "/api/status");
+      state.lastStatusJson = JSON.stringify(state.status);
+      break;
+    } catch (e) {
+      if (e.status === 401) return;
+      $("#main").innerHTML = `<div class="bm-page bm-narrow"><div class="tm-state tm-state--error" role="alert"><div class="tm-state__icon">${icon("ring")}</div>
+        <h1 class="tm-state__title">bring-moon is not answering</h1><p class="tm-state__body">${esc(e.message)} Retrying…</p></div></div>`;
+      await new Promise((r) => setTimeout(r, Math.min(10000, 1000 * (i + 1))));
+    }
+  }
+  try { state.history = await api("GET", "/api/activity"); } catch { /* empty */ }
+  state.historyAt = Math.max(0, ...state.status.rings.map((r) => r.last_sync?.at || 0));
+  route();
+  schedule();
+}
+start();

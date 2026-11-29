@@ -1,0 +1,100 @@
+/* B-Ring desktop UI: only layout glue on top of The Mechanics. Colors,
+   frames and type come from --tm-* tokens; nothing here is themed. */
+
+.bm-page { display: flex; flex-direction: column; gap: var(--tm-gap-panel); }
+.bm-page > .tm-page-head { margin-bottom: 0; }
+.bm-narrow { max-width: var(--tm-content-narrow); }
+.bm-stack { display: flex; flex-direction: column; gap: var(--tm-space-3); }
+.bm-mt { margin-top: var(--tm-space-3); }
+.bm-pad { padding: var(--tm-space-3) var(--tm-panel-pad); margin: 0; }
+.bm-foot { display: flex; justify-content: flex-end; gap: var(--tm-space-2); }
+.bm-actions { display: flex; flex-wrap: wrap; gap: var(--tm-space-2); }
+.bm-host { margin-left: var(--tm-space-1); }
+
+/* Panels side by side on wide screens; folders and pairing take the full row. */
+.bm-grid {
+  display: grid;
+  gap: var(--tm-gap-panel);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  align-items: start;
+}
+.bm-span { grid-column: 1 / -1; }
+.bm-kpi-text { font-size: var(--tm-text-xl); }
+
+.bm-transfer .tm-panel__body { display: flex; flex-direction: column; gap: var(--tm-space-2); }
+.bm-transfer__head { display: flex; justify-content: space-between; gap: var(--tm-space-3); min-width: 0; }
+.bm-transfer .tm-progress { width: 100%; }
+
+.bm-folder, .bm-run { display: flex; align-items: center; gap: var(--tm-space-3); padding-inline: var(--tm-panel-pad); min-width: 0; }
+.bm-folder { min-height: 3.25rem; }
+.bm-folder__icon { color: var(--tm-text-2); display: inline-flex; }
+.bm-folder__text, .bm-run__text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.bm-folder__local { font-family: var(--tm-font-mono); font-size: var(--tm-text-sm); }
+.bm-folder .tm-meta { display: flex; align-items: center; gap: var(--tm-space-1); }
+.bm-run { padding-block: var(--tm-space-2); align-items: flex-start; }
+.bm-run > .tm-status { flex: none; width: 4.5rem; margin-top: 2px; }
+
+.bm-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--tm-space-2) var(--tm-space-4); margin: 0; }
+.bm-kv dt { color: var(--tm-text-2); }
+.bm-kv dd { margin: 0; display: flex; align-items: center; gap: var(--tm-space-2); min-width: 0; }
+.bm-kv dd .tm-btn { margin-block: -0.25rem; }
+
+.bm-version { margin-top: auto; padding: var(--tm-space-3); }
+
+/* Pairing */
+.bm-sas {
+  margin: 0;
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-text-4xl);
+  font-weight: var(--tm-weight-bold);
+  letter-spacing: 0.2em;
+}
+
+/* Close glyph: the plus icon turned 45°. */
+.bm-x { transform: rotate(45deg); }
+
+/* Folder picker */
+.bm-dialog--wide { width: min(46rem, calc(100vw - 2rem)); }
+.bm-dialog--wide[open] { display: flex; flex-direction: column; }
+.bm-picker { display: flex; flex-direction: column; flex: 1; min-height: 0; max-height: calc(100dvh - 2rem); }
+.bm-picker .tm-dialog__body { flex: 1; display: flex; flex-direction: column; gap: var(--tm-space-3); min-height: 0; overflow: auto; }
+.bm-places { display: flex; flex-wrap: wrap; gap: var(--tm-space-1-5); }
+.bm-places .tm-chip { cursor: pointer; }
+.bm-crumb { display: flex; gap: var(--tm-space-2); align-items: center; }
+.bm-crumb > :not(.tm-btn) { flex: 1; min-width: 0; }
+.bm-crumb .tm-input { width: 100%; }
+.bm-dirlist {
+  height: min(22rem, 45dvh);
+  overflow: auto;
+  border: var(--tm-bw-1) solid var(--tm-line-2);
+  background: var(--tm-surface);
+}
+.bm-dirlist[aria-busy="true"] { opacity: 0.6; }
+.bm-dir { display: flex; align-items: center; gap: var(--tm-space-2); width: 100%; padding-inline: var(--tm-space-3); text-align: left; }
+.bm-dir .tm-truncate { flex: 1; }
+.bm-dir__go { color: var(--tm-text-3); }
+
+/* Daemon gone: everything that would act is dimmed, the badge says why. */
+.bm-offline .tm-main button { pointer-events: none; opacity: 0.5; }
+
+/* Phone: the sidebar is already a horizontal bar of Ring tabs (The Mechanics
+   shell below 900px); keep it to Ring names and icons like the Android app. */
+@media (max-width: 899px) {
+  .bm-hide-sm { display: none !important; }
+  .bm-host { display: none; }
+  .bm-actions { width: 100%; }
+  .bm-actions .tm-btn { flex: 1; }
+  .bm-sas { font-size: var(--tm-text-3xl); }
+  .bm-dialog--wide { width: 100vw; max-width: 100vw; max-height: 100dvh; margin: 0; height: 100dvh; }
+  .bm-picker { max-height: 100dvh; height: 100%; }
+  .bm-dirlist { height: auto; flex: 1; min-height: 12rem; }
+  .bm-run > .tm-status { width: auto; }
+}
+
+.bm-stack > .tm-status { align-self: flex-start; }
+#main:focus { outline: none; }
+.bm-narrow-only { display: none; }
+@media (max-width: 899px) {
+  .bm-wide-only { display: none; }
+  .bm-narrow-only { display: block; }
+}

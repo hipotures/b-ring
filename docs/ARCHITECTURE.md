@@ -611,17 +611,25 @@ any web page can reach `127.0.0.1`, every request must have:
   opens `/login?t=<token>`, which sets the cookie.
 
 Responses carry `X-Frame-Options: DENY`, `Cache-Control: no-store` and
-`Referrer-Policy: no-referrer`.
+`Referrer-Policy: no-referrer`, plus a CSP that allows only the daemon's own
+files (`default-src 'self'`, no inline scripts, `frame-ancestors 'none'`).
 
----|---|
-| Keystore token | `~/.config/bring-moon/tokens.json`, `0600` in a `0700` dir |
-| WorkManager / MediaStore triggers | `watch`: inotify (debounced) + timer (`--interval`) |
-| Unmetered-Wi-Fi check | always `true` (LAN probe first, then WAN) |
-| QR / Bluetooth / sound pairing | typed code (`bring-moon pair <code>`) |
-| Offload threshold (100 MiB default) | forced to `u64::MAX` on every start: a desktop never deletes local files |
+Further routes for the UI: `POST /api/rings/{ring}/rename` (local name),
+`POST /api/rings/{ring}/device-name` (this computer's name on the Ring),
+`GET /api/activity` (the last 200 syncs since start, newest first, each with
+its trigger: start, files, timer or manual), `GET /api/dirs?path=` and
+`GET /api/places`. A browser never reveals the full path of a folder the user
+picks, so the daemon lists folders itself for the folder picker: only
+directories, no dot-folders, no symlinks, at most 2000 per listing.
 
-Watched folders default to `<device_slug>/<basename>`. Symlinks and dot-files
-are skipped by the shared scanner, as on Android.
+**Web UI** (`crates/bring-moon/web/`, embedded into the binary by `build.rs`).
+Plain ES modules on The Mechanics (vendored CSS + behaviors from the release,
+the same version as Android's submodule), no build step. One page, hash
+routes: a Ring (status, upload progress, watched folders, recent syncs,
+overview, forget), Activity, Pair, Settings (theme: System/Light/Dark/Coffee).
+At 900 px and wider it is the sidebar shell with panels side by side; below,
+the sidebar becomes a horizontal bar of Ring tabs and panels stack, as in the
+Android app. It polls `/api/status` every 3 s (1 s while syncing).
 
 ---
 

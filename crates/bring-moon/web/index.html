@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" data-tm-manual>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>B-Ring</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/the-mechanics/fonts.css">
+<link rel="stylesheet" href="vendor/the-mechanics/the-mechanics.css">
+<link rel="stylesheet" href="app.css">
+<script src="theme.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body class="tm-root">
+<div class="tm-shell" id="shell">
+  <header class="tm-topbar">
+    <a class="tm-brand" href="#/"><span class="tm-brand__mark" aria-hidden="true">B</span><span>B-Ring</span></a>
+    <span class="bm-host tm-meta" id="host"></span>
+    <span class="tm-toolbar__spacer"></span>
+    <span id="top-status" aria-live="polite"></span>
+    <button class="tm-btn tm-btn--outline tm-btn--sm" id="sync-all" type="button" data-tm-tip="Scan watched folders and upload now">
+      <svg class="tm-icon tm-icon--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 3v3.5H9.5M12.6 6.5A5 5 0 1 0 13 9"/></svg><span class="bm-hide-sm">Sync now</span>
+    </button>
+  </header>
+  <nav class="tm-sidebar" aria-label="Rings and pages"><div class="tm-sidebar__inner" id="nav"></div></nav>
+  <main class="tm-main" id="main" tabindex="-1"></main>
+</div>
+<div class="tm-toast-region" aria-live="polite" aria-relevant="additions"></div>
+</body>
+</html>

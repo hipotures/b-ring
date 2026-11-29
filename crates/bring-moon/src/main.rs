@@ -11,6 +11,7 @@
 //! forced to "never" on each start.
 
 mod app;
+mod dirs;
 mod tokens;
 mod web;
 
@@ -179,7 +180,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let mut failed = false;
             for r in &rings {
-                if let Err(e) = app.sync(r) {
+                if let Err(e) = app.sync(r, app::Trigger::Manual) {
                     eprintln!("{}: {e}", r.name);
                     failed = true;
                 }

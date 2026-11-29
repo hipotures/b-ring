@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use axum::extract::{Path, Query, Request, State};
+use axum::http::Uri;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -27,7 +28,16 @@ use bring_uniffi::{MoonError, RingInfo, WatchedFolder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::app::{Activity, App, LastSync, Transfer, Wake, hostname};
+use crate::app::{Activity, App, SyncRun, Transfer, Wake, hostname};
+use crate::dirs;
+
+mod assets {
+    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+}
+
+/// Content security policy for every response: only this daemon's own files.
+const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
+                   frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /// Name of the session cookie.
 const COOKIE: &str = "bm";
@@ -75,6 +85,12 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/folders/{id}", delete(remove_folder))
         .route("/api/sync", post(sync_now))
         .route("/api/rings/{ring}/forget", post(forget_ring))
+        .route("/api/rings/{ring}/rename", post(rename_ring))
+        .route("/api/rings/{ring}/device-name", post(rename_device))
+        .route("/api/activity", get(activity))
+        .route("/api/dirs", get(list_dirs))
+        .route("/api/places", get(places))
+        .fallback(get(asset))
         .layer(middleware::from_fn_with_state(web.clone(), guard))
         .with_state(web)
 }
@@ -124,6 +140,10 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
         HeaderValue::from_static("no-referrer"),
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
     resp
 }
 
@@ -167,9 +187,30 @@ async fn login(State(web): State<Arc<Web>>, Query(q): Query<LoginQuery>) -> Resp
         .into_response()
 }
 
-/// Placeholder until the real UI lands: the raw status, refreshed.
-async fn index() -> Html<&'static str> {
-    Html(include_str!("index.html"))
+async fn index() -> Response {
+    serve_asset("index.html")
+}
+
+/// The UI's own files (embedded by `build.rs`).
+async fn asset(uri: Uri) -> Response {
+    serve_asset(uri.path().trim_start_matches('/'))
+}
+
+fn serve_asset(path: &str) -> Response {
+    let Some((_, bytes)) = assets::ASSETS.iter().find(|(p, _)| *p == path) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let mime = match path.rsplit_once('.').map(|(_, e)| e) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("woff2") => "font/woff2",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("ico") => "image/x-icon",
+        _ => "application/octet-stream",
+    };
+    ([(header::CONTENT_TYPE, mime)], *bytes).into_response()
 }
 
 // --- Errors -----------------------------------------------------------------
@@ -247,6 +288,10 @@ struct RingDto {
     lan_url: String,
     wan_url: Option<String>,
     device_slug: String,
+    device_id: String,
+    tls_cert_sha256: String,
+    /// Route of the last connection: `lan` or `wan`.
+    route: String,
     /// False when the token file lost this Ring's token: pair again.
     has_token: bool,
     queued_files: u64,
@@ -254,14 +299,17 @@ struct RingDto {
     transferred_files: u64,
     transferred_bytes: u64,
     folders: Vec<FolderDto>,
-    last_sync: Option<LastSync>,
+    last_sync: Option<SyncRun>,
 }
 
 #[derive(Serialize)]
 struct StatusDto {
     version: &'static str,
     hostname: String,
-    syncing: bool,
+    /// The user's home folder, to shorten paths to `~/…`.
+    home: Option<String>,
+    /// Hex `ring_id` of the Ring being synced right now.
+    syncing: Option<String>,
     current: Option<Transfer>,
     rings: Vec<RingDto>,
 }
@@ -274,7 +322,11 @@ fn ring_dto(
 ) -> Result<RingDto, ApiError> {
     let q = app.moon.queued_for(r.ring_id.clone())?;
     let folders = app.moon.watched_folders_for(r.ring_id.clone())?;
+    let route = format!("{:?}", app.moon.route_for(r.ring_id.clone())).to_lowercase();
     Ok(RingDto {
+        route,
+        device_id: r.device_id,
+        tls_cert_sha256: r.tls_cert_sha256,
         has_token: tokens.contains(&r.ring_id),
         last_sync: act.last.get(&r.ring_id).cloned(),
         queued_files: q.files,
@@ -304,6 +356,7 @@ async fn status(State(web): State<Arc<Web>>) -> ApiResult<StatusDto> {
         Ok(Json(StatusDto {
             version: env!("CARGO_PKG_VERSION"),
             hostname: hostname(),
+            home: dirs::home().map(|h| h.to_string_lossy().into_owned()),
             syncing: act.syncing,
             current: act.current,
             rings,
@@ -348,13 +401,30 @@ async fn pair_start(
     .await
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct PairFinish {
+    /// Custom name for the new Ring, set once it is paired.
+    ring_name: Option<String>,
+}
+
 /// Waits a few seconds for the approval on the Ring. `{"state":"pending"}`
 /// means "ask again".
-async fn pair_finish(State(web): State<Arc<Web>>) -> ApiResult<serde_json::Value> {
+async fn pair_finish(
+    State(web): State<Arc<Web>>,
+    Json(req): Json<PairFinish>,
+) -> ApiResult<serde_json::Value> {
     let w = web.clone();
     let paired = blocking(move || match w.app.moon.pair_finish(5) {
-        Ok(p) => {
+        Ok(mut p) => {
             w.app.finish_pairing(&p)?;
+            if let Some(name) = req
+                .ring_name
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+            {
+                p.ring = w.app.moon.rename_ring(p.ring.ring_id.clone(), name)?;
+            }
             Ok(Some(p))
         }
         Err(MoonError::PairingPending) => Ok(None),
@@ -447,6 +517,80 @@ async fn forget_ring(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Name {
+    name: String,
+}
+
+/// This device's own name for the Ring.
+async fn rename_ring(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+    Json(req): Json<Name>,
+) -> Result<StatusCode, ApiError> {
+    let app = web.app.clone();
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "the name is empty".into(),
+            ));
+        }
+        app.moon.rename_ring(r.ring_id, name.to_owned())?;
+        Ok(())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// This device's name on the Ring (renames its folder there too).
+async fn rename_device(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+    Json(req): Json<Name>,
+) -> Result<StatusCode, ApiError> {
+    let app = web.app.clone();
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "the name is empty".into(),
+            ));
+        }
+        app.moon.rename_device_for(r.ring_id, name.to_owned())?;
+        Ok(())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Finished syncs, newest first.
+async fn activity(State(web): State<Arc<Web>>) -> Json<Vec<SyncRun>> {
+    Json(web.app.activity().history.into_iter().collect())
+}
+
+#[derive(Deserialize)]
+struct DirsQuery {
+    path: Option<String>,
+}
+
+async fn list_dirs(Query(q): Query<DirsQuery>) -> ApiResult<dirs::Listing> {
+    blocking(move || {
+        dirs::list(q.path.as_deref())
+            .map(Json)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))
+    })
+    .await
+}
+
+async fn places() -> Json<Vec<dirs::Place>> {
+    Json(dirs::places())
 }
 
 #[cfg(test)]
@@ -545,7 +689,52 @@ mod tests {
             assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
             let v: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(v["rings"], json!([]));
-            assert_eq!(v["syncing"], json!(false));
+            assert_eq!(v["syncing"], json!(null));
+
+            // The UI and its files, embedded, with a strict CSP.
+            for (path, mime) in [
+                ("/", "text/html"),
+                ("/app.js", "text/javascript"),
+                ("/vendor/the-mechanics/the-mechanics.css", "text/css"),
+            ] {
+                let rq = req("GET", path)
+                    .header(header::COOKIE, "bm=secret")
+                    .body(Body::empty())
+                    .unwrap();
+                let (st, h, _) = call(&r, rq).await;
+                assert_eq!(st, StatusCode::OK, "{path}");
+                assert!(h[header::CONTENT_TYPE].to_str().unwrap().starts_with(mime));
+                assert!(
+                    h[header::CONTENT_SECURITY_POLICY]
+                        .to_str()
+                        .unwrap()
+                        .contains("default-src 'self'")
+                );
+            }
+            for path in [
+                "/nope.js",
+                "/vendor/the-mechanics/LICENSE",
+                "/vendor/the-mechanics/the-mechanics.daisyui.css",
+            ] {
+                let rq = req("GET", path)
+                    .header(header::COOKIE, "bm=secret")
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(call(&r, rq).await.0, StatusCode::NOT_FOUND, "{path}");
+            }
+
+            let rq = req("GET", "/api/activity")
+                .header(header::COOKIE, "bm=secret")
+                .body(Body::empty())
+                .unwrap();
+            let (st, _, body) = call(&r, rq).await;
+            assert_eq!((st, body.as_str()), (StatusCode::OK, "[]"));
+
+            let rq = req("GET", "/api/dirs?path=relative")
+                .header(header::COOKIE, "bm=secret")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(call(&r, rq).await.0, StatusCode::BAD_REQUEST);
         });
     }
 

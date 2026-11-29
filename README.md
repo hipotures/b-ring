@@ -89,12 +89,12 @@ install -Dm644 dist/systemd/bring-moon.service ~/.config/systemd/user/bring-moon
 systemctl --user daemon-reload && systemctl --user enable --now bring-moon
 bring-moon pair <code>        # the text code printed by `bring pair` on the Ring
 bring-moon add ~/Pictures     # --as <ring folder> for another place
-bring-moon open               # web UI (for now a live status page)
+bring-moon open               # web UI: pairing, folders, activity
 ```
 
-`bring-moon status` prints the same as the status page. Pairing and folders
-are also in the local API, for the web UI being built on it. Without the
-daemon, `bring-moon sync`
+Pairing, folders (with a folder picker), sync now and the activity log are
+in the web UI too; it works at desktop and phone widths. `bring-moon status`
+prints the state in the terminal. Without the daemon, `bring-moon sync`
 runs once and `bring-moon watch` keeps syncing; only one process syncs at a
 time.
 
