@@ -15,3 +15,8 @@
 ## Ring daemon updates & versioning
 - Use `./dist/update-ring.sh` to rebuild/reinstall `bringd` + `bring` and restart `bringd.service` safely (refuses if uploads are active unless `--force`).
 - `.githooks/pre-commit` auto-bumps `[workspace.package].version` in `Cargo.toml` and updates `Cargo.lock` offline on every commit (`git config core.hooksPath .githooks`).
+
+## Cargo builds & `target/` size
+- Run Cargo through [cargo-gc](https://github.com/leostera/cargo-gc) when it is installed: `cargo gc build`, `cargo gc test`, `cargo gc clippy …`, `cargo gc run …` instead of plain `cargo …`. Fall back to plain `cargo` if `cargo gc` is missing; do not install it yourself (`cargo install cargo-gc` from crates.io is an unrelated placeholder).
+- Why: the version bump on every commit gives every workspace crate a new unit hash, so plain `cargo` leaves a full set of stale units behind per commit (`target/` reached 16 GiB). cargo-gc removes units of versions `Cargo.lock` no longer uses.
+- Do not run `cargo gc --unused` or `cargo clean` without asking; check with `cargo gc --dry-run -v` first.
