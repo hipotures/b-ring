@@ -215,3 +215,10 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-fname__ext { flex: none; white-space: nowrap; }
 .bm-tile__icon .bm-glyph, .bm-viewer__cardicon .bm-glyph { color: var(--tm-text-2); }
 .bm-tile__icon .bm-glyph { width: clamp(1.75rem, 22%, 3rem); height: auto; aspect-ratio: 1; }
+/* Details: click a value to copy it. */
+.bm-copyval { cursor: copy; border-radius: var(--tm-radius-1); }
+.bm-copyval:hover, .bm-copyval:focus-visible { background: var(--tm-hover); }
+.bm-copyval.is-copied { background: var(--tm-success-soft); }
+#vw-info .bm-copyall { margin-top: var(--tm-space-3); }
+#vw-info .bm-copyall.is-copied { border-color: var(--tm-success); }
+#vw-media > h2 { margin-top: var(--tm-space-4); }

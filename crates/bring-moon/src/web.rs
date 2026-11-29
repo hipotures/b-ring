@@ -33,6 +33,7 @@ use crate::autostart;
 use crate::dirs;
 
 mod files;
+mod media;
 
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -102,6 +103,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/browse", get(files::browse))
         .route("/api/rings/{ring}/thumbs/{thumb}", get(files::thumb))
         .route("/api/rings/{ring}/files/{id}/content", get(files::content))
+        .route("/api/rings/{ring}/files/{id}/media", get(media::media))
         .route("/api/dirs", get(list_dirs))
         .route("/api/places", get(places))
         .route("/api/autostart", get(autostart_get).post(autostart_set))

@@ -215,20 +215,17 @@ pub(super) struct ContentQuery {
     download: Option<String>,
 }
 
-enum Source {
+#[derive(Clone)]
+pub(super) enum Source {
     Local(std::path::PathBuf),
     Ring { ring_id: String, file_id: i64 },
 }
 
-/// The whole file or the one byte range asked for.
-pub(super) async fn content(
-    State(web): State<Arc<Web>>,
-    Path((ring, id)): Path<(String, i64)>,
-    Query(q): Query<ContentQuery>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+/// The file's entry and where its bytes are: the local copy when it is
+/// intact, else the Ring.
+pub(super) async fn resolve(web: &Web, ring: String, id: i64) -> Result<(Entry, Source), ApiError> {
     let app = web.app.clone();
-    let (entry, source) = blocking(move || {
+    blocking(move || {
         let r = app.pick_ring(Some(&ring))?;
         let e = app.moon.entry(id)?;
         if e.ring_id != r.ring_id {
@@ -254,7 +251,17 @@ pub(super) async fn content(
         };
         Ok((e, source))
     })
-    .await?;
+    .await
+}
+
+/// The whole file or the one byte range asked for.
+pub(super) async fn content(
+    State(web): State<Arc<Web>>,
+    Path((ring, id)): Path<(String, i64)>,
+    Query(q): Query<ContentQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (entry, source) = resolve(&web, ring, id).await?;
 
     let size = entry.size;
     let range = match headers.get(header::RANGE).map(|v| v.to_str().unwrap_or("")) {

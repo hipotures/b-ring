@@ -911,6 +911,17 @@ function viewer(ringId, files, start, more) {
     }
   }
 
+  /* Volume and mute carry over from file to file (and across visits). */
+  function keepVolume(m) {
+    const v = Number(pref("bm-volume", "0.5"));
+    m.volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
+    m.muted = pref("bm-muted", "0") === "1";
+    m.addEventListener("volumechange", () => {
+      setPref("bm-volume", String(m.volume));
+      setPref("bm-muted", m.muted ? "1" : "0");
+    });
+  }
+
   function show() {
     stopMedia();
     const f = files[i];
@@ -935,6 +946,7 @@ function viewer(ringId, files, start, more) {
       const t = thumbUrl(ringId, f);
       stage.innerHTML = `<video class="bm-viewer__img bm-viewer__video" controls autoplay playsinline preload="metadata" ${t ? `poster="${t}"` : ""} aria-label="${esc(f.name)}"></video>`;
       const v = stage.firstElementChild;
+      keepVolume(v);
       const cannot = () => fallback(f, "This browser cannot play this video (format or codec). Download to watch it.");
       v.addEventListener("error", cannot, { once: true });
       // Some codecs (e.g. HEVC in Firefox) load with sound but no picture.
@@ -944,6 +956,7 @@ function viewer(ringId, files, start, more) {
       stage.innerHTML = `<div class="bm-viewer__card"><span class="bm-viewer__cardicon">${filePlaceholder(f, "tm-icon--lg")}</span>
         <audio controls autoplay preload="metadata" aria-label="${esc(f.name)}"></audio></div>`;
       const a = $("audio", stage);
+      keepVolume(a);
       a.addEventListener("error", () => fallback(f, "This browser cannot play this audio file. Download to listen."), { once: true });
       a.src = contentUrl(ringId, f);
     } else {
@@ -965,16 +978,79 @@ function viewer(ringId, files, start, more) {
 
   function renderInfo(f) {
     $("#vw-info", d).innerHTML = `<h2 class="tm-label">Details</h2><dl class="bm-kv bm-kv--stack">
-      <dt>Name</dt><dd class="tm-wrap-anywhere">${esc(f.name)}</dd>
-      <dt>On the Ring</dt><dd class="tm-mono tm-wrap-anywhere">${esc(f.ring_path)}</dd>
+      <dt>Name</dt><dd class="tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(f.name)}</span></dd>
+      <dt>On the Ring</dt><dd class="tm-mono tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(f.ring_path)}</span></dd>
       <dt>Size</dt><dd class="tm-num">${bytes(f.size)} (${num(f.size)} B)</dd>
       <dt>Modified</dt><dd>${esc(new Date(f.mtime * 1000).toLocaleString())}</dd>
       <dt>Type</dt><dd class="tm-mono">${esc(f.mime || "unknown")}</dd>
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
-      <dt>On this computer</dt><dd class="tm-mono tm-wrap-anywhere">${f.local_path ? esc(tilde(f.local_path)) : '<span class="tm-muted">no copy</span>'}</dd>
+      <dt>On this computer</dt><dd class="tm-mono tm-wrap-anywhere">${f.local_path ? `<span class="bm-copyval" role="button" tabindex="0" title="Copy" data-copy="${esc(f.local_path)}">${esc(tilde(f.local_path))}</span>` : '<span class="tm-muted">no copy</span>'}</dd>
       ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
-    </dl>`;
+    </dl><div id="vw-media"></div>`;
+    if (!$("#vw-info", d).hidden) loadMedia(f);
   }
+
+  /* Codec, resolution, duration… from ffprobe, fetched only while Details
+     is open; kept per file for this viewer. */
+  const mediaCache = new Map();
+  async function loadMedia(f) {
+    const box = $("#vw-media", d);
+    if (!box || box.dataset.id === String(f.id)) return;
+    box.dataset.id = String(f.id);
+    const k = kind(f);
+    if (k === "file") { box.innerHTML = copyBar(); return; }
+    box.innerHTML = `<p class="tm-meta">Reading ${k} details…</p>`;
+    let m = mediaCache.get(f.id);
+    if (!m) {
+      try {
+        m = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/media`);
+        mediaCache.set(f.id, m);
+      } catch (e) {
+        m = { error: e.message };
+      }
+    }
+    if (files[i] !== f || box.dataset.id !== String(f.id)) return;
+    const sections = (m.sections || []).map((s) => `<h2 class="tm-label">${esc(s.title)}</h2><dl class="bm-kv bm-kv--stack">
+      ${s.rows.map((r) => `<dt>${esc(r.label)}</dt><dd class="tm-mono tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>`).join("");
+    const note = m.error ? `<p class="tm-meta">${esc(m.error)}</p>`
+      : m.available === false ? `<p class="tm-meta">Install ffmpeg (ffprobe) for codec, resolution and duration.</p>` : "";
+    box.innerHTML = sections + note + copyBar();
+  }
+  const copyBar = () => `<button type="button" class="tm-btn tm-btn--sm bm-copyall">${icon("copy", "tm-icon--sm")}<span>Copy details</span></button>`;
+
+  /* All of Details as "Label: value" lines. */
+  function detailsText() {
+    const f = files[i];
+    const lines = [];
+    for (const el of $("#vw-info", d).querySelectorAll("h2, dt")) {
+      if (el.tagName === "H2") { lines.push((lines.length ? "\n" : "") + `[${el.textContent.trim()}]`); continue; }
+      lines.push(`${el.textContent.trim()}: ${el.nextElementSibling.textContent.trim().replace(/\s+/g, " ")}`);
+    }
+    return lines.join("\n");
+  }
+  async function copy(text, el, done) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text; d.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    el.classList.add("is-copied");
+    const label = el.querySelector("span");
+    const before = label && label.textContent;
+    if (label && done) label.textContent = done;
+    setTimeout(() => { el.classList.remove("is-copied"); if (label && done) label.textContent = before; }, 1200);
+  }
+  $("#vw-info", d).addEventListener("click", (e) => {
+    const all = e.target.closest(".bm-copyall");
+    if (all) return copy(detailsText(), all, "Copied");
+    const v = e.target.closest(".bm-copyval");
+    if (v) copy(v.dataset.copy || v.textContent, v);
+  });
+  $("#vw-info", d).addEventListener("keydown", (e) => {
+    const v = e.target.closest(".bm-copyval");
+    if (v && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.stopPropagation(); copy(v.dataset.copy || v.textContent, v); }
+  });
 
   async function go(step) {
     if (step > 0 && i === files.length - 1) {
@@ -989,6 +1065,7 @@ function viewer(ringId, files, start, more) {
   function toggleInfo() {
     const info = $("#vw-info", d);
     info.hidden = !info.hidden;
+    if (!info.hidden) loadMedia(files[i]);
     $("[data-v=info]", d).setAttribute("aria-pressed", String(!info.hidden));
     setPref("bm-viewer-info", info.hidden ? "0" : "1");
   }
