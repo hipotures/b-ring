@@ -579,11 +579,11 @@ pub(crate) fn apply_index_entry(
         None => {
             c.execute(
                 "INSERT INTO entries (ring_id, ring_path, remote_file_id, size, mtime_ns, mime,
-                   blake3, thumb_blake3, state, source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only', ?9)",
+                   blake3, thumb_blake3, state, source, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only', ?9, ?10)",
                 params![
                     ring_db_id, e.path, e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb,
-                    e.source
+                    e.source, e.added_at
                 ],
             )?;
         }
@@ -591,17 +591,22 @@ pub(crate) fn apply_index_entry(
             FileState::RemoteOnly => {
                 c.execute(
                     "UPDATE entries SET remote_file_id = ?1, size = ?2, mtime_ns = ?3, mime = ?4,
-                       blake3 = ?5, thumb_blake3 = ?6, source = ?8
+                       blake3 = ?5, thumb_blake3 = ?6, source = ?8,
+                       added_at = COALESCE(?9, added_at)
                      WHERE id = ?7",
-                    params![e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb, r.id, e.source],
+                    params![
+                        e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb, r.id, e.source,
+                        e.added_at
+                    ],
                 )?;
             }
             FileState::Synced if e.blake3.is_none() || e.blake3 == r.blake3 => {
                 c.execute(
                     "UPDATE entries SET remote_file_id = ?1, mime = COALESCE(?2, mime),
-                       thumb_blake3 = ?3, source = COALESCE(?5, source)
+                       thumb_blake3 = ?3, source = COALESCE(?5, source),
+                       added_at = COALESCE(?6, added_at)
                      WHERE id = ?4",
-                    params![e.id, e.mime, e.thumb, r.id, e.source],
+                    params![e.id, e.mime, e.thumb, r.id, e.source, e.added_at],
                 )?;
             }
             // The desktop replaced the version we have: same as a Ring-side

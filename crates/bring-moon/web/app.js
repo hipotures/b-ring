@@ -852,6 +852,9 @@ function filesView(ringId, dir, open = null, show = null) {
   let files = [];
   // Coming to pick out a file: every state, or it might be filtered away.
   let filter = show ? "all" : pref("bm-filter", "all");
+  // The list at the top of a Ring: by when files reached it, or by their
+  // own dates (both matter: a file copied in today may be days old).
+  let recentBy = pref("bm-recent", "added") === "newest" ? "newest" : "added";
   let layout = pref("bm-layout", "grid");
   let sort = pref("bm-sort", "newest");
   if (!SORTS.some(([id]) => id === sort)) sort = "newest";
@@ -878,6 +881,7 @@ function filesView(ringId, dir, open = null, show = null) {
     if (kindSel) q.set("kind", kindSel);
     if (kindSel && extSel !== null) q.set("ext", extSel);
     if (words) q.set("q", words);
+    if (recentBy !== "added") q.set("recent", recentBy);
     try {
       const d = await api("GET", `/api/rings/${ringId}/browse?${q}`);
       if (my !== seq) return;
@@ -996,7 +1000,11 @@ function filesView(ringId, dir, open = null, show = null) {
       : `<div class="bm-section-meta tm-meta">${plural(data.total_files, "file", "files")} in this folder${data.folders.length ? ` · ${plural(data.folders.length, "folder", "folders")}` : ""}</div>`;
     // The top of a Ring: what reached it last, under the device folders.
     const recent = data.recent?.length
-      ? `<section class="bm-recent" aria-labelledby="fv-recent-h"><div class="bm-section-meta tm-meta" id="fv-recent-h">Recently added</div>
+      ? `<section class="bm-recent" aria-labelledby="fv-recent-h"><div class="bm-recent__head"><span class="bm-section-meta tm-meta" id="fv-recent-h">${recentBy === "added" ? "Recently added" : "Recently created"}</span>
+          <fieldset class="tm-segmented tm-segmented--sm" aria-label="Order by"><legend class="tm-sr-only">Order by</legend>
+            <label class="tm-segmented__option" data-tm-tip="When the files reached the Ring"><input type="radio" name="fv-recent" value="added" ${recentBy === "added" ? "checked" : ""}>Added</label>
+            <label class="tm-segmented__option" data-tm-tip="The file's own date (when it was made or last changed)"><input type="radio" name="fv-recent" value="newest" ${recentBy === "newest" ? "checked" : ""}>Created</label>
+          </fieldset></div>
           <div class="tm-panel"><div class="tm-panel__body tm-panel__body--flush"><ul class="tm-list bm-recentlist">${data.recent.map(recentRow).join("")}</ul></div></div></section>`
       : "";
     $("#fv-body", root).innerHTML = `${folders ? `<section class="tm-panel" aria-label="Folders"><div class="tm-panel__body tm-panel__body--flush">${folders}</div></section>` : ""}${recent}${fileHead}${list}${more}${empty}`;
@@ -1042,7 +1050,9 @@ function filesView(ringId, dir, open = null, show = null) {
       <span class="tm-truncate bm-recentrow__name">${esc(f.name)}</span>
       <span class="tm-meta tm-truncate bm-recentrow__dir">${esc(fileDir(f) || "/")}</span>
       <span class="tm-meta tm-num bm-recentrow__size">${bytes(f.size)}</span>
-      <span class="tm-meta tm-num bm-recentrow__date">${esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span></button></li>`;
+      <span class="tm-meta tm-num bm-recentrow__date" title="${f.added ? `Added ${esc(new Date(f.added * 1000).toLocaleString())} · ` : ""}file date ${esc(new Date(f.mtime * 1000).toLocaleString())}">${recentBy === "added"
+        ? (f.added ? esc(ago(f.added)) : "")
+        : esc(new Date(f.mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span></button></li>`;
   }
 
   function fileRow(f, i, at = "i", withDir = data.found) {
@@ -1081,6 +1091,7 @@ function filesView(ringId, dir, open = null, show = null) {
       root.addEventListener("change", (e) => {
         if (e.target.id === "fv-state") { filter = e.target.value; setPref("bm-filter", filter); load(); }
         if (e.target.name === "fv-layout") { layout = e.target.value; setPref("bm-layout", layout); render(); }
+        if (e.target.name === "fv-recent") { recentBy = e.target.value; setPref("bm-recent", recentBy); load(); }
         if (e.target.id === "fv-sort") { sort = e.target.value; setPref("bm-sort", sort); load(); }
       });
       root.addEventListener("contextmenu", (e) => {
@@ -1440,6 +1451,7 @@ function viewer(ringId, files, start, more) {
       <dt>Size</dt><dd class="tm-num">${bytes(f.size)}</dd>
       ${media ? `<dt>Duration</dt><dd class="tm-num" id="vw-duration">…</dd>` : ""}
       <dt>Modified</dt><dd>${esc(new Date(f.mtime * 1000).toLocaleString())}</dd>
+      ${f.added ? `<dt>Added to the Ring</dt><dd>${esc(new Date(f.added * 1000).toLocaleString())}</dd>` : ""}
       <dt>Type</dt><dd>${esc(f.mime || "unknown")}</dd>
       ${f.source ? `<dt>Source</dt><dd class="tm-wrap-anywhere">${sourceHtml(f.source)}</dd>` : ""}
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>

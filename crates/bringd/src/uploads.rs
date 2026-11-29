@@ -555,13 +555,14 @@ fn record_file(
 ) -> Result<FileRow, DbError> {
     let seq = db::next_seq(conn)?;
     conn.execute(
-        "INSERT INTO files (path, folder, size, mtime_ns, mime, blake3, origin_device_id, seq, source)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO files (path, folder, size, mtime_ns, mime, blake3, origin_device_id, seq, source,
+           added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CAST(strftime('%s', 'now') AS INTEGER))
          ON CONFLICT (path) DO UPDATE SET
            size = excluded.size, mtime_ns = excluded.mtime_ns, mime = excluded.mime,
            blake3 = excluded.blake3, thumb_blake3 = NULL,
            origin_device_id = excluded.origin_device_id, deleted = 0, seq = excluded.seq,
-           source = excluded.source",
+           source = excluded.source, added_at = excluded.added_at",
         params![
             path,
             path.folder(),

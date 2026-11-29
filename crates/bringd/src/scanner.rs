@@ -132,7 +132,33 @@ pub fn reconcile(root: &Path, db: &Db, scope: Option<&RelPath>) -> Result<Vec<Re
         store::tombstone(&tx, &path)?;
     }
     tx.commit()?;
+    drop(conn);
+    if scope.is_none() {
+        backfill_added(root, db)?;
+    }
     Ok(to_hash)
+}
+
+/// Gives rows from before `added_at` existed the time their file came onto
+/// the Ring's disk: its ctime, which a move or copy sets (the mtime keeps
+/// the file's own date). Once per row; the Moons get the rows again.
+fn backfill_added(root: &Path, db: &Db) -> Result<(), DbError> {
+    use std::os::unix::fs::MetadataExt;
+    loop {
+        let mut conn = db.lock();
+        let rows = store::missing_added(&conn, BATCH as u32)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = conn.transaction()?;
+        for (id, rel) in rows {
+            let at = std::fs::symlink_metadata(rel.to_fs_path(root))
+                .map(|m| m.ctime())
+                .unwrap_or_else(|_| crate::devices::now_secs());
+            store::set_added(&tx, id, at)?;
+        }
+        tx.commit()?;
+    }
 }
 
 #[cfg(test)]
@@ -175,6 +201,36 @@ mod tests {
         let to_hash = reconcile(&root, &db, None).unwrap();
         assert_eq!(to_hash.len(), 2);
         assert_eq!(live(&db), ["DCIM/Cam/a.jpg", "top.txt"]);
+    }
+
+    #[test]
+    fn added_time_is_set_and_old_rows_get_their_ctime() {
+        use std::os::unix::fs::MetadataExt;
+        let (_d, root, db) = setup();
+        fs::write(root.join("new.jpg"), b"n").unwrap();
+        fs::write(root.join("old.jpg"), b"o").unwrap();
+        reconcile(&root, &db, None).unwrap();
+        let added = |name: &str| -> (Option<i64>, i64) {
+            db.lock()
+                .query_row("SELECT added_at, seq FROM files WHERE path = ?1", [name], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap()
+        };
+        let now = crate::devices::now_secs();
+        assert!(added("new.jpg").0.is_some_and(|a| (now - a).abs() < 5));
+
+        // A row from before the column: filled from ctime, and re-sent.
+        db.lock().execute("UPDATE files SET added_at = NULL WHERE path = 'old.jpg'", []).unwrap();
+        let (_, seq_before) = added("old.jpg");
+        reconcile(&root, &db, None).unwrap();
+        let ctime = fs::metadata(root.join("old.jpg")).unwrap().ctime();
+        let (at, seq_after) = added("old.jpg");
+        assert_eq!(at, Some(ctime));
+        assert!(seq_after > seq_before, "moons must get the row again");
+        // Only once.
+        reconcile(&root, &db, None).unwrap();
+        assert_eq!(added("old.jpg").1, seq_after);
     }
 
     #[test]

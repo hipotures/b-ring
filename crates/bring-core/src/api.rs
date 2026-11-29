@@ -68,6 +68,10 @@ pub struct IndexEntry {
     /// Older Rings do not send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// When the file reached the Ring (Unix seconds). Older Rings do not
+    /// send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<i64>,
 }
 
 /// `GET /index?since=&limit=`

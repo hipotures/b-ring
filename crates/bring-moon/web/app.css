@@ -267,3 +267,5 @@ html, .tm-main { scrollbar-gutter: stable; }
   .bm-recentrow { grid-template-columns: 1.75rem minmax(0, 1fr) 5rem; }
   .bm-recentrow__dir, .bm-recentrow__date { display: none; }
 }
+.bm-recent__head { display: flex; align-items: center; justify-content: space-between; gap: var(--tm-space-3); margin-bottom: var(--tm-space-2); }
+.bm-recent__head .bm-section-meta { margin: 0; }

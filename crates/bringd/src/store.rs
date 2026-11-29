@@ -144,7 +144,7 @@ pub fn upsert_scanned(conn: &Connection, path: &RelPath, stat: DiskStat) -> Resu
             // A resurrected tombstone is a new desktop file, not the old upload.
             conn.execute(
                 "UPDATE files SET size = ?1, mtime_ns = ?2, mime = ?3, blake3 = NULL,
-                   thumb_blake3 = NULL, deleted = 0, seq = ?4,
+                   thumb_blake3 = NULL, deleted = 0, seq = ?4, added_at = CAST(strftime('%s', 'now') AS INTEGER),
                    origin_device_id = CASE WHEN deleted = 1 THEN NULL ELSE origin_device_id END,
                    source = CASE WHEN deleted = 1 THEN NULL ELSE source END
                  WHERE id = ?5",
@@ -155,13 +155,34 @@ pub fn upsert_scanned(conn: &Connection, path: &RelPath, stat: DiskStat) -> Resu
         None => {
             let seq = db::next_seq(conn)?;
             conn.execute(
-                "INSERT INTO files (path, folder, size, mtime_ns, mime, seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO files (path, folder, size, mtime_ns, mime, seq, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, CAST(strftime('%s', 'now') AS INTEGER))",
                 params![path, path.folder(), stat.size, stat.mtime_ns, mime, seq],
             )?;
             Ok(true)
         }
     }
+}
+
+/// Live rows from before `added_at` existed: up to `limit` of `(id, path)`.
+pub fn missing_added(conn: &Connection, limit: u32) -> Result<Vec<(i64, RelPath)>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, path FROM files WHERE added_at IS NULL AND deleted = 0 ORDER BY id LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// Sets when a file reached the Ring, and re-sends its row to the Moons.
+pub fn set_added(conn: &Connection, id: i64, added_at: i64) -> Result<(), DbError> {
+    let seq = db::next_seq(conn)?;
+    conn.execute(
+        "UPDATE files SET added_at = ?1, seq = ?2 WHERE id = ?3",
+        params![added_at, seq, id],
+    )?;
+    Ok(())
 }
 
 /// Live paths at `dir` or below it (`None` = the whole Ring).
@@ -248,7 +269,7 @@ pub fn index_since(
 ) -> Result<(Vec<IndexEntry>, bool), DbError> {
     let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
-                f.thumb_blake3, f.deleted, f.seq, f.source
+                f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
          WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
     )?;
@@ -267,6 +288,7 @@ pub fn index_since(
                 deleted: r.get(9)?,
                 seq: r.get(10)?,
                 source: r.get(11)?,
+                added_at: r.get(12)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

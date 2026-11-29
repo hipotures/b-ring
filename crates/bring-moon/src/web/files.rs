@@ -55,6 +55,9 @@ pub(super) struct BrowseQuery {
     q: Option<String>,
     /// `newest` (default), `oldest`, `name`, `name-desc`, `largest`, `smallest`, `type`.
     sort: Option<String>,
+    /// Order of the list at the top of a Ring: `added` (default, when the
+    /// files reached the Ring) or `newest` (the files' own dates).
+    recent: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +77,8 @@ pub(super) struct FileDto {
     last_error: Option<String>,
     /// Android app package or download address (see `Entry::source`).
     source: Option<String>,
+    /// When it reached the Ring (Unix seconds), if known.
+    added: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -190,6 +195,7 @@ impl From<Entry> for FileDto {
             upload_pending: e.upload_pending,
             last_error: e.last_error,
             source: e.source,
+            added: e.added_at,
             ring_path: e.ring_path,
         }
     }
@@ -257,13 +263,20 @@ pub(super) async fn browse(
             app.moon
                 .folders_for(r.ring_id.clone(), dir.clone(), state)?
         };
+        let recent_sort = match q.recent.as_deref() {
+            None | Some("" | "added") => FileSort::Added,
+            Some("newest") => FileSort::Newest,
+            Some(other) => {
+                return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown recent {other:?}")));
+            }
+        };
         let recent = if dir.is_empty() && !found && q.offset == 0 {
             app.moon
                 .find_files_for(
                     r.ring_id.clone(),
                     FileQuery {
                         deep: true,
-                        sort: FileSort::Added,
+                        sort: recent_sort,
                         offset: 0,
                         limit: RECENT,
                         ..query

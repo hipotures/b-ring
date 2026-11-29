@@ -147,6 +147,8 @@ pub struct Entry {
     /// Where the file came from: the Android app that created it (a package
     /// name) or the address it was downloaded from (`https://…`).
     pub source: Option<String>,
+    /// When the file reached the Ring (Unix seconds), if the Ring said.
+    pub added_at: Option<i64>,
 }
 
 /// A subfolder in a folder listing, with the totals of everything beneath it.
@@ -447,7 +449,7 @@ impl Moon {
         ))?;
         let rows = stmt.query_map(args, |r| {
             let e = store::entry_from_row(r)?;
-            let rid: [u8; 16] = r.get(14)?;
+            let rid: [u8; 16] = r.get(15)?;
             Ok(Entry {
                 id: e.id,
                 ring_id: hex_encode(&rid),
@@ -461,9 +463,10 @@ impl Moon {
                 thumb: e.thumb.map(|h| h.to_hex()),
                 state: e.state.into(),
                 suppressed: e.suppressed,
-                upload_pending: r.get(15)?,
-                last_error: r.get(16)?,
+                upload_pending: r.get(16)?,
+                last_error: r.get(17)?,
                 source: e.source,
+                added_at: e.added_at,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1255,7 +1258,8 @@ impl Moon {
             FileSort::Largest => "e.size DESC, e.ring_path",
             FileSort::Smallest => "e.size, e.ring_path",
             FileSort::Type => "e.kind, e.ext, e.name COLLATE NOCASE, e.ring_path",
-            FileSort::Added => "e.remote_file_id IS NULL, e.remote_file_id DESC, e.id DESC",
+            // NULL (not on the Ring, or an old Ring) sorts last.
+            FileSort::Added => "e.added_at DESC, e.remote_file_id DESC, e.id DESC",
         };
         let mut page_args = args.clone();
         page_args.push(rusqlite::types::Value::Integer(q.limit.into()));
