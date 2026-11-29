@@ -235,7 +235,11 @@ html, .tm-main { scrollbar-gutter: stable; }
 
 
 /* Finding files: search, sort, type and extension chips. */
-.bm-search { width: min(18rem, 100%); }
+.bm-search { width: min(22rem, 100%); }
+/* Extensions sit right after their type, a step smaller. */
+.bm-chip--ext { border-width: 1px; }
+/* The picked type and its extensions, framed together. */
+.bm-chipgroup { display: inline-flex; flex-wrap: wrap; gap: var(--tm-space-1); padding: 3px; margin: -4px 0; border: 1px dashed var(--tm-line-2); border-radius: var(--tm-radius-1); background: var(--tm-sunken); }
 .bm-sort { width: auto; }
 .bm-kinds { display: flex; flex-direction: column; gap: var(--tm-space-2); margin-block: var(--tm-space-2) var(--tm-space-3); }
 .bm-kinds:empty { display: none; }

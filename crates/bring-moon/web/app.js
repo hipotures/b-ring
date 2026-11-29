@@ -655,7 +655,7 @@ function decodeDir(s) {
 const filesHref = (ringId, dir = "") => (dir ? `#/ring/${ringId}/files/${encodeDir(dir)}` : `#/ring/${ringId}`);
 const settingsHref = (ringId) => `#/ring/${ringId}/settings`;
 
-const FILTERS = [["all", "All"], ["local", "Local"], ["synced", "Synced"], ["remote", "Remote"]];
+const FILTERS = [["all", "Everywhere"], ["local", "Local only"], ["synced", "Synced"], ["remote", "Ring only"]];
 const FILTER_TIP = {
   all: "Every file this computer and the Ring know about",
   local: "Only on this computer, not uploaded yet",
@@ -823,12 +823,10 @@ function filesView(ringId, dir, open = null) {
       </div></header>
       <div id="fv-status">${ringAlerts(r, true)}</div>
       <div class="tm-toolbar bm-filebar">
-        <fieldset class="tm-segmented tm-segmented--sm" aria-label="Show files"><legend class="tm-sr-only">Show files</legend>
-          ${FILTERS.map(([id, label]) => `<label class="tm-segmented__option" data-tm-tip="${FILTER_TIP[id]}"><input type="radio" name="fv-filter" value="${id}" ${id === filter ? "checked" : ""}>${label} <span class="tm-num" data-count="${id}"></span></label>`).join("")}
-        </fieldset>
-        <span class="tm-toolbar__spacer"></span>
         <div class="tm-input-group bm-search"><span class="tm-affix">${icon("search", "tm-icon--sm")}</span>
           <input class="tm-input tm-input--sm" type="search" id="fv-q" placeholder="Search names here and below" aria-label="Search file names in this folder and its subfolders" autocomplete="off"></div>
+        <span class="tm-toolbar__spacer"></span>
+        <select class="tm-select tm-input--sm bm-sort" id="fv-state" aria-label="Where the files are" data-tm-tip="Where the files are: on this computer, on the Ring, or both">${FILTERS.map(([id, label]) => `<option value="${id}" ${id === filter ? "selected" : ""}>${label}</option>`).join("")}</select>
         <select class="tm-select tm-input--sm bm-sort" id="fv-sort" aria-label="Sort files">${SORTS.map(([id, label]) => `<option value="${id}" ${id === sort ? "selected" : ""}>${label}</option>`).join("")}</select>
         <fieldset class="tm-segmented tm-segmented--sm" aria-label="Layout"><legend class="tm-sr-only">Layout</legend>
           <label class="tm-segmented__option" data-tm-tip="Thumbnails"><input type="radio" name="fv-layout" value="grid" ${layout === "grid" ? "checked" : ""}>${icon("grid", "tm-icon--sm")}<span class="tm-sr-only">Thumbnails</span></label>
@@ -841,9 +839,10 @@ function filesView(ringId, dir, open = null) {
 
   function render() {
     const r = ringById(ringId);
-    for (const [id] of FILTERS) {
-      const el = root.querySelector(`[data-count="${id}"]`);
-      if (el) el.textContent = num(data.counts[id]);
+    for (const [id, label] of FILTERS) {
+      const o = root.querySelector(`#fv-state option[value="${id}"]`);
+      const text = `${label} · ${num(data.counts[id])}`;
+      if (o && o.textContent !== text) o.textContent = text;
     }
     renderKinds();
     const found = data.found;
@@ -889,12 +888,12 @@ function filesView(ringId, dir, open = null) {
       `<button type="button" class="tm-chip tm-chip--toggle" ${attr} aria-pressed="${on}" ${tip ? `data-tm-tip="${esc(tip)}"` : ""}>${label}${count === null ? "" : ` <span class="tm-num tm-meta">${num(count)}</span>`}</button>`;
     let html = "";
     if (total) {
+      // One row: the types, and right after the picked one its extensions.
+      const exts = kindSel && data.exts.length > 1
+        ? data.exts.map(([x, c]) => chip(`data-ext="${esc(x)}"`, extSel === x, x ? esc(x) : "no extension", c, extSel === x ? "Show every extension again" : `Only .${x || "(none)"}`).replace("tm-chip--toggle", "tm-chip--toggle bm-chip--ext")).join("")
+        : "";
       html = `<div class="bm-chips" role="group" aria-label="File type">${chip('data-kind=""', !kindSel, "All types", null)}${KINDS.filter(([id]) => kinds.get(id) || id === kindSel)
-        .map(([id, label]) => chip(`data-kind="${id}"`, kindSel === id, label, kinds.get(id) || 0, `${label} in this folder and below`)).join("")}</div>`;
-      if (kindSel && data.exts.length > 1) {
-        html += `<div class="bm-chips" role="group" aria-label="Extension">${chip("data-ext-any", extSel === null, `All ${esc(kindLabel(kindSel).toLowerCase())}`, null)}${data.exts
-          .map(([x, c]) => chip(`data-ext="${esc(x)}"`, extSel === x, x ? esc(x) : "no extension", c)).join("")}</div>`;
-      }
+        .map(([id, label]) => (kindSel === id && exts ? '<span class="bm-chipgroup">' : "") + chip(`data-kind="${id}"`, kindSel === id, label, kinds.get(id) || 0, kindSel === id ? (extSel !== null ? `Every ${label.toLowerCase()} extension` : "Show every type again") : `${label} in this folder and below`) + (kindSel === id && exts ? `${exts}</span>` : "")).join("")}</div>`;
     }
     if (box.innerHTML !== html) box.innerHTML = html;
   }
@@ -943,7 +942,7 @@ function filesView(ringId, dir, open = null) {
       root.innerHTML = head(r);
       main.append(root);
       root.addEventListener("change", (e) => {
-        if (e.target.name === "fv-filter") { filter = e.target.value; setPref("bm-filter", filter); load(); }
+        if (e.target.id === "fv-state") { filter = e.target.value; setPref("bm-filter", filter); load(); }
         if (e.target.name === "fv-layout") { layout = e.target.value; setPref("bm-layout", layout); render(); }
         if (e.target.id === "fv-sort") { sort = e.target.value; setPref("bm-sort", sort); load(); }
       });
@@ -963,11 +962,13 @@ function filesView(ringId, dir, open = null) {
         }
       });
       root.addEventListener("click", (e) => {
-        const c = e.target.closest("[data-kind], [data-ext], [data-ext-any]");
+        const c = e.target.closest("[data-kind], [data-ext]");
         if (c) {
-          if (c.dataset.kind !== undefined) { kindSel = kindSel === c.dataset.kind ? "" : c.dataset.kind; extSel = null; }
-          else if (c.dataset.ext !== undefined) extSel = extSel === c.dataset.ext ? null : c.dataset.ext;
-          else extSel = null;
+          if (c.dataset.kind !== undefined) {
+            if (kindSel === c.dataset.kind && extSel !== null) extSel = null;
+            else { kindSel = kindSel === c.dataset.kind ? "" : c.dataset.kind; extSel = null; }
+          }
+          else extSel = extSel === c.dataset.ext ? null : c.dataset.ext;
           load();
           return;
         }
