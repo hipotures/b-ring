@@ -315,6 +315,26 @@ mod niri {
         app_id: Option<String>,
     }
 
+    #[derive(serde::Deserialize)]
+    struct Logical {
+        width: u32,
+        height: u32,
+    }
+    #[derive(serde::Deserialize)]
+    struct Output {
+        logical: Option<Logical>,
+    }
+
+    /// Logical size of the focused screen (where the window opens).
+    fn output_size() -> Option<(u32, u32)> {
+        let out = Command::new("niri")
+            .args(["msg", "--json", "focused-output"])
+            .output()
+            .ok()?;
+        let o: Output = serde_json::from_slice(&out.stdout).ok()?;
+        o.logical.map(|l| (l.width, l.height))
+    }
+
     fn list() -> Option<Vec<Window>> {
         let out = Command::new("niri")
             .args(["msg", "--json", "windows"])
@@ -357,12 +377,31 @@ mod niri {
         };
         let id = id.to_string();
         let (w, h) = (WIDTH.to_string(), HEIGHT.to_string());
-        for action in [
-            vec!["move-window-to-floating", "--id", &id],
-            vec!["set-window-width", "--id", &id, &w],
-            vec!["set-window-height", "--id", &id, &h],
-            vec!["center-window", "--id", &id],
-        ] {
+        let mut actions = vec![
+            vec![
+                "move-window-to-floating".to_owned(),
+                "--id".into(),
+                id.clone(),
+            ],
+            vec!["set-window-width".into(), "--id".into(), id.clone(), w],
+            vec!["set-window-height".into(), "--id".into(), id.clone(), h],
+        ];
+        // Middle of the screen; niri's center-window centres columns, not
+        // floating windows.
+        if let Some((sw, sh)) = output_size() {
+            let x = sw.saturating_sub(WIDTH) / 2;
+            let y = sh.saturating_sub(HEIGHT) / 2;
+            actions.push(vec![
+                "move-floating-window".into(),
+                "--id".into(),
+                id.clone(),
+                "-x".into(),
+                x.to_string(),
+                "-y".into(),
+                y.to_string(),
+            ]);
+        }
+        for action in actions {
             let ok = Command::new("niri")
                 .args(["msg", "action"])
                 .args(&action)
