@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Window class / Wayland app id of the bring-moon window.
+pub const APP_ID: &str = "bring-moon";
+
 /// First window size; afterwards the browser remembers what the user chose.
 const WIDTH: u32 = 1400;
 const HEIGHT: u32 = 900;
@@ -191,6 +194,7 @@ fn args(kind: Kind, url: &str, profile: &Path, first: bool) -> Vec<String> {
                 format!("--app={url}"),
                 "--no-first-run".into(),
                 "--no-default-browser-check".into(),
+                format!("--class={APP_ID}"),
             ];
             if first {
                 a.push(format!("--window-size={WIDTH},{HEIGHT}"));
@@ -200,7 +204,12 @@ fn args(kind: Kind, url: &str, profile: &Path, first: bool) -> Vec<String> {
         // Firefox keeps one instance per profile: a second `open` adds a
         // window to the bring-moon instance and never touches the user's
         // everyday Firefox, which runs on another profile.
+        // `--name` gives the window its own class / Wayland app id
+        // ("bring-moon"), so window managers can size or float it apart
+        // from the everyday Firefox.
         Kind::Firefox => vec![
+            "--name".into(),
+            APP_ID.into(),
             "--profile".into(),
             profile,
             "--new-window".into(),
@@ -218,6 +227,8 @@ user_pref("startup.homepage_welcome_url", "");
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.warnOnQuitShortcut", false);
+user_pref("browser.warnOnQuit", false);
 user_pref("browser.startup.page", 0);
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
@@ -328,7 +339,17 @@ mod tests {
     #[test]
     fn firefox_own_profile_url_last() {
         let a = args(Kind::Firefox, "http://x/", Path::new("/d/ff"), true);
-        assert_eq!(a, ["--profile", "/d/ff", "--new-window", "http://x/"]);
+        assert_eq!(
+            a,
+            [
+                "--name",
+                "bring-moon",
+                "--profile",
+                "/d/ff",
+                "--new-window",
+                "http://x/"
+            ]
+        );
         let v: serde_json::Value = serde_json::from_str(&firefox_size()).unwrap();
         assert_eq!(
             v["chrome://browser/content/browser.xhtml"]["main-window"]["width"],
