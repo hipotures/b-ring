@@ -190,7 +190,7 @@ html, .tm-main { scrollbar-gutter: stable; }
 
 @media (max-width: 899px) {
   .bm-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--tm-space-1); }
-  .bm-tile__name { display: none; }
+  .bm-tile__name, .bm-tile__dir { display: none; }
   .bm-tile { border-width: 0; }
   .bm-tile__state { top: auto; bottom: 2px; right: 2px; font-size: var(--tm-text-2xs); }
   .bm-filerow { grid-template-columns: 2.5rem minmax(0, 1fr) auto; }
@@ -233,3 +233,11 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-viewer__held { pointer-events: none; }
 .bm-viewer__stage > .bm-viewer__held ~ * { position: relative; z-index: 1; }
 
+
+/* Finding files: search, sort, type and extension chips. */
+.bm-search { width: min(18rem, 100%); }
+.bm-sort { width: auto; }
+.bm-kinds { display: flex; flex-direction: column; gap: var(--tm-space-2); margin-block: var(--tm-space-2) var(--tm-space-3); }
+.bm-kinds:empty { display: none; }
+.bm-chips { display: flex; flex-wrap: wrap; gap: var(--tm-space-1-5); }
+.bm-tile__dir { display: block; margin-top: calc(-1 * var(--tm-space-1-5)); padding: 0 var(--tm-space-2) var(--tm-space-1-5); font-size: var(--tm-text-xs); text-align: left; }

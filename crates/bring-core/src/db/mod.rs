@@ -21,6 +21,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0003_transfer_stats.sql"),
     include_str!("moon/0004_entry_offload.sql"),
     include_str!("moon/0005_dir_stats.sql"),
+    include_str!("moon/0006_find.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -169,6 +170,11 @@ mod tests {
             [
                 "dir_stats",
                 "entries",
+                "entries_fts",
+                "entries_fts_config",
+                "entries_fts_data",
+                "entries_fts_docsize",
+                "entries_fts_idx",
                 "outbox",
                 "rings",
                 "sync_cursor",
@@ -198,24 +204,53 @@ mod tests {
         add("x/c.jpg", 20, "local-only");
         add("x/y/d.jpg", 40, "synced");
         let dir: String = conn
-            .query_row("SELECT dir FROM entries WHERE ring_path = 'x/y/d.jpg'", [], |r| r.get(0))
+            .query_row(
+                "SELECT dir FROM entries WHERE ring_path = 'x/y/d.jpg'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(dir, "x/y/");
         let top: String = conn
-            .query_row("SELECT dir FROM entries WHERE ring_path = 'a.txt'", [], |r| r.get(0))
+            .query_row(
+                "SELECT dir FROM entries WHERE ring_path = 'a.txt'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(top, "");
 
-        conn.execute("UPDATE entries SET state = 'synced', size = 25 WHERE ring_path = 'x/c.jpg'", []).unwrap();
-        conn.execute("UPDATE entries SET suppressed = 1 WHERE ring_path = 'x/b.jpg'", []).unwrap();
-        conn.execute("UPDATE entries SET ring_path = 'z/d.jpg' WHERE ring_path = 'x/y/d.jpg'", []).unwrap();
-        conn.execute("DELETE FROM entries WHERE ring_path = 'a.txt'", []).unwrap();
+        conn.execute(
+            "UPDATE entries SET state = 'synced', size = 25 WHERE ring_path = 'x/c.jpg'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE entries SET suppressed = 1 WHERE ring_path = 'x/b.jpg'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE entries SET ring_path = 'z/d.jpg' WHERE ring_path = 'x/y/d.jpg'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM entries WHERE ring_path = 'a.txt'", [])
+            .unwrap();
         add("x/e.jpg", 5, "remote-only");
 
         let totals = |sql: &str| -> Vec<(String, i64, i64, i64, i64, i64, i64)> {
             let mut st = conn.prepare(sql).unwrap();
             st.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
             })
             .unwrap()
             .collect::<Result<_, _>>()
@@ -234,6 +269,80 @@ mod tests {
         );
         assert_eq!(live, recount);
         assert_eq!(live.len(), 2, "x/ and z/ remain: {live:?}");
+    }
+
+    /// Name, extension and type are derived per entry, and the name search
+    /// index follows inserts, renames and deletes.
+    #[test]
+    fn find_columns_and_name_index() {
+        let conn = open_in_memory(Role::Moon).unwrap();
+        conn.execute_batch(
+            "INSERT INTO rings (id, ring_id, lan_url, tls_cert_sha256, device_uuid, device_slug)
+             VALUES (1, zeroblob(16), 'u', zeroblob(32), zeroblob(16), 's');",
+        )
+        .unwrap();
+        let add = |path: &str, mime: Option<&str>| {
+            conn.execute(
+                "INSERT INTO entries (ring_id, ring_path, size, mtime_ns, mime, state)
+                 VALUES (1, ?1, 1, 0, ?2, 'synced')",
+                rusqlite::params![path, mime],
+            )
+            .unwrap();
+        };
+        add("cam/Wakacje Żółw.MP4", None);
+        add("cam/clip", Some("video/mp4"));
+        add("doc/notes.tar.gz", None);
+        add("doc/.bashrc", None);
+        add("doc/raport.PDF", None);
+        add("x/song.bin", Some("audio/mpeg"));
+        add("x/thing.xyz", Some("application/octet-stream"));
+        let row = |p: &str| -> (String, String, String) {
+            conn.query_row(
+                "SELECT name, ext, kind FROM entries WHERE ring_path = ?1",
+                [p],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        let s = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+        assert_eq!(
+            row("cam/Wakacje Żółw.MP4"),
+            s("Wakacje Żółw.MP4", "mp4", "video")
+        );
+        assert_eq!(row("cam/clip"), s("clip", "", "video"));
+        assert_eq!(row("doc/notes.tar.gz"), s("notes.tar.gz", "gz", "archive"));
+        assert_eq!(row("doc/.bashrc"), s(".bashrc", "", "other"));
+        assert_eq!(row("doc/raport.PDF"), s("raport.PDF", "pdf", "document"));
+        assert_eq!(row("x/song.bin"), s("song.bin", "bin", "audio"));
+        assert_eq!(row("x/thing.xyz"), s("thing.xyz", "xyz", "other"));
+
+        let find = |q: &str| -> Vec<String> {
+            let mut st = conn
+                .prepare(
+                    "SELECT e.ring_path FROM entries_fts f JOIN entries e ON e.id = f.rowid
+                     WHERE entries_fts MATCH ?1 ORDER BY e.ring_path",
+                )
+                .unwrap();
+            st.query_map([q], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(find("\"żół\""), ["cam/Wakacje Żółw.MP4"]);
+        assert_eq!(find("\"wakacje\""), ["cam/Wakacje Żółw.MP4"]);
+        conn.execute("UPDATE entries SET ring_path = 'cam/Lato.mp4' WHERE ring_path = 'cam/Wakacje Żółw.MP4'", [])
+            .unwrap();
+        assert!(find("\"wakacje\"").is_empty());
+        assert_eq!(find("\"lato\""), ["cam/Lato.mp4"]);
+        conn.execute("DELETE FROM entries WHERE ring_path = 'cam/Lato.mp4'", [])
+            .unwrap();
+        assert!(find("\"lato\"").is_empty());
+        // The index agrees with the table after all that.
+        conn.execute(
+            "INSERT INTO entries_fts (entries_fts, rank) VALUES ('integrity-check', 1)",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

@@ -175,6 +175,57 @@ pub struct FilesPage {
     pub total_files: u64,
 }
 
+/// Order of [`Moon::find_files_for`] results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileSort {
+    Newest,
+    Oldest,
+    NameAsc,
+    NameDesc,
+    Largest,
+    Smallest,
+    /// By type, then extension, then name.
+    Type,
+}
+
+/// What [`Moon::find_files_for`] looks for. Every filter left `None` matches all.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileQuery {
+    /// A Ring folder such as `DCIM/2024`, `""` the root.
+    pub dir: String,
+    /// Subfolders too, not just the files directly in `dir`.
+    pub deep: bool,
+    pub state: Option<EntryState>,
+    /// `image`, `video`, `audio`, `document`, `archive` or `other`.
+    pub kind: Option<String>,
+    /// Lower-case extension without the dot; `""` for names without one.
+    pub ext: Option<String>,
+    /// Words that must all appear in the file name (case-insensitive).
+    pub name: Option<String>,
+    pub sort: FileSort,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+/// How many files have one value of a facet (a type or an extension).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FacetCount {
+    pub value: String,
+    pub files: u64,
+}
+
+/// One page of [`Moon::find_files_for`] with the counts for its filters.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FoundFiles {
+    pub files: Vec<Entry>,
+    /// All matches, not just this page.
+    pub total: u64,
+    /// Matches per type, ignoring the type and extension asked for.
+    pub kinds: Vec<FacetCount>,
+    /// Matches per extension within the type asked for (empty when none was).
+    pub exts: Vec<FacetCount>,
+}
+
 /// File counts under a folder (subfolders included) per state.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StateCounts {
@@ -416,10 +467,78 @@ impl Moon {
     }
 }
 
+/// The `WHERE` condition (on `entries e`) and its arguments for `q`; the type and extension
+/// filters only when asked, so the same query can count per type or per extension.
+fn sql_refs(a: &[rusqlite::types::Value]) -> Vec<&dyn rusqlite::ToSql> {
+    a.iter().map(|v| v as &dyn rusqlite::ToSql).collect()
+}
+
+fn find_condition(
+    ring: i64,
+    q: &FileQuery,
+    with_kind: bool,
+    with_ext: bool,
+) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+    let mut cond = vec!["e.ring_id = ?".to_owned(), "e.suppressed = 0".to_owned()];
+    let mut args = vec![Value::Integer(ring)];
+    let (prefix, upper) = dir_bounds(&q.dir);
+    if !q.deep {
+        cond.push("e.dir = ?".into());
+        args.push(Value::Text(prefix));
+    } else if let Some(upper) = upper {
+        cond.push("e.dir >= ? AND e.dir < ?".into());
+        args.push(Value::Text(prefix));
+        args.push(Value::Text(upper));
+    }
+    if let Some(s) = q.state {
+        cond.push("e.state = ?".into());
+        args.push(Value::Text(
+            match s {
+                EntryState::LocalOnly => "local-only",
+                EntryState::Synced => "synced",
+                EntryState::RemoteOnly => "remote-only",
+            }
+            .into(),
+        ));
+    }
+    if let (true, Some(k)) = (with_kind, &q.kind) {
+        cond.push("e.kind = ?".into());
+        args.push(Value::Text(k.clone()));
+    }
+    if let (true, Some(x)) = (with_ext, &q.ext) {
+        cond.push("e.ext = ?".into());
+        args.push(Value::Text(x.to_lowercase()));
+    }
+    // Words of 3+ characters go to the trigram index; shorter ones (which it
+    // cannot match) are a LIKE on the name.
+    let mut phrases = Vec::new();
+    for w in q.name.as_deref().unwrap_or("").split_whitespace() {
+        if w.chars().count() >= 3 {
+            phrases.push(format!("\"{}\"", w.replace('"', "\"\"")));
+        } else {
+            cond.push("e.name LIKE ? ESCAPE '\\'".into());
+            let esc = w
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            args.push(Value::Text(format!("%{esc}%")));
+        }
+    }
+    if !phrases.is_empty() {
+        cond.push("e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)".into());
+        args.push(Value::Text(phrases.join(" ")));
+    }
+    (cond.join(" AND "), args)
+}
+
 /// The `dir_stats` columns that count and size the files in `state` (all states when `None`).
 fn state_columns(state: Option<EntryState>) -> (&'static str, &'static str) {
     match state {
-        None => ("n_local + n_synced + n_remote", "b_local + b_synced + b_remote"),
+        None => (
+            "n_local + n_synced + n_remote",
+            "b_local + b_synced + b_remote",
+        ),
         Some(EntryState::LocalOnly) => ("n_local", "b_local"),
         Some(EntryState::Synced) => ("n_synced", "b_synced"),
         Some(EntryState::RemoteOnly) => ("n_remote", "b_remote"),
@@ -977,7 +1096,11 @@ impl Moon {
     ) -> Result<DirPage, MoonError> {
         let folders = self.folders_for(ring_id.clone(), dir.clone(), state)?;
         let page = self.files_for(ring_id, dir, state, offset, limit)?;
-        Ok(DirPage { folders, files: page.files, total_files: page.total_files })
+        Ok(DirPage {
+            folders,
+            files: page.files,
+            total_files: page.total_files,
+        })
     }
 
     /// The subfolders of `dir` (a Ring path such as `DCIM/2024`, `""` the root) with the totals
@@ -1030,7 +1153,10 @@ impl Moon {
         limit: u32,
     ) -> Result<FilesPage, MoonError> {
         let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
-            return Ok(FilesPage { files: Vec::new(), total_files: 0 });
+            return Ok(FilesPage {
+                files: Vec::new(),
+                total_files: 0,
+            });
         };
         let (prefix, _) = dir_bounds(&dir);
         let (count, _) = state_columns(state);
@@ -1040,7 +1166,9 @@ impl Moon {
             EntryState::RemoteOnly => "remote-only",
         });
         let total: i64 = self.db().query_row(
-            &format!("SELECT COALESCE(SUM({count}), 0) FROM dir_stats WHERE ring_id = ?1 AND dir = ?2"),
+            &format!(
+                "SELECT COALESCE(SUM({count}), 0) FROM dir_stats WHERE ring_id = ?1 AND dir = ?2"
+            ),
             params![ring.id, prefix],
             |r| r.get(0),
         )?;
@@ -1049,13 +1177,90 @@ impl Moon {
             "ORDER BY e.mtime_ns DESC, e.ring_path LIMIT ?4 OFFSET ?5",
             &[&ring.id, &prefix, &state_sql, &limit, &offset],
         )?;
-        Ok(FilesPage { files, total_files: total.max(0) as u64 })
+        Ok(FilesPage {
+            files,
+            total_files: total.max(0) as u64,
+        })
+    }
+
+    /// Files of `ring_id` by folder, type, extension, name and state, in the order asked,
+    /// with how many match in all and per type and extension (for filter chips).
+    pub fn find_files_for(&self, ring_id: String, q: FileQuery) -> Result<FoundFiles, MoonError> {
+        let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
+            return Ok(FoundFiles {
+                files: Vec::new(),
+                total: 0,
+                kinds: Vec::new(),
+                exts: Vec::new(),
+            });
+        };
+        let facet = |column: &str,
+                     cond: &str,
+                     args: &[rusqlite::types::Value]|
+         -> Result<Vec<FacetCount>, MoonError> {
+            let db = self.db();
+            let mut stmt = db.prepare(&format!(
+                "SELECT e.{column}, count(*) FROM entries e WHERE {cond}
+                 GROUP BY e.{column} ORDER BY count(*) DESC, e.{column}"
+            ))?;
+            let rows = stmt.query_map(sql_refs(args).as_slice(), |r| {
+                Ok(FacetCount {
+                    value: r.get(0)?,
+                    files: r.get::<_, i64>(1)?.max(0) as u64,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+
+        let (cond, args) = find_condition(ring.id, &q, true, true);
+        let total: i64 = self.db().query_row(
+            &format!("SELECT count(*) FROM entries e WHERE {cond}"),
+            sql_refs(&args).as_slice(),
+            |r| r.get(0),
+        )?;
+        let order = match q.sort {
+            FileSort::Newest => "e.mtime_ns DESC, e.ring_path",
+            FileSort::Oldest => "e.mtime_ns, e.ring_path",
+            FileSort::NameAsc => "e.name COLLATE NOCASE, e.ring_path",
+            FileSort::NameDesc => "e.name COLLATE NOCASE DESC, e.ring_path DESC",
+            FileSort::Largest => "e.size DESC, e.ring_path",
+            FileSort::Smallest => "e.size, e.ring_path",
+            FileSort::Type => "e.kind, e.ext, e.name COLLATE NOCASE, e.ring_path",
+        };
+        let mut page_args = args.clone();
+        page_args.push(rusqlite::types::Value::Integer(q.limit.into()));
+        page_args.push(rusqlite::types::Value::Integer(q.offset.into()));
+        let files = self.query_entries_tail(
+            &cond,
+            &format!("ORDER BY {order} LIMIT ? OFFSET ?"),
+            sql_refs(&page_args).as_slice(),
+        )?;
+
+        let (c, a) = find_condition(ring.id, &q, false, false);
+        let kinds = facet("kind", &c, &a)?;
+        let exts = if q.kind.is_some() {
+            let (c, a) = find_condition(ring.id, &q, true, false);
+            facet("ext", &c, &a)?
+        } else {
+            Vec::new()
+        };
+        Ok(FoundFiles {
+            files,
+            total: total.max(0) as u64,
+            kinds,
+            exts,
+        })
     }
 
     /// File counts per state under `dir` of `ring_id`, subfolders included.
     pub fn dir_counts_for(&self, ring_id: String, dir: String) -> Result<StateCounts, MoonError> {
         let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
-            return Ok(StateCounts { all: 0, local_only: 0, synced: 0, remote_only: 0 });
+            return Ok(StateCounts {
+                all: 0,
+                local_only: 0,
+                synced: 0,
+                remote_only: 0,
+            });
         };
         let (prefix, upper) = dir_bounds(&dir);
         let (l, s, r): (i64, i64, i64) = self.db().query_row(
@@ -1065,7 +1270,12 @@ impl Moon {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         let (l, s, r) = (l.max(0) as u64, s.max(0) as u64, r.max(0) as u64);
-        Ok(StateCounts { all: l + s + r, local_only: l, synced: s, remote_only: r })
+        Ok(StateCounts {
+            all: l + s + r,
+            local_only: l,
+            synced: s,
+            remote_only: r,
+        })
     }
 
     /// Files of `ring_id` waiting to be uploaded, and their size.
@@ -1080,7 +1290,10 @@ impl Moon {
             [ring.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        Ok(QueuedSummary { files: n.max(0) as u64, bytes: b.max(0) as u64 })
+        Ok(QueuedSummary {
+            files: n.max(0) as u64,
+            bytes: b.max(0) as u64,
+        })
     }
 
     /// JPEG thumbnail bytes for an entry's `thumb` from `ring_id`.
@@ -1275,8 +1488,11 @@ mod browse_tests {
                 )
                 .unwrap();
             }
-            db.execute("INSERT INTO outbox (entry_id, hashed_size, hashed_mtime_ns) VALUES (5, 80, 4)", [])
-                .unwrap();
+            db.execute(
+                "INSERT INTO outbox (entry_id, hashed_size, hashed_mtime_ns) VALUES (5, 80, 4)",
+                [],
+            )
+            .unwrap();
             hex_encode(&[0u8; 16])
         };
         (dir, moon, rid)
@@ -1285,36 +1501,167 @@ mod browse_tests {
     #[test]
     fn root_lists_folders_with_totals_and_top_files() {
         let (_d, m, rid) = moon_with_files();
-        let page = m.browse_dir_for(rid.clone(), String::new(), None, 0, 50).unwrap();
-        let folders: Vec<_> = page.folders.iter().map(|f| (f.name.as_str(), f.path.as_str(), f.files, f.bytes)).collect();
+        let page = m
+            .browse_dir_for(rid.clone(), String::new(), None, 0, 50)
+            .unwrap();
+        let folders: Vec<_> = page
+            .folders
+            .iter()
+            .map(|f| (f.name.as_str(), f.path.as_str(), f.files, f.bytes))
+            .collect();
         assert_eq!(
             folders,
-            [("DCIM", "DCIM", 4, 150), ("DCIM-not", "DCIM-not", 1, 160), ("dcim2", "dcim2", 1, 320)]
+            [
+                ("DCIM", "DCIM", 4, 150),
+                ("DCIM-not", "DCIM-not", 1, 160),
+                ("dcim2", "dcim2", 1, 320)
+            ]
         );
-        assert_eq!(page.files.iter().map(|e| e.ring_path.as_str()).collect::<Vec<_>>(), ["top.txt"]);
+        assert_eq!(
+            page.files
+                .iter()
+                .map(|e| e.ring_path.as_str())
+                .collect::<Vec<_>>(),
+            ["top.txt"]
+        );
         assert_eq!(page.total_files, 1);
     }
 
     #[test]
     fn subfolder_lists_children_and_pages_newest_first() {
         let (_d, m, rid) = moon_with_files();
-        let page = m.browse_dir_for(rid.clone(), "DCIM".into(), None, 0, 1).unwrap();
+        let page = m
+            .browse_dir_for(rid.clone(), "DCIM".into(), None, 0, 1)
+            .unwrap();
         assert_eq!(page.folders.len(), 1);
-        assert_eq!((page.folders[0].path.as_str(), page.folders[0].files), ("DCIM/2024", 2));
+        assert_eq!(
+            (page.folders[0].path.as_str(), page.folders[0].files),
+            ("DCIM/2024", 2)
+        );
         assert_eq!(page.total_files, 2);
-        assert_eq!(page.files.iter().map(|e| e.ring_path.as_str()).collect::<Vec<_>>(), ["DCIM/b.jpg"]);
+        assert_eq!(
+            page.files
+                .iter()
+                .map(|e| e.ring_path.as_str())
+                .collect::<Vec<_>>(),
+            ["DCIM/b.jpg"]
+        );
         let next = m.browse_dir_for(rid, "DCIM".into(), None, 1, 1).unwrap();
-        assert_eq!(next.files.iter().map(|e| e.ring_path.as_str()).collect::<Vec<_>>(), ["DCIM/a.jpg"]);
+        assert_eq!(
+            next.files
+                .iter()
+                .map(|e| e.ring_path.as_str())
+                .collect::<Vec<_>>(),
+            ["DCIM/a.jpg"]
+        );
+    }
+
+    #[test]
+    fn find_filters_by_type_extension_name_and_sorts() {
+        let (_d, m, rid) = moon_with_files();
+        {
+            let db = m.db();
+            db.execute(
+                "INSERT INTO entries (id, ring_id, ring_path, size, mtime_ns, state)
+                 VALUES (20, 1, 'DCIM/2024/Wakacje.MP4', 500, 9, 'synced'),
+                        (21, 1, 'DCIM/clip.mov', 30, 8, 'remote-only')",
+                [],
+            )
+            .unwrap();
+        }
+        let q = |dir: &str, deep: bool| FileQuery {
+            dir: dir.into(),
+            deep,
+            state: None,
+            kind: None,
+            ext: None,
+            name: None,
+            sort: FileSort::Newest,
+            offset: 0,
+            limit: 50,
+        };
+        let paths = |f: &FoundFiles| {
+            f.files
+                .iter()
+                .map(|e| e.ring_path.clone())
+                .collect::<Vec<_>>()
+        };
+        let facets = |v: &[FacetCount]| {
+            v.iter()
+                .map(|c| (c.value.clone(), c.files))
+                .collect::<Vec<_>>()
+        };
+
+        // Videos anywhere under DCIM, with the extension counts within videos.
+        let mut v = q("DCIM", true);
+        v.kind = Some("video".into());
+        let r = m.find_files_for(rid.clone(), v.clone()).unwrap();
+        assert_eq!(paths(&r), ["DCIM/2024/Wakacje.MP4", "DCIM/clip.mov"]);
+        assert_eq!(r.total, 2);
+        assert_eq!(facets(&r.kinds), [("image".into(), 4), ("video".into(), 2)]);
+        assert_eq!(facets(&r.exts), [("mov".into(), 1), ("mp4".into(), 1)]);
+        v.ext = Some("mp4".into());
+        assert_eq!(
+            paths(&m.find_files_for(rid.clone(), v).unwrap()),
+            ["DCIM/2024/Wakacje.MP4"]
+        );
+
+        // Only the folder itself unless deep; 'DCIM-not' is never under 'DCIM'.
+        assert_eq!(
+            m.find_files_for(rid.clone(), q("DCIM", false))
+                .unwrap()
+                .total,
+            3
+        );
+        assert_eq!(
+            m.find_files_for(rid.clone(), q("DCIM", true))
+                .unwrap()
+                .total,
+            6
+        );
+
+        // Name words: a trigram one and a short one, case-insensitive.
+        let mut n = q("", true);
+        n.name = Some("wakac P4".into());
+        assert_eq!(
+            paths(&m.find_files_for(rid.clone(), n).unwrap()),
+            ["DCIM/2024/Wakacje.MP4"]
+        );
+        let mut n = q("", true);
+        n.name = Some("100%".into());
+        assert!(m.find_files_for(rid.clone(), n).unwrap().files.is_empty());
+
+        let mut s = q("DCIM", false);
+        s.sort = FileSort::Largest;
+        assert_eq!(
+            paths(&m.find_files_for(rid.clone(), s.clone()).unwrap()),
+            ["DCIM/clip.mov", "DCIM/b.jpg", "DCIM/a.jpg"]
+        );
+        s.sort = FileSort::NameAsc;
+        assert_eq!(
+            paths(&m.find_files_for(rid, s).unwrap()),
+            ["DCIM/a.jpg", "DCIM/b.jpg", "DCIM/clip.mov"]
+        );
     }
 
     #[test]
     fn state_filter_keeps_only_matching_files_and_folders() {
         let (_d, m, rid) = moon_with_files();
-        let page = m.browse_dir_for(rid.clone(), "DCIM".into(), Some(EntryState::Synced), 0, 50).unwrap();
+        let page = m
+            .browse_dir_for(rid.clone(), "DCIM".into(), Some(EntryState::Synced), 0, 50)
+            .unwrap();
         assert!(page.folders.is_empty());
         assert_eq!(page.files.len(), 1);
-        let page = m.browse_dir_for(rid, String::new(), Some(EntryState::LocalOnly), 0, 50).unwrap();
-        assert_eq!(page.folders.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["DCIM"]);
+        let page = m
+            .browse_dir_for(rid, String::new(), Some(EntryState::LocalOnly), 0, 50)
+            .unwrap();
+        assert_eq!(
+            page.folders
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            ["DCIM"]
+        );
         assert!(page.files.is_empty());
     }
 

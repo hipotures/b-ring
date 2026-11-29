@@ -58,7 +58,8 @@ impl IndexReport {
     pub(crate) fn absorb(&mut self, later: IndexReport) {
         self.received += later.received;
         let room = Self::MAX_PATHS.saturating_sub(self.received_paths.len());
-        self.received_paths.extend(later.received_paths.into_iter().take(room));
+        self.received_paths
+            .extend(later.received_paths.into_iter().take(room));
         self.cursor = later.cursor;
     }
 }

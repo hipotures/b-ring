@@ -19,7 +19,9 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bring_uniffi::{Entry, EntryState, FolderSummary, StateCounts};
+use bring_uniffi::{
+    Entry, EntryState, FacetCount, FileQuery, FileSort, FolderSummary, StateCounts,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -45,6 +47,14 @@ pub(super) struct BrowseQuery {
     #[serde(default)]
     offset: u32,
     limit: Option<u32>,
+    /// `image`, `video`, `audio`, `document`, `archive` or `other`.
+    kind: Option<String>,
+    /// An extension within `kind` (`""`: names without one).
+    ext: Option<String>,
+    /// Words in the file name.
+    q: Option<String>,
+    /// `newest` (default), `oldest`, `name`, `name-desc`, `largest`, `smallest`, `type`.
+    sort: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -99,6 +109,35 @@ pub(super) struct BrowseDto {
     total_files: u64,
     /// Files under `dir`, subfolders included, per state (for the filter).
     counts: CountsDto,
+    /// Files under `dir`, subfolders included, per type: `[type, count]`.
+    kinds: Vec<(String, u64)>,
+    /// Per extension within the type asked for: `[ext, count]`.
+    exts: Vec<(String, u64)>,
+    /// A type, extension or name was asked for: `files` are matches from the
+    /// whole subtree and there are no `folders`.
+    found: bool,
+}
+
+fn parse_sort(s: Option<&str>) -> Result<FileSort, ApiError> {
+    Ok(match s.unwrap_or("newest") {
+        "" | "newest" => FileSort::Newest,
+        "oldest" => FileSort::Oldest,
+        "name" => FileSort::NameAsc,
+        "name-desc" => FileSort::NameDesc,
+        "largest" => FileSort::Largest,
+        "smallest" => FileSort::Smallest,
+        "type" => FileSort::Type,
+        other => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("unknown sort {other:?}"),
+            ));
+        }
+    })
+}
+
+fn pairs(v: Vec<FacetCount>) -> Vec<(String, u64)> {
+    v.into_iter().map(|c| (c.value, c.files)).collect()
 }
 
 fn state_name(s: EntryState) -> &'static str {
@@ -158,7 +197,8 @@ impl From<StateCounts> for CountsDto {
     }
 }
 
-/// One folder: subfolders, a page of its files (newest first) and counts.
+/// One folder: subfolders, a page of its files and counts. With a type,
+/// extension or name asked for, the matching files of the whole subtree instead.
 pub(super) async fn browse(
     State(web): State<Arc<Web>>,
     Path(ring): Path<String>,
@@ -168,18 +208,56 @@ pub(super) async fn browse(
     blocking(move || {
         let r = app.pick_ring(Some(&ring))?;
         let state = parse_state(q.state.as_deref())?;
+        let sort = parse_sort(q.sort.as_deref())?;
         let dir = q.dir.trim_matches('/').to_owned();
         let limit = q.limit.unwrap_or(200).clamp(1, MAX_PAGE);
-        let page =
+        let kind = q.kind.filter(|k| !k.is_empty() && k != "all");
+        let ext = q.ext.filter(|_| kind.is_some());
+        let name = q.q.filter(|s| !s.trim().is_empty());
+        let found = kind.is_some() || name.is_some();
+        let query = FileQuery {
+            dir: dir.clone(),
+            deep: found,
+            state,
+            kind,
+            ext,
+            name,
+            sort,
+            offset: q.offset,
+            limit,
+        };
+        let page = app.moon.find_files_for(r.ring_id.clone(), query.clone())?;
+        // The type counts are always for the whole subtree (the chips search
+        // it); a plain folder page only lists its own files.
+        let (kinds, exts) = if found {
+            (page.kinds, page.exts)
+        } else {
+            let deep = app.moon.find_files_for(
+                r.ring_id.clone(),
+                FileQuery {
+                    deep: true,
+                    limit: 0,
+                    ..query
+                },
+            )?;
+            (deep.kinds, deep.exts)
+        };
+        let folders = if found {
+            Vec::new()
+        } else {
             app.moon
-                .browse_dir_for(r.ring_id.clone(), dir.clone(), state, q.offset, limit)?;
+                .folders_for(r.ring_id.clone(), dir.clone(), state)?
+        };
         let counts = app.moon.dir_counts_for(r.ring_id, dir.clone())?;
         Ok(Json(BrowseDto {
             dir,
-            folders: page.folders.into_iter().map(FolderDto::from).collect(),
+            folders: folders.into_iter().map(FolderDto::from).collect(),
             files: page.files.into_iter().map(FileDto::from).collect(),
-            total_files: page.total_files,
+            total_files: page.total,
             counts: counts.into(),
+            kinds: pairs(kinds),
+            exts: pairs(exts),
+            found,
         }))
     })
     .await

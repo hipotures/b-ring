@@ -502,7 +502,10 @@ fn index_report_keeps_only_the_first_received_paths() {
     for p in ["a", "b"] {
         first.note_received(p);
     }
-    let mut later = IndexReport { cursor: 9, ..Default::default() };
+    let mut later = IndexReport {
+        cursor: 9,
+        ..Default::default()
+    };
     for p in ["c", "d"] {
         later.note_received(p);
     }
