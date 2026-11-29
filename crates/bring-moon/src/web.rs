@@ -115,6 +115,9 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/thumbs/{thumb}", get(files::thumb))
         .route("/api/rings/{ring}/files/{id}/thumb", get(files::file_thumb))
         .route("/api/rings/{ring}/files/{id}/preview", get(files::file_preview))
+        .route("/api/rings/{ring}/files/{id}/zoom", post(files::zoom_open))
+        .route("/api/rings/{ring}/files/{id}/zoom/{level}/{x}/{y}", get(files::zoom_tile))
+        .route("/api/rings/{ring}/zoom", delete(files::zoom_close))
         .route("/api/rings/{ring}/libraries", get(files::libraries))
         .route("/api/rings/{ring}/files/{id}/content", get(files::content))
         .route("/api/rings/{ring}/files/{id}/media", get(media::media))
@@ -406,6 +409,13 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for ApiError {
 impl From<MoonError> for ApiError {
     fn from(e: MoonError) -> Self {
         let status = match &e {
+            // "No such thing" and "busy, try again" reach the page as such.
+            MoonError::Server { status: 404, detail, .. } => {
+                return Self(StatusCode::NOT_FOUND, detail.clone());
+            }
+            MoonError::Server { status: 503, detail, .. } => {
+                return Self(StatusCode::SERVICE_UNAVAILABLE, detail.clone());
+            }
             MoonError::NotPaired => StatusCode::CONFLICT,
             MoonError::Network { .. } | MoonError::Server { .. } => StatusCode::BAD_GATEWAY,
             MoonError::PairingRejected => StatusCode::FORBIDDEN,

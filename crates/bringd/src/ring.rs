@@ -57,6 +57,8 @@ pub struct Ring {
     wan_url: Option<String>,
     stream_key: [u8; 32],
     libraries: crate::library::Libraries,
+    /// Pictures being zoomed into (kept across router rebuilds).
+    zoom: crate::zoom::Zoom,
     _watcher: WatcherHandle,
 }
 
@@ -130,6 +132,7 @@ impl Ring {
 
         Ok(Self {
             libraries,
+            zoom: crate::zoom::Zoom::new(),
             root,
             db,
             hashq,
@@ -161,6 +164,7 @@ impl Ring {
             pairing: self.pairing.clone(),
             notifier: self.notifier.clone(),
             libraries: self.libraries.clone(),
+            zoom: self.zoom.clone(),
         })
     }
 

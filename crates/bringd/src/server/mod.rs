@@ -44,6 +44,7 @@ pub struct AppState {
     pub pairing: Pairing,
     pub notifier: Notifier,
     pub libraries: crate::library::Libraries,
+    pub zoom: crate::zoom::Zoom,
 }
 
 /// Builds the API router.
@@ -62,6 +63,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/index/wait", get(index::wait))
         .route("/api/v1/libraries", get(index::libraries))
         .route("/api/v1/libraries/rescan", post(index::rescan_libraries))
+        .route("/api/v1/files/{id}/zoom", post(thumbs::zoom_open))
+        .route("/api/v1/files/{id}/zoom/{level}/{x}/{y}", get(thumbs::zoom_tile))
+        .route("/api/v1/zoom", axum::routing::delete(thumbs::zoom_close))
         .route("/api/v1/files/{id}/thumb", get(thumbs::file_thumb))
         .route("/api/v1/files/{id}/preview", get(thumbs::file_preview))
         .route("/api/v1/rescan", post(index::rescan))

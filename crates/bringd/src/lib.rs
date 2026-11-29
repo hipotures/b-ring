@@ -21,6 +21,7 @@ pub mod thumbs;
 pub mod tls;
 pub mod uploads;
 pub mod watcher;
+pub mod zoom;
 
 pub use config::Config;
 pub use ring::Ring;

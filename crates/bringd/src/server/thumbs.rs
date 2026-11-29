@@ -103,3 +103,71 @@ pub async fn file_thumb(
     };
     Ok(thumb(State(state), Path(hash.to_string())).await?.into_response())
 }
+
+/// `POST /files/{id}/zoom` — start zooming into a picture: the Ring cuts it
+/// into tiles held in memory, for this device only, in place of any picture
+/// it zoomed into before.
+pub async fn zoom_open(
+    State(state): State<AppState>,
+    axum::Extension(dev): axum::Extension<super::auth::AuthDevice>,
+    Path(id): Path<i64>,
+) -> Result<axum::Json<crate::zoom::ZoomInfo>, ApiError> {
+    let (row, disk) = super::files::live_file_on_disk(&state, id).await?;
+    if !crate::thumbs::has_preview_kind(row.mime.as_deref()) {
+        return Err(ApiError::not_found("not a picture"));
+    }
+    let key = crate::thumbs::preview_key(id, &row.stat());
+    let thumbs = state.thumbs.clone();
+    match state
+        .zoom
+        .open(dev.id, key, move || crate::zoom::Pyramid::build(&thumbs, &disk))
+        .await
+    {
+        Ok(info) => Ok(axum::Json(info)),
+        Err(crate::zoom::ZoomError::Busy) => Err(ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            bring_core::api::ErrorCode::Busy,
+            "the Ring is busy zooming into other pictures; try again in a moment",
+        )),
+        Err(crate::zoom::ZoomError::Undecodable) => {
+            Err(ApiError::not_found("this picture cannot be decoded"))
+        }
+    }
+}
+
+/// `GET /files/{id}/zoom/{level}/{x}/{y}` — one tile of the picture this
+/// device is zooming into.
+pub async fn zoom_tile(
+    State(state): State<AppState>,
+    axum::Extension(dev): axum::Extension<super::auth::AuthDevice>,
+    Path((id, level, x, y)): Path<(i64, u32, u32, u32)>,
+) -> Result<axum::response::Response, ApiError> {
+    let row = state
+        .db
+        .call(move |c| crate::store::file_by_id(c, id))
+        .await?
+        .filter(|r| !r.deleted)
+        .ok_or_else(|| ApiError::not_found("no such file"))?;
+    let key = crate::thumbs::preview_key(id, &row.stat());
+    let tile = state
+        .zoom
+        .tile(dev.id, &key, level, x, y)
+        .ok_or_else(|| ApiError::not_found("not zooming into this picture"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
+        ],
+        tile,
+    )
+        .into_response())
+}
+
+/// `DELETE /zoom` — this device left the picture: free it.
+pub async fn zoom_close(
+    State(state): State<AppState>,
+    axum::Extension(dev): axum::Extension<super::auth::AuthDevice>,
+) -> axum::http::StatusCode {
+    state.zoom.close(dev.id);
+    axum::http::StatusCode::NO_CONTENT
+}

@@ -357,6 +357,66 @@ pub(super) async fn file_preview(
         .into_response())
 }
 
+/// The Ring file behind a Moon entry of `ring`.
+fn ring_file(app: &crate::app::App, ring: &str, id: i64) -> Result<(String, i64), ApiError> {
+    let r = app.pick_ring(Some(ring))?;
+    let e = app.moon.entry(id)?;
+    let file_id = e
+        .remote_file_id
+        .filter(|_| e.ring_id == r.ring_id)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "not on the Ring".into()))?;
+    Ok((r.ring_id, file_id))
+}
+
+/// Start zooming into a picture at full resolution (the Ring keeps its
+/// tiles for this Moon until it leaves the picture).
+pub(super) async fn zoom_open(
+    State(web): State<Arc<Web>>,
+    Path((ring, id)): Path<(String, i64)>,
+) -> Result<Response, ApiError> {
+    let app = web.app.clone();
+    let json = blocking(move || {
+        let (ring_id, file_id) = ring_file(&app, &ring, id)?;
+        Ok(app.moon.zoom_open_for(ring_id, file_id)?)
+    })
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], json).into_response())
+}
+
+pub(super) async fn zoom_tile(
+    State(web): State<Arc<Web>>,
+    Path((ring, id, level, x, y)): Path<(String, i64, u32, u32, u32)>,
+) -> Result<Response, ApiError> {
+    let app = web.app.clone();
+    let bytes = blocking(move || {
+        let (ring_id, file_id) = ring_file(&app, &ring, id)?;
+        Ok(app.moon.zoom_tile_for(ring_id, file_id, level, x, y)?)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// Left the picture: the Ring frees its tiles.
+pub(super) async fn zoom_close(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let app = web.app.clone();
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        Ok(app.moon.zoom_close_for(r.ring_id)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// A Ring file's thumbnail by the file (for files without one yet: the Ring
 /// makes it now).
 pub(super) async fn file_thumb(

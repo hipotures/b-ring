@@ -123,7 +123,7 @@ impl ThumbStore {
         Some(dest)
     }
 
-    fn decode_any(&self, file: &Path) -> Option<DynamicImage> {
+    pub(crate) fn decode_any(&self, file: &Path) -> Option<DynamicImage> {
         decode_oriented(file)
             .map_err(|e| debug!(file = %file.display(), error = %e, "image decode failed"))
             .ok()

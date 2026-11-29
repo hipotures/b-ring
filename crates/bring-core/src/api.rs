@@ -24,6 +24,8 @@ pub enum ErrorCode {
     TooManyAttempts,
     RangeNotSatisfiable,
     InsufficientStorage,
+    /// Too much going on right now; try again in a moment.
+    Busy,
     Internal,
 }
 

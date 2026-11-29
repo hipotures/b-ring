@@ -299,6 +299,10 @@ impl Session {
         self.http.patch(self.url(path)).bearer_auth(&self.token)
     }
 
+    pub(crate) fn http_delete(&self, path: &str) -> RequestBuilder {
+        self.http.delete(self.url(path)).bearer_auth(&self.token)
+    }
+
     pub(crate) async fn send(&self, req: RequestBuilder) -> Result<reqwest::Response, MoonError> {
         client::send(req).await
     }
@@ -1398,6 +1402,43 @@ impl Moon {
         let s = self.session_for(&ring_id)?;
         self.rt
             .block_on(async { Ok(s.send(s.get("/libraries")).await?.text().await?) })
+    }
+
+    /// Starts zooming into a Ring picture: the Ring cuts it into tiles kept
+    /// for this device. The Ring's JSON (size, tile size, levels).
+    pub fn zoom_open_for(&self, ring_id: String, file_id: i64) -> Result<String, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        self.rt.block_on(async {
+            Ok(s.send(s.post(&format!("/files/{file_id}/zoom"))).await?.text().await?)
+        })
+    }
+
+    /// One tile of the picture this device is zooming into.
+    pub fn zoom_tile_for(
+        &self,
+        ring_id: String,
+        file_id: i64,
+        level: u32,
+        x: u32,
+        y: u32,
+    ) -> Result<Vec<u8>, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        self.rt.block_on(async {
+            Ok(s.send(s.get(&format!("/files/{file_id}/zoom/{level}/{x}/{y}")))
+                .await?
+                .bytes()
+                .await?
+                .to_vec())
+        })
+    }
+
+    /// Done zooming: the Ring frees the picture.
+    pub fn zoom_close_for(&self, ring_id: String) -> Result<(), MoonError> {
+        let s = self.session_for(&ring_id)?;
+        self.rt.block_on(async {
+            s.send(s.http_delete("/zoom")).await?;
+            Ok(())
+        })
     }
 
     /// Asks `ring_id` to look again at the libraries this device gets.
