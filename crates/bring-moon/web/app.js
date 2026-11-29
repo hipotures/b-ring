@@ -1,7 +1,8 @@
 // B-Ring desktop UI. Talks only to the local bring-moon daemon; the daemon
 // does the pairing, scanning and uploads. One page, hash routes:
-//   #/ring/<id>   one Ring (folders, overview, recent syncs, forget)
-//   #/ring/<id>/files/<dir>  the Ring's files: folders, thumbnails, preview
+//   #/ring/<id>   the Ring's files (what people open B-Ring for)
+//   #/ring/<id>/files/<dir>  a folder inside them: thumbnails, preview
+//   #/ring/<id>/settings  status details, watched folders, names, forget
 //   #/activity    syncs of all Rings
 //   #/pair        pair a new Ring
 //   #/settings    theme, about
@@ -242,8 +243,8 @@ function route() {
   const h = location.hash;
   let m;
   let next;
-  if ((m = h.match(/^#\/ring\/([0-9a-f]+)$/)) && ringById(m[1])) next = ringView(m[1]);
-  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/files(?:\/(.*))?$/)) && ringById(m[1])) next = filesView(m[1], decodeDir(m[2] || ""));
+  if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/)) && ringById(m[1])) next = ringView(m[1]);
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) next = filesView(m[1], decodeDir(m[2] || ""));
   else if (h === "#/activity") next = activityView();
   else if (h === "#/pair") next = pairView();
   else if (h === "#/settings") next = settingsView();
@@ -255,7 +256,6 @@ function route() {
   view = next;
   const main = $("#main");
   main.innerHTML = "";
-  main.classList.toggle("bm-main--wide", !!view.wide);
   view.mount(main);
   renderChrome();
   if (!route.first) main.focus({ preventScroll: true });
@@ -273,7 +273,53 @@ function replaceKeepingFocus(root, html) {
   if (key) $(key, root)?.focus({ preventScroll: true });
 }
 
-/* ---------- Ring view ------------------------------------------------- */
+/* ---------- Ring status pieces (shared by files and settings) --------- */
+
+/* Problems worth a banner; `link` adds a way to the settings page. */
+function ringAlerts(r, link = false) {
+  const s = state.status;
+  const last = r.last_sync;
+  const more = link ? ` <a href="${settingsHref(r.ring_id)}">Details</a>` : "";
+  const alerts = [];
+  if (!r.has_token) {
+    alerts.push(`<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body"><div class="tm-alert__title">This device has no token for ${esc(r.name)}</div>
+      The token file lost it. Forget this Ring in its settings and pair again.${more}</div></div>`);
+  }
+  if (last && !last.ok && s.syncing !== r.ring_id) {
+    const why = last.error
+      ? esc(last.error)
+      : `${plural(last.failed, "file", "files")} failed to upload; they will be retried.`;
+    alerts.push(`<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body"><div class="tm-alert__title">Last sync failed · ${esc(clock(last.at))}</div>${why}${more}</div></div>`);
+  }
+  if (last?.unavailable_folders) {
+    alerts.push(`<div class="tm-alert tm-alert--warning" role="status"><div class="tm-alert__body"><div class="tm-alert__title">${plural(last.unavailable_folders, "watched folder is", "watched folders are")} missing or unreadable</div>
+      Files from it stay on the Ring; nothing is deleted.${more}</div></div>`);
+  }
+  return alerts.join("");
+}
+
+/* Upload progress while this Ring syncs, else nothing. */
+function ringTransfer(r) {
+  const s = state.status;
+  if (s.syncing !== r.ring_id) return "";
+  const cur = s.current;
+  return cur
+    ? `<section class="tm-panel bm-transfer" aria-label="Upload in progress"><div class="tm-panel__body">
+        <div class="bm-transfer__head"><span class="tm-truncate tm-mono" data-tm-tip="${esc(cur.ring_path)}">${esc(cur.ring_path)}</span>
+        <span class="tm-num tm-meta">${bytes(cur.sent_bytes)} / ${bytes(cur.total_bytes)}</span></div>
+        <progress class="tm-progress" max="${cur.total_bytes || 1}" value="${cur.sent_bytes}" aria-label="Upload progress"></progress>
+      </div></section>`
+    : `<section class="tm-panel bm-transfer" aria-label="Sync in progress"><div class="tm-panel__body"><span class="tm-status">${mark("active")}Scanning folders and talking to the Ring…</span><progress class="tm-progress" aria-label="Sync in progress"></progress></div></section>`;
+}
+
+/* One quiet line: state, route, last sync. */
+function ringMeta(r) {
+  const st = ringState(r);
+  const last = r.last_sync;
+  return `${status(st.mark, st.label)}<span>${r.route === "wan" ? "WAN" : "LAN"}</span><span>${!last ? "not synced yet" : last.ok ? `synced ${esc(ago(last.at))}` : `failed ${esc(ago(last.at))}`}</span>`;
+}
+
+/* ---------- Ring settings view ---------------------------------------- */
 
 function ringView(ringId) {
   let root;
@@ -300,36 +346,7 @@ function ringView(ringId) {
 
 function ringHtml(r) {
   const s = state.status;
-  const st = ringState(r);
   const last = r.last_sync;
-  const syncingThis = s.syncing === r.ring_id;
-  const cur = syncingThis ? s.current : null;
-
-  const alerts = [];
-  if (!r.has_token) {
-    alerts.push(`<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body"><div class="tm-alert__title">This device has no token for ${esc(r.name)}</div>
-      The token file lost it. Forget this Ring below and pair again.</div></div>`);
-  }
-  if (last && !last.ok && !syncingThis) {
-    const why = last.error
-      ? esc(last.error)
-      : `${plural(last.failed, "file", "files")} failed to upload; they will be retried.`;
-    alerts.push(`<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body"><div class="tm-alert__title">Last sync failed · ${esc(clock(last.at))}</div>${why}</div></div>`);
-  }
-  if (last?.unavailable_folders) {
-    alerts.push(`<div class="tm-alert tm-alert--warning" role="status"><div class="tm-alert__body"><div class="tm-alert__title">${plural(last.unavailable_folders, "watched folder is", "watched folders are")} missing or unreadable</div>
-      Files from it stay on the Ring; nothing is deleted.</div></div>`);
-  }
-
-  const transfer = cur
-    ? `<section class="tm-panel bm-transfer" aria-label="Upload in progress"><div class="tm-panel__body">
-        <div class="bm-transfer__head"><span class="tm-truncate tm-mono" data-tm-tip="${esc(cur.ring_path)}">${esc(cur.ring_path)}</span>
-        <span class="tm-num tm-meta">${bytes(cur.sent_bytes)} / ${bytes(cur.total_bytes)}</span></div>
-        <progress class="tm-progress" max="${cur.total_bytes || 1}" value="${cur.sent_bytes}" aria-label="Upload progress"></progress>
-      </div></section>`
-    : syncingThis
-      ? `<section class="tm-panel bm-transfer" aria-label="Sync in progress"><div class="tm-panel__body"><span class="tm-status">${mark("active")}Scanning folders and talking to the Ring…</span><progress class="tm-progress" aria-label="Sync in progress"></progress></div></section>`
-      : "";
 
   const route = r.route === "wan" ? "WAN" : "LAN";
   const kpis = `<section class="tm-kpi-strip bm-kpis" aria-label="${esc(r.name)} in numbers">
@@ -357,18 +374,18 @@ function ringHtml(r) {
   return `
   <header class="tm-page-head">
     <div class="tm-page-head__text">
-      <div class="tm-eyebrow">Ring</div>
+      <div class="tm-eyebrow">Ring settings</div>
       <h1 class="tm-page-title">${esc(r.name)}</h1>
-      <p class="tm-meta-row">${status(st.mark, st.label)}<span>${route}</span><span class="tm-mono">${esc(r.device_slug)}/</span></p>
+      <p class="tm-meta-row">${ringMeta(r)}</p>
     </div>
     <div class="bm-actions">
+      <a class="tm-btn tm-btn--outline" href="${filesHref(r.ring_id)}">${icon("folder", "tm-icon--sm")}Files</a>
       <button class="tm-btn tm-btn--outline" type="button" data-act="sync" ${s.syncing ? "disabled" : ""}>${icon("refresh", "tm-icon--sm")}Sync now</button>
       <button class="tm-btn tm-btn--primary" type="button" data-act="add-folder" ${r.has_token ? "" : "disabled"}>${icon("plus", "tm-icon--sm")}Add folder</button>
     </div>
   </header>
-  ${ringTabs(r, "status")}
-  ${alerts.join("")}
-  ${transfer}
+  ${ringAlerts(r)}
+  ${ringTransfer(r)}
   ${kpis}
   <div class="bm-grid">
     <section class="tm-panel bm-span" aria-labelledby="h-folders">
@@ -383,8 +400,8 @@ function ringHtml(r) {
       <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-overview">Overview</h2></header>
       <div class="tm-panel__body">
         <dl class="bm-kv">
-          <dt>Name here</dt><dd><span>${esc(r.name)}</span><button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-act="rename-ring" aria-label="Rename this Ring" data-tm-tip="Rename (only on this computer)">${icon("edit")}</button></dd>
-          <dt>Folder on Ring</dt><dd><span class="tm-mono">${esc(r.device_slug)}/</span><button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-act="rename-device" aria-label="Rename this computer on the Ring" data-tm-tip="Rename this computer on the Ring">${icon("edit")}</button></dd>
+          <dt>Ring name</dt><dd><span>${esc(r.name)}</span><button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-act="rename-ring" aria-label="Rename this Ring" data-tm-tip="Rename (local only)">${icon("edit")}</button></dd>
+          <dt>Device folder</dt><dd><span class="tm-mono">${esc(r.device_slug)}/</span><button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-act="rename-device" aria-label="Rename this computer on the Ring" data-tm-tip="Rename this computer on the Ring">${icon("edit")}</button></dd>
           <dt>LAN</dt><dd class="tm-mono tm-wrap-anywhere">${esc(r.lan_url)}</dd>
           <dt>WAN</dt><dd class="tm-mono tm-wrap-anywhere">${r.wan_url ? esc(r.wan_url) : '<span class="tm-muted">none</span>'}</dd>
           <dt>Route</dt><dd>${route}</dd>
@@ -447,12 +464,12 @@ async function onRingClick(e, ringId) {
       return act(() => api("DELETE", `/api/folders/${b.dataset.id}`), "Folder removed");
     }
     case "rename-ring": {
-      const name = await askText({ title: "Rename Ring", label: "Name on this computer", value: r.name, hint: "Only this computer uses this name." });
+      const name = await askText({ title: "Rename Ring", label: "Ring name", value: r.name, hint: "Local only." });
       if (name) return act(() => api("POST", `/api/rings/${r.ring_id}/rename`, { name }), "Ring renamed");
       return;
     }
     case "rename-device": {
-      const name = await askText({ title: "Rename this computer", label: "Name on the Ring", value: r.device_slug, hint: "The Ring renames this computer's folder too." });
+      const name = await askText({ title: "Rename device folder", label: "Device folder", value: r.device_slug, hint: "Renamed on the Ring." });
       if (name) return act(() => api("POST", `/api/rings/${r.ring_id}/device-name`, { name }), "Renamed on the Ring");
       return;
     }
@@ -609,14 +626,8 @@ const encodeDir = (dir) => dir.split("/").filter(Boolean).map(encodeURIComponent
 function decodeDir(s) {
   try { return s.split("/").filter(Boolean).map(decodeURIComponent).join("/"); } catch { return ""; }
 }
-const filesHref = (ringId, dir = "") => `#/ring/${ringId}/files${dir ? `/${encodeDir(dir)}` : ""}`;
-
-function ringTabs(r, which) {
-  const tab = (id, href, label) =>
-    `<a class="tm-tab" role="tab" href="${href}" aria-selected="${which === id}">${label}</a>`;
-  return `<nav class="tm-tabs bm-tabs" role="tablist" aria-label="${esc(r.name)}">
-    ${tab("status", `#/ring/${r.ring_id}`, "Status")}${tab("files", filesHref(r.ring_id), "Files")}</nav>`;
-}
+const filesHref = (ringId, dir = "") => (dir ? `#/ring/${ringId}/files/${encodeDir(dir)}` : `#/ring/${ringId}`);
+const settingsHref = (ringId) => `#/ring/${ringId}/settings`;
 
 const FILTERS = [["all", "All"], ["local", "Local"], ["synced", "Synced"], ["remote", "Remote"]];
 const FILTER_TIP = {
@@ -653,6 +664,7 @@ function filesView(ringId, dir) {
   let loading = false;
   let seq = 0;
   let observer = null;
+  let lastSyncAt;
 
   async function load(more = false) {
     if (loading && more) return;
@@ -685,14 +697,14 @@ function filesView(ringId, dir) {
         ? `<li><span aria-current="page">${esc(p)}</span></li>`
         : `<li><a href="${filesHref(ringId, parts.slice(0, i + 1).join("/"))}">${esc(p)}</a></li>`));
     return `<header class="tm-page-head">
-      <div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">Files on ${esc(r.name)}</div>
+      <div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">${parts.length ? `Files on ${esc(r.name)}` : "Files"}</div>
         <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
-        ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : ""}</div>
+        ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : `<p class="tm-meta-row" id="fv-meta">${ringMeta(r)}</p>`}</div>
       <div class="bm-actions">
         ${parts.length ? `<a class="tm-btn tm-btn--outline" href="${filesHref(ringId, parts.slice(0, -1).join("/"))}">${icon("up", "tm-icon--sm")}Up</a>` : ""}
-        <button class="tm-btn tm-btn--outline" type="button" data-act="reload">${icon("refresh", "tm-icon--sm")}Refresh</button>
+        <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
-      ${ringTabs(r, "files")}
+      <div id="fv-status">${ringAlerts(r, true)}${ringTransfer(r)}</div>
       <div class="tm-toolbar bm-filebar">
         <fieldset class="tm-segmented tm-segmented--sm" aria-label="Show files"><legend class="tm-sr-only">Show files</legend>
           ${FILTERS.map(([id, label]) => `<label class="tm-segmented__option" data-tm-tip="${FILTER_TIP[id]}"><input type="radio" name="fv-filter" value="${id}" ${id === filter ? "checked" : ""}>${label} <span class="tm-num" data-count="${id}"></span></label>`).join("")}
@@ -728,7 +740,8 @@ function filesView(ringId, dir) {
     }
     const empty = !data.folders.length && !files.length
       ? `<div class="tm-state"><div class="tm-state__icon">${icon("folder")}</div><h2 class="tm-state__title">${filter === "all" ? "Nothing here yet" : `No ${FILTERS.find(([id]) => id === filter)[1].toLowerCase()} files here`}</h2>
-          <p class="tm-state__body">${filter === "all" ? `Add a watched folder to ${esc(r?.name || "this Ring")} or wait for the next sync.` : "Choose “All” to see every file."}</p></div>`
+          <p class="tm-state__body">${filter === "all" ? `Add a watched folder to ${esc(r?.name || "this Ring")} or wait for the next sync.` : "Choose “All” to see every file."}</p>
+          ${filter === "all" && !dir && r?.has_token ? `<button class="tm-btn tm-btn--primary" type="button" data-act="add-folder">${icon("plus", "tm-icon--sm")}Add folder</button>` : ""}</div>`
       : "";
     const fileHead = files.length
       ? `<div class="bm-section-meta tm-meta">${plural(data.total_files, "file", "files")} in this folder${data.folders.length ? ` · ${plural(data.folders.length, "folder", "folders")}` : ""}</div>`
@@ -780,17 +793,30 @@ function filesView(ringId, dir) {
       root.addEventListener("click", (e) => {
         const b = e.target.closest("[data-i], [data-act]");
         if (!b) return;
-        if (b.dataset.act === "reload") load();
+        if (b.dataset.act === "add-folder") { const r = ringById(ringId); if (r) addFolder(r); }
         else if (b.dataset.act === "more") load(true);
         else viewer(ringId, files, +b.dataset.i, {
           has: () => data.total_files > files.length,
           load: () => load(true).then(() => files),
         });
       });
+      lastSyncAt = ringById(ringId)?.last_sync?.at;
       load();
     },
+    /* Poll tick: refresh the status line and banners; reload the listing
+       once a sync finished, since it may have brought new files. */
+    update() {
+      const r = ringById(ringId);
+      if (!r) { location.hash = "#/"; return; }
+      const meta = $("#fv-meta", root);
+      if (meta) meta.innerHTML = ringMeta(r);
+      const box = $("#fv-status", root);
+      const html = ringAlerts(r, true) + ringTransfer(r);
+      if (box.innerHTML !== html) box.innerHTML = html;
+      const at = r.last_sync?.at;
+      if (at !== lastSyncAt) { lastSyncAt = at; load(); }
+    },
     leave() { observer?.disconnect(); seq++; },
-    wide: true,
   };
 }
 

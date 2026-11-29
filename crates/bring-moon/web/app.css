@@ -3,7 +3,6 @@
 
 .bm-page { display: flex; flex-direction: column; gap: var(--tm-gap-panel); }
 .bm-page > .tm-page-head { margin-bottom: 0; }
-.bm-narrow { max-width: var(--tm-content-narrow); }
 .bm-stack { display: flex; flex-direction: column; gap: var(--tm-space-3); }
 .bm-mt { margin-top: var(--tm-space-3); }
 .bm-pad { padding: var(--tm-space-3) var(--tm-panel-pad); margin: 0; }
@@ -11,9 +10,12 @@
 .bm-actions { display: flex; flex-wrap: wrap; gap: var(--tm-space-2); }
 .bm-host { margin-left: var(--tm-space-1); }
 
+/* Every page has the same width, so switching pages never makes content jump. */
+.tm-main { --_max: 80rem; }
+/* A scrollbar that comes and goes must not shift the page sideways. */
+html, .tm-main { scrollbar-gutter: stable; }
+
 /* Panels side by side on wide screens; folders and pairing take the full row. */
-/* Status pages read best at a moderate width; the file grid uses all of it. */
-.tm-main:not(.bm-main--wide) { --_max: 80rem; }
 
 .bm-grid {
   display: grid;
@@ -106,7 +108,6 @@
 }
 
 /* ---------- Ring files ---------- */
-.bm-tabs { margin-top: calc(var(--tm-gap-panel) * -0.5); }
 .bm-crumbs { margin-top: var(--tm-space-1); font-size: var(--tm-text-sm); }
 .bm-filebar { flex-wrap: wrap; gap: var(--tm-space-2); }
 .bm-filebar [data-count] { color: var(--tm-text-3); }
@@ -197,7 +198,6 @@
   .bm-viewer__img { max-height: 100%; }
   .bm-viewer__info { width: auto; max-height: 55%; border-left: 0; border-top: var(--tm-bw-1) solid var(--tm-line-1); }
 }
-.bm-tabs .tm-tab { text-decoration: none; }
 .bm-tile__icon { align-content: center; gap: var(--tm-space-1); padding: var(--tm-space-2); }
 .bm-tile__iconname { display: none; font-size: var(--tm-text-2xs); color: var(--tm-text-2); text-align: center; overflow: hidden; overflow-wrap: anywhere; max-height: 2.6em; }
 @media (max-width: 899px) { .bm-tile__iconname { display: block; } }

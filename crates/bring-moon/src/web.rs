@@ -102,6 +102,9 @@ pub fn router(web: Arc<Web>) -> Router {
 
 /// Host, Origin and session checks (see the module docs), plus headers that
 /// keep the page out of frames and caches.
+/// Requests slower than this are logged, to find what makes the UI lag.
+const SLOW: std::time::Duration = std::time::Duration::from_millis(300);
+
 async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
@@ -122,7 +125,9 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
     }
     let authed = bearer.is_some_and(|t| web.token_ok(t))
         || cookie(headers, COOKIE).is_some_and(|t| web.token_ok(t));
-    let path = req.uri().path();
+    let path = req.uri().path().to_owned();
+    let method = req.method().clone();
+    let started = std::time::Instant::now();
     let mut resp = if authed || path == "/login" {
         next.run(req).await
     } else if path.starts_with("/api/") {
@@ -134,6 +139,15 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
         )
             .into_response()
     };
+    // Time to the response head (a streamed body is not counted). The query
+    // is left out: the login link carries the session token there.
+    let took = started.elapsed();
+    if took >= SLOW {
+        eprintln!(
+            "bring-moon: slow request: {method} {path} took {} ms",
+            took.as_millis()
+        );
+    }
     let h = resp.headers_mut();
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
