@@ -410,10 +410,10 @@ pub(super) async fn content(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CONTENT_CSP),
     );
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
-    );
+    // Not stored: Chrome lets only one request per URL write its cache
+    // entry, so a video request waited (up to seconds) behind the prefetch
+    // or an earlier player of the same file. Repeats come from HEAD_CACHE.
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(resp)
 }
 

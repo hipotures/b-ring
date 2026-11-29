@@ -1008,12 +1008,16 @@ function viewer(ringId, files, start, more) {
      flash an empty stage. */
   function holdOld() {
     for (const v of stage.querySelectorAll("video")) {
-      if (v.readyState < 2 || !v.videoWidth) { v.remove(); continue; }
+      if (v.readyState < 2 || !v.videoWidth) continue;
       const c = document.createElement("canvas");
       c.width = v.videoWidth; c.height = v.videoHeight; c.className = v.className;
-      try { c.getContext("2d").drawImage(v, 0, 0); v.replaceWith(c); } catch { v.remove(); }
+      try { c.getContext("2d").drawImage(v, 0, 0); v.before(c); } catch { /* no frame to hold */ }
     }
+    // Stop every player while it is still on the stage, then drop it: a
+    // detached player would keep downloading (holding one of the browser's
+    // 6 connections) and could report a late error.
     stopMedia();
+    for (const m of stage.querySelectorAll("video, audio")) m.remove();
     const old = [...stage.children].filter((e) => e.matches(".bm-viewer__img, canvas"));
     for (const e of stage.children) if (!old.includes(e)) e.remove();
     for (const e of old) e.classList.add("bm-viewer__held");
@@ -1065,6 +1069,7 @@ function viewer(ringId, files, start, more) {
       const cannot = () => {
         if (files[i] !== f || !v.isConnected) return; // an earlier file's late error
         fallback(f, "This browser cannot play this video (format or codec). Download to watch it.");
+        nameCodec(f);
       };
       // A failed read (network, Ring) also ends in "error": try once more
       // before blaming the format, and say what the browser reported.
@@ -1077,6 +1082,7 @@ function viewer(ringId, files, start, more) {
         fallback(f, err && err.code !== 4
           ? `The video could not be read (${["", "aborted", "network error", "decode error"][err.code] || "error"}${err.message ? `: ${err.message}` : ""}). Try again or download it.`
           : `This browser cannot play this video (format or codec${err?.message ? `: ${err.message}` : ""}). Download to watch it.`);
+        if (!err || err.code === 4) nameCodec(f);
       });
       // Some codecs (e.g. HEVC in Firefox) load with sound but no picture.
       v.addEventListener("loadedmetadata", () => { if (!v.videoWidth) { stopMedia(); cannot(); } }, { once: true });
@@ -1099,6 +1105,18 @@ function viewer(ringId, files, start, more) {
     // Warm the cache for the next picture.
     const n = files[i + 1];
     if (n && kind(n) === "image" && SHOWABLE.test(n.mime || "")) new Image().src = contentUrl(ringId, n);
+  }
+
+  /* Says which codec the browser refused (e.g. HEVC, which Chrome on Linux
+     plays only with hardware decoding). */
+  async function nameCodec(f) {
+    try {
+      const m = mediaCache.get(f.id) || await api("GET", `/api/rings/${encodeURIComponent(ringId)}/files/${f.id}/media`);
+      mediaCache.set(f.id, m);
+      const codec = m.sections?.find((s) => s.title === "Video")?.rows.find((r) => r.label === "Codec")?.value;
+      const p = $(".bm-viewer__card .tm-meta", stage);
+      if (codec && p && files[i] === f) p.textContent = `This browser cannot play this video's codec: ${codec.split(" · ")[0]}. Download to watch it, or try another browser.`;
+    } catch { /* keep the generic text */ }
   }
 
   function fallback(f, why) {
