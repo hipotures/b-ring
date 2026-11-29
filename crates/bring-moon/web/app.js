@@ -1080,6 +1080,7 @@ function viewer(ringId, files, start, more) {
       fallback(f, "No preview for this type of file.");
     }
     renderInfo(f);
+    if (!d.contains(document.activeElement)) stage.focus({ preventScroll: true });
     prefetchNext();
     // Warm the cache for the next picture.
     const n = files[i + 1];
@@ -1207,9 +1208,10 @@ function viewer(ringId, files, start, more) {
   // Capture phase: runs before a focused player or button sees the key, so
   // ←/→ always page and Space always plays/pauses (a clicked video would
   // otherwise take the arrows for seeking, and a focused button would take
-  // Space as a click).
-  d.addEventListener("keydown", (e) => {
-    if (e.target.closest("input, textarea") || e.altKey || e.ctrlKey || e.metaKey) return;
+  // Space as a click). On the document, not the dialog: paging removes a
+  // clicked video, and focus then falls out of the dialog.
+  const onKey = (e) => {
+    if (!d.open || e.target.closest?.("input, textarea") || e.altKey || e.ctrlKey || e.metaKey) return;
     const m = $("video, audio", stage);
     if (e.key === " " && m && !e.target.closest(".bm-copyval")) {
       e.preventDefault(); e.stopPropagation();
@@ -1217,12 +1219,14 @@ function viewer(ringId, files, start, more) {
     } else if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); go(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); go(1); }
     else if (e.key === "i" && !e.shiftKey) toggleInfo();
-  }, true);
+  };
+  document.addEventListener("keydown", onKey, true);
   // A focused button fires its click on Space *up*; keep that from closing
   // the viewer or paging while a player is open.
-  d.addEventListener("keyup", (e) => {
-    if (e.key === " " && $("video, audio", stage)) { e.preventDefault(); e.stopPropagation(); }
-  }, true);
+  const onKeyUp = (e) => {
+    if (d.open && e.key === " " && $("video, audio", stage)) { e.preventDefault(); e.stopPropagation(); }
+  };
+  document.addEventListener("keyup", onKeyUp, true);
   let touch = null;
   // Swipes on a player are scrubbing, not paging.
   stage.addEventListener("touchstart", (e) => { touch = e.touches.length === 1 && !e.target.closest("video, audio") ? e.touches[0].clientX : null; }, { passive: true });
@@ -1233,6 +1237,8 @@ function viewer(ringId, files, start, more) {
     touch = null;
   });
   d.addEventListener("close", () => {
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("keyup", onKeyUp, true);
     stopMedia();
     probeAbort?.abort();
     history.replaceState(null, "", location.hash.split("?")[0]);
