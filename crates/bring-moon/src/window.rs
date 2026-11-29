@@ -218,6 +218,8 @@ user_pref("startup.homepage_welcome_url", "");
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.startup.page", 0);
+user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("browser.tabs.inTitlebar", 0);
 user_pref("browser.link.open_newwindow", 2);
@@ -235,7 +237,7 @@ const USER_CHROME: &str =
 /// state is seeded instead (only for a new profile).
 fn firefox_size() -> String {
     format!(
-        r#"{{"chrome://browser/content/browser.xhtml":{{"main-window":{{"width":"{WIDTH}","height":"{HEIGHT}","sizemode":"normal"}}}}}}"#
+        r#"{{"chrome://browser/content/browser.xhtml":{{"main-window":{{"width":"{WIDTH}","height":"{HEIGHT}","screenX":"80","screenY":"60","sizemode":"normal"}}}}}}"#
     )
 }
 
@@ -262,6 +264,7 @@ pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<String, Strin
         if first {
             let _ = std::fs::write(profile.join("xulstore.json"), firefox_size());
         }
+        forget_session(&profile);
     }
     spawn(Command::new(&bin).args(args(kind, url, &profile, first)))
         .map_err(|e| format!("{}: {e}", bin.display()))?;
@@ -270,6 +273,20 @@ pub fn open(url: &str, data_dir: &Path, choice: &Choice) -> Result<String, Strin
         bin.display(),
         profile.display()
     ))
+}
+
+/// Before Firefox starts on the profile, drop its saved session: each start
+/// opens just the bring-moon page, without "Open previous tabs?". Left
+/// alone while that Firefox runs (on Linux its `lock` link exists then; on
+/// macOS that cannot be told from the files, so nothing is removed there).
+fn forget_session(profile: &Path) {
+    if cfg!(target_os = "macos") || std::fs::symlink_metadata(profile.join("lock")).is_ok() {
+        return;
+    }
+    for f in ["sessionstore.jsonlz4", "sessionCheckpoints.json"] {
+        let _ = std::fs::remove_file(profile.join(f));
+    }
+    let _ = std::fs::remove_dir_all(profile.join("sessionstore-backups"));
 }
 
 fn default_browser(url: &str) -> Result<(), String> {
