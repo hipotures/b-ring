@@ -1062,8 +1062,22 @@ function viewer(ringId, files, start, more) {
       const v = place(`<video class="bm-viewer__img bm-viewer__video" controls autoplay playsinline preload="metadata" ${t ? `poster="${t}"` : ""} aria-label="${esc(f.name)}"></video>`, "loadeddata", old);
       keepVolume(v);
       watchPlayback(v, f);
-      const cannot = () => fallback(f, "This browser cannot play this video (format or codec). Download to watch it.");
-      v.addEventListener("error", cannot, { once: true });
+      const cannot = () => {
+        if (files[i] !== f || !v.isConnected) return; // an earlier file's late error
+        fallback(f, "This browser cannot play this video (format or codec). Download to watch it.");
+      };
+      // A failed read (network, Ring) also ends in "error": try once more
+      // before blaming the format, and say what the browser reported.
+      let retried = false;
+      v.addEventListener("error", () => {
+        if (files[i] !== f || !v.isConnected) return;
+        const err = v.error;
+        if (!retried && err && err.code !== 4) { retried = true; v.load(); v.play().catch(() => {}); return; }
+        if (!retried && err) { retried = true; v.src = contentUrl(ringId, f); return; }
+        fallback(f, err && err.code !== 4
+          ? `The video could not be read (${["", "aborted", "network error", "decode error"][err.code] || "error"}${err.message ? `: ${err.message}` : ""}). Try again or download it.`
+          : `This browser cannot play this video (format or codec${err?.message ? `: ${err.message}` : ""}). Download to watch it.`);
+      });
       // Some codecs (e.g. HEVC in Firefox) load with sound but no picture.
       v.addEventListener("loadedmetadata", () => { if (!v.videoWidth) { stopMedia(); cannot(); } }, { once: true });
       v.src = contentUrl(ringId, f);
