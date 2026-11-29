@@ -435,7 +435,10 @@ fn fake_moon_full_cycle() {
     let url = "https://pbs.twimg.com/media/GaB3xYzW4AAbcdE.jpg";
     // (python3 sets it: this crate forbids the unsafe a direct call needs.)
     let has_xattr = std::process::Command::new("python3")
-        .args(["-c", "import os,sys; os.setxattr(sys.argv[1], 'user.xdg.origin.url', sys.argv[2].encode())"])
+        .args([
+            "-c",
+            "import os,sys; os.setxattr(sys.argv[1], 'user.xdg.origin.url', sys.argv[2].encode())",
+        ])
         .arg(&dl)
         .arg(url)
         .status()
@@ -456,19 +459,36 @@ fn fake_moon_full_cycle() {
     let after_share = moon.entry(remote_share.id).unwrap();
     assert_eq!(after_share.source.as_deref(), Some("com.twitter.android"));
     if has_xattr {
-        assert_eq!(moon.entry(dl_share.id).unwrap().source.as_deref(), Some(url));
+        assert_eq!(
+            moon.entry(dl_share.id).unwrap().source.as_deref(),
+            Some(url)
+        );
     } else {
         eprintln!("no user xattrs on this file system: download-address check skipped");
     }
     let ring_sources: Vec<(String, Option<String>)> = {
         let c = rusqlite::Connection::open(d.join("data/ring.db")).unwrap();
-        let mut s = c.prepare("SELECT path, source FROM files WHERE path LIKE 'Custom/Sub/%' ORDER BY path").unwrap();
-        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
+        let mut s = c
+            .prepare("SELECT path, source FROM files WHERE path LIKE 'Custom/Sub/%' ORDER BY path")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     };
-    assert_eq!(ring_sources[1], ("Custom/Sub/note.txt".into(), Some("com.twitter.android".into())));
+    assert_eq!(
+        ring_sources[1],
+        (
+            "Custom/Sub/note.txt".into(),
+            Some("com.twitter.android".into())
+        )
+    );
     assert_eq!(after_share.state, EntryState::RemoteOnly);
     assert_eq!(after_share.local_path, None);
-    assert!(!staged.exists(), "staged share copy must be deleted after ACK");
+    assert!(
+        !staged.exists(),
+        "staged share copy must be deleted after ACK"
+    );
     assert_eq!(
         std::fs::read(d.join("ring/Custom/Sub/note.txt")).unwrap(),
         b"tiny note"
@@ -504,7 +524,11 @@ fn fake_moon_full_cycle() {
         panic!("expected Renamed event");
     };
     assert_eq!(
-        (device.name.as_str(), device.slug.as_str(), device.device_uuid.as_str()),
+        (
+            device.name.as_str(),
+            device.slug.as_str(),
+            device.device_uuid.as_str()
+        ),
         ("Work Phone", "work-phone", renamed_ring.device_id.as_str())
     );
     assert!(

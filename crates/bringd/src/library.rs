@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use bring_core::RelPath;
 use bring_core::api::{EXTERNAL_DIR, LibraryError, LibraryInfo};
 use bring_core::db::{self, DbError};
-use bring_core::RelPath;
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{info, warn};
 
@@ -87,7 +87,14 @@ impl Libraries {
             .name("bring-libraries".into())
             .spawn(move || {
                 let send = |p: RelPath| hashq.enqueue(p);
-                worker(&db, &w, &Handoff { send: &send, thumbs: Some(&thumbs) })
+                worker(
+                    &db,
+                    &w,
+                    &Handoff {
+                        send: &send,
+                        thumbs: Some(&thumbs),
+                    },
+                )
             });
         if let Err(e) = spawned {
             warn!(error = %e, "cannot start the library scanner");
@@ -243,9 +250,18 @@ struct DbRow {
 }
 
 enum Op {
-    Insert { path: RelPath, stat: DiskStat },
-    Update { id: i64, path: RelPath, stat: DiskStat },
-    Tombstone { id: i64 },
+    Insert {
+        path: RelPath,
+        stat: DiskStat,
+    },
+    Update {
+        id: i64,
+        path: RelPath,
+        stat: DiskStat,
+    },
+    Tombstone {
+        id: i64,
+    },
 }
 
 #[derive(Default)]
@@ -294,7 +310,10 @@ fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
     let empty = match std::fs::read_dir(&lib.root) {
         Ok(mut it) => it.next().is_none(),
         Err(e) => {
-            let msg = format!("cannot read {}: {e} (disk not mounted?)", lib.root.display());
+            let msg = format!(
+                "cannot read {}: {e} (disk not mounted?)",
+                lib.root.display()
+            );
             finish(&db.lock(), lib, "failed", Some(&msg))?;
             return Ok(());
         }
@@ -454,7 +473,11 @@ impl Scan<'_> {
                             self.delta.changed += 1;
                         }
                         self.to_hand.push(path.clone());
-                        self.ops.push(Op::Update { id: r.id, path, stat });
+                        self.ops.push(Op::Update {
+                            id: r.id,
+                            path,
+                            stat,
+                        });
                     }
                     // Indexed before, but its hash, thumbnail or preview is
                     // still missing (a restart, a failed read).
@@ -781,7 +804,9 @@ pub fn add(
     if !root.is_dir() {
         return Err(invalid(format!("{} is not a folder", root.display())));
     }
-    let ring_root = ring_root.canonicalize().unwrap_or_else(|_| ring_root.to_owned());
+    let ring_root = ring_root
+        .canonicalize()
+        .unwrap_or_else(|_| ring_root.to_owned());
     if root.starts_with(&ring_root) || ring_root.starts_with(&root) {
         return Err(invalid(format!(
             "{} overlaps the Ring folder {}",
@@ -859,8 +884,9 @@ pub fn share(c: &mut Connection, name: &str, device: &str) -> Result<LibraryInfo
     )?;
     if new > 0 {
         // `base + id` is unique and above every seq handed out so far.
-        let base: i64 =
-            tx.query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| r.get(0))?;
+        let base: i64 = tx.query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| {
+            r.get(0)
+        })?;
         let max_id: i64 = tx.query_row(
             "SELECT COALESCE(MAX(id), 0) FROM files WHERE library_id = ?1",
             [id],
@@ -923,24 +949,27 @@ pub fn remove(c: &Connection, name: &str) -> Result<LibraryInfo, LibraryErr> {
 
 pub fn errors(c: &Connection, name: &str) -> Result<Vec<LibraryError>, LibraryErr> {
     let (id, _) = active(c, name)?;
-    Ok(c
-        .prepare(
-            "SELECT path, error, at FROM library_errors WHERE library_id = ?1
+    Ok(c.prepare(
+        "SELECT path, error, at FROM library_errors WHERE library_id = ?1
              ORDER BY path LIMIT 1000",
-        )?
-        .query_map([id], |r| {
-            Ok(LibraryError {
-                path: r.get(0)?,
-                error: r.get(1)?,
-                at: r.get(2)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?)
+    )?
+    .query_map([id], |r| {
+        Ok(LibraryError {
+            path: r.get(0)?,
+            error: r.get(1)?,
+            at: r.get(2)?,
+        })
+    })?
+    .collect::<Result<_, _>>()?)
 }
 
 /// Where a row's file is on disk: under the Ring folder, or under its
 /// library's folder. `None` for a library that is gone.
-pub fn disk_path(c: &Connection, ring_root: &Path, row: &FileRow) -> Result<Option<PathBuf>, DbError> {
+pub fn disk_path(
+    c: &Connection,
+    ring_root: &Path,
+    row: &FileRow,
+) -> Result<Option<PathBuf>, DbError> {
     let Some(lib) = row.library_id else {
         return Ok(Some(row.path.to_fs_path(ring_root)));
     };

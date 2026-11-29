@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "bring-cli"
-version = "0.1.204"
+version = "0.1.205"
 dependencies = [
  "bring-core",
  "clap",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "bring-core"
-version = "0.1.204"
+version = "0.1.205"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "bring-moon"
-version = "0.1.204"
+version = "0.1.205"
 dependencies = [
  "axum",
  "bring-core",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "bring-uniffi"
-version = "0.1.204"
+version = "0.1.205"
 dependencies = [
  "bring-core",
  "getrandom 0.4.3",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "bringd"
-version = "0.1.204"
+version = "0.1.205"
 dependencies = [
  "axum",
  "axum-server",
@@ -482,6 +482,7 @@ dependencies = [
  "getrandom 0.4.3",
  "http-body-util",
  "image",
+ "jpeg-encoder",
  "mime_guess",
  "notify-debouncer-full",
  "notify-rust",
@@ -1512,6 +1513,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "js-sys"

@@ -65,7 +65,10 @@ pub fn is_thumbable(mime: Option<&str>) -> bool {
 /// True if files of this MIME type get a screen-size preview (pictures;
 /// a video plays itself).
 pub fn has_preview_kind(mime: Option<&str>) -> bool {
-    matches!(mime.and_then(source_for), Some(Source::Image | Source::FfmpegImage))
+    matches!(
+        mime.and_then(source_for),
+        Some(Source::Image | Source::FfmpegImage)
+    )
 }
 
 /// Name of a file's stored preview: the row and the version of the file.
@@ -107,10 +110,12 @@ impl ThumbStore {
         let source = mime.and_then(source_for)?;
         let jpeg = match source {
             Source::Video => return None,
-            Source::Image if mime == Some("image/jpeg") => match crate::preview::largest(file, PREVIEW_MIN) {
-                Some(p) => embedded_preview(p)?,
-                None => scaled_preview(&self.decode_any(file)?)?,
-            },
+            Source::Image if mime == Some("image/jpeg") => {
+                match crate::preview::largest(file, PREVIEW_MIN) {
+                    Some(p) => embedded_preview(p)?,
+                    None => scaled_preview(&self.decode_any(file)?)?,
+                }
+            }
             Source::Image => scaled_preview(&self.decode_any(file)?)?,
             Source::FfmpegImage => scaled_preview(&self.ffmpeg_frame(file, false)?)?,
         };
@@ -294,7 +299,11 @@ fn embedded_preview(p: crate::preview::Largest) -> Option<Vec<u8>> {
 
 fn scaled_preview(img: &DynamicImage) -> Option<Vec<u8>> {
     let img = if img.width().max(img.height()) > PREVIEW_MAX {
-        img.resize(PREVIEW_MAX, PREVIEW_MAX, image::imageops::FilterType::Triangle)
+        img.resize(
+            PREVIEW_MAX,
+            PREVIEW_MAX,
+            image::imageops::FilterType::Triangle,
+        )
     } else {
         img.clone()
     };
@@ -381,7 +390,11 @@ mod tests {
         // Upright, no bars: the embedded bytes as they are.
         let preview = jpeg(900, 600, 200);
         let src = d.path().join("cam.jpg");
-        std::fs::write(&src, camera_file(&jpeg(1800, 1200, 10), &jpeg(160, 107, 20), &preview, 1)).unwrap();
+        std::fs::write(
+            &src,
+            camera_file(&jpeg(1800, 1200, 10), &jpeg(160, 107, 20), &preview, 1),
+        )
+        .unwrap();
         let out = s.preview(&src, Some("image/jpeg"), "1-a").unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), preview);
         assert!(out.starts_with(d.path().join("data/previews")));
@@ -389,7 +402,16 @@ mod tests {
         std::fs::remove_file(&src).unwrap();
         assert_eq!(s.preview(&src, Some("image/jpeg"), "1-a"), Some(out));
         // Turned upright and the bar cut off.
-        std::fs::write(&src, camera_file(&jpeg(1800, 1200, 10), &jpeg(160, 107, 20), &jpeg(898, 600, 200), 6)).unwrap();
+        std::fs::write(
+            &src,
+            camera_file(
+                &jpeg(1800, 1200, 10),
+                &jpeg(160, 107, 20),
+                &jpeg(898, 600, 200),
+                6,
+            ),
+        )
+        .unwrap();
         let img = image::open(s.preview(&src, Some("image/jpeg"), "1-b").unwrap()).unwrap();
         assert_eq!((img.width(), img.height()), (599, 898));
         // No preview inside: the photo scaled down once.

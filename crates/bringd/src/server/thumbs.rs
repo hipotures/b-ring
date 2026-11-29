@@ -101,7 +101,9 @@ pub async fn file_thumb(
             made
         }
     };
-    Ok(thumb(State(state), Path(hash.to_string())).await?.into_response())
+    Ok(thumb(State(state), Path(hash.to_string()))
+        .await?
+        .into_response())
 }
 
 /// `POST /files/{id}/zoom` — start zooming into a picture: the Ring cuts it
@@ -120,7 +122,9 @@ pub async fn zoom_open(
     let thumbs = state.thumbs.clone();
     match state
         .zoom
-        .open(dev.id, key, move || crate::zoom::Pyramid::build(&thumbs, &disk))
+        .open(dev.id, key, move || {
+            crate::zoom::Pyramid::build(&thumbs, &disk)
+        })
         .await
     {
         Ok(info) => Ok(axum::Json(info)),
@@ -149,10 +153,18 @@ pub async fn zoom_tile(
         .filter(|r| !r.deleted)
         .ok_or_else(|| ApiError::not_found("no such file"))?;
     let key = crate::thumbs::preview_key(id, &row.stat());
-    let tile = state
+    let pyramid = state
         .zoom
-        .tile(dev.id, &key, level, x, y)
+        .pyramid(dev.id, &key)
         .ok_or_else(|| ApiError::not_found("not zooming into this picture"))?;
+    // Cut already, or cut now if the background has not got to it yet.
+    let tile = match pyramid.ready_tile(level, x, y) {
+        Some(t) => Some(t),
+        None => tokio::task::spawn_blocking(move || pyramid.tile(level, x, y))
+            .await
+            .map_err(ApiError::internal)?,
+    }
+    .ok_or_else(|| ApiError::not_found("no such tile"))?;
     Ok((
         [
             (header::CONTENT_TYPE, "image/jpeg"),

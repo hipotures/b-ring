@@ -45,7 +45,15 @@ impl T {
             match job {
                 Some(Job::Scan(l)) => {
                     let send = |p: RelPath| self.handed.lock().unwrap().push(p.as_str().to_owned());
-                    scan(&self.db, &l, &Handoff { send: &send, thumbs: None }).unwrap()
+                    scan(
+                        &self.db,
+                        &l,
+                        &Handoff {
+                            send: &send,
+                            thumbs: None,
+                        },
+                    )
+                    .unwrap()
                 }
                 Some(Job::Drop(id)) => drop_rows(&self.db, id).unwrap(),
                 None => return,
@@ -61,7 +69,9 @@ impl T {
     fn live(&self) -> Vec<String> {
         self.db
             .lock()
-            .prepare("SELECT path FROM files WHERE library_id IS NOT NULL AND deleted = 0 ORDER BY path")
+            .prepare(
+                "SELECT path FROM files WHERE library_id IS NOT NULL AND deleted = 0 ORDER BY path",
+            )
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -72,14 +82,19 @@ impl T {
     fn seq_of(&self, path: &str) -> i64 {
         self.db
             .lock()
-            .query_row("SELECT seq FROM files WHERE path = ?1", [path], |r| r.get(0))
+            .query_row("SELECT seq FROM files WHERE path = ?1", [path], |r| {
+                r.get(0)
+            })
             .unwrap()
     }
 
     fn device(&self, name: &str) -> i64 {
         let mut uuid = [0u8; 16];
         uuid[..name.len().min(16)].copy_from_slice(&name.as_bytes()[..name.len().min(16)]);
-        devices::register(&self.db.lock(), uuid, name, 1).unwrap().0.id
+        devices::register(&self.db.lock(), uuid, name, 1)
+            .unwrap()
+            .0
+            .id
     }
 }
 
@@ -120,7 +135,9 @@ fn scan_indexes_in_place_and_finishes() {
     assert_eq!((hash, added, mime.as_str()), (None, 0, "image/jpeg"));
     // The library's folder is where its files are read from.
     let row = store::file_by_id(&t.db.lock(), 1).unwrap().unwrap();
-    let disk = disk_path(&t.db.lock(), t.ring.path(), &row).unwrap().unwrap();
+    let disk = disk_path(&t.db.lock(), t.ring.path(), &row)
+        .unwrap()
+        .unwrap();
     assert!(disk.starts_with(t.lib.path().canonicalize().unwrap()));
     assert!(disk.is_file());
 }
@@ -141,7 +158,11 @@ fn rescan_adds_changes_and_tombstones() {
     t.run();
     assert_eq!(
         t.live(),
-        ["external/photos/a.jpg", "external/photos/d/c.jpg", "external/photos/e.jpg"]
+        [
+            "external/photos/a.jpg",
+            "external/photos/d/c.jpg",
+            "external/photos/e.jpg"
+        ]
     );
     let i = t.info();
     assert_eq!((i.added, i.changed, i.removed, i.files), (1, 1, 1, 3));
@@ -170,7 +191,10 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
     };
     {
         let send = |_: RelPath| {};
-        let hand = Handoff { send: &send, thumbs: None };
+        let hand = Handoff {
+            send: &send,
+            thumbs: None,
+        };
         let mut s = Scan {
             db: &t.db,
             hand: &hand,
@@ -195,16 +219,18 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
     }
     let i = t.info();
     assert_eq!((i.files, i.state.as_str()), (10, "scanning"));
-    let cursor: String = t
-        .db
-        .lock()
-        .query_row("SELECT scan_cursor FROM libraries", [], |r| r.get(0))
-        .unwrap();
+    let cursor: String =
+        t.db.lock()
+            .query_row("SELECT scan_cursor FROM libraries", [], |r| r.get(0))
+            .unwrap();
     assert_eq!(cursor, "d0/f27.jpg");
     let first = t.seq_of("external/photos/d0/f00.jpg");
     t.run();
     let i = t.info();
-    assert_eq!((i.files, i.added, i.removed, i.state.as_str()), (30, 30, 0, "done"));
+    assert_eq!(
+        (i.files, i.added, i.removed, i.state.as_str()),
+        (30, 30, 0, "done")
+    );
     assert_eq!(t.live().len(), 30);
     // d0 was not walked again.
     assert_eq!(t.seq_of("external/photos/d0/f00.jpg"), first);
@@ -221,7 +247,11 @@ fn an_empty_or_missing_folder_does_not_wipe_the_library() {
     t.run();
     let i = t.info();
     assert_eq!(i.state, "failed");
-    assert!(i.last_error.unwrap().contains("not mounted"), "{:?}", t.info());
+    assert!(
+        i.last_error.unwrap().contains("not mounted"),
+        "{:?}",
+        t.info()
+    );
     assert_eq!(t.live().len(), 1);
 }
 
@@ -297,7 +327,9 @@ fn only_chosen_devices_get_the_files() {
         .map(|e| e.path.to_string())
         .collect();
     assert_eq!(got, ["external/photos/a.jpg"]);
-    assert!(db::next_seq(&c).unwrap() > store::index_since(&c, cursor, 100, phone).unwrap().0[0].seq);
+    assert!(
+        db::next_seq(&c).unwrap() > store::index_since(&c, cursor, 100, phone).unwrap().0[0].seq
+    );
 }
 
 #[test]
@@ -340,7 +372,11 @@ fn scan_hands_files_to_the_hasher_until_they_are_done() {
     // the type has them), once its row is in the index.
     assert_eq!(
         taken(&t),
-        ["external/photos/a.jpg", "external/photos/b.jpg", "external/photos/notes.txt"]
+        [
+            "external/photos/a.jpg",
+            "external/photos/b.jpg",
+            "external/photos/notes.txt"
+        ]
     );
     // The hasher did a.jpg and notes.txt; b.jpg is still missing its thumbnail.
     let c = t.db.lock();
@@ -349,11 +385,18 @@ fn scan_hands_files_to_the_hasher_until_they_are_done() {
     drop(c);
     rescan(&t.db.lock(), "photos").unwrap();
     t.run();
-    assert_eq!(taken(&t), ["external/photos/b.jpg"], "only what is unfinished");
+    assert_eq!(
+        taken(&t),
+        ["external/photos/b.jpg"],
+        "only what is unfinished"
+    );
     // A changed file goes again.
     std::thread::sleep(Duration::from_millis(20));
     write(t.lib.path(), "a.jpg", "changed");
     rescan(&t.db.lock(), "photos").unwrap();
     t.run();
-    assert_eq!(taken(&t), ["external/photos/a.jpg", "external/photos/b.jpg"]);
+    assert_eq!(
+        taken(&t),
+        ["external/photos/a.jpg", "external/photos/b.jpg"]
+    );
 }

@@ -213,16 +213,23 @@ mod tests {
         reconcile(&root, &db, None).unwrap();
         let added = |name: &str| -> (Option<i64>, i64) {
             db.lock()
-                .query_row("SELECT added_at, seq FROM files WHERE path = ?1", [name], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+                .query_row(
+                    "SELECT added_at, seq FROM files WHERE path = ?1",
+                    [name],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .unwrap()
         };
         let now = crate::devices::now_secs();
         assert!(added("new.jpg").0.is_some_and(|a| (now - a).abs() < 5));
 
         // A row from before the column: filled from ctime, and re-sent.
-        db.lock().execute("UPDATE files SET added_at = NULL WHERE path = 'old.jpg'", []).unwrap();
+        db.lock()
+            .execute(
+                "UPDATE files SET added_at = NULL WHERE path = 'old.jpg'",
+                [],
+            )
+            .unwrap();
         let (_, seq_before) = added("old.jpg");
         reconcile(&root, &db, None).unwrap();
         let ctime = fs::metadata(root.join("old.jpg")).unwrap().ctime();

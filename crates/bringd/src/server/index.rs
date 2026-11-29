@@ -1,5 +1,5 @@
-use axum::extract::{Extension, Query, State};
 use axum::Json;
+use axum::extract::{Extension, Query, State};
 use std::time::{Duration, Instant};
 
 use bring_core::api::{

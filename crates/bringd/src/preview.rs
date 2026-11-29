@@ -61,8 +61,12 @@ pub fn largest(file: &Path, min_side: u32) -> Option<Largest> {
         if len > MAX_PREVIEW {
             continue;
         }
-        let Ok(bytes) = read_at(&mut f, off, len) else { continue };
-        let Ok(dec) = JpegDecoder::new(io::Cursor::new(&bytes)) else { continue };
+        let Ok(bytes) = read_at(&mut f, off, len) else {
+            continue;
+        };
+        let Ok(dec) = JpegDecoder::new(io::Cursor::new(&bytes)) else {
+            continue;
+        };
         let size = dec.dimensions();
         if size.0.max(size.1) < min_side || !same_aspect(size, photo) {
             continue;
@@ -110,8 +114,12 @@ pub fn embedded(file: &Path, min_side: u32) -> Option<DynamicImage> {
         if len > MAX_PREVIEW {
             continue;
         }
-        let Ok(bytes) = read_at(&mut f, off, len) else { continue };
-        let Ok(dec) = JpegDecoder::new(io::Cursor::new(&bytes)) else { continue };
+        let Ok(bytes) = read_at(&mut f, off, len) else {
+            continue;
+        };
+        let Ok(dec) = JpegDecoder::new(io::Cursor::new(&bytes)) else {
+            continue;
+        };
         let (w, h) = dec.dimensions();
         if w.max(h) < min_side || !same_aspect((w, h), (pw, ph)) {
             continue;
@@ -154,7 +162,10 @@ fn parse_head(b: &[u8]) -> Option<Head> {
     if b.len() < 4 || b[..2] != [0xFF, 0xD8] {
         return None;
     }
-    let mut head = Head { orientation: 1, ..Head::default() };
+    let mut head = Head {
+        orientation: 1,
+        ..Head::default()
+    };
     let mut i = 2;
     while i + 4 <= b.len() {
         if b[i] != 0xFF {
@@ -218,11 +229,19 @@ impl<'a> Tiff<'a> {
     }
     fn u16(&self, at: usize) -> Option<u16> {
         let s: [u8; 2] = self.b.get(at..at + 2)?.try_into().ok()?;
-        Some(if self.le { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
+        Some(if self.le {
+            u16::from_le_bytes(s)
+        } else {
+            u16::from_be_bytes(s)
+        })
     }
     fn u32(&self, at: usize) -> Option<u32> {
         let s: [u8; 4] = self.b.get(at..at + 4)?.try_into().ok()?;
-        Some(if self.le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+        Some(if self.le {
+            u32::from_le_bytes(s)
+        } else {
+            u32::from_be_bytes(s)
+        })
     }
     /// Entries of the IFD at `at`: (tag, type, count, value-or-offset
     /// position), and the offset of the next IFD.
@@ -329,7 +348,12 @@ pub(crate) mod tests {
 
     /// A photo the way a camera writes it: EXIF with orientation and a
     /// thumbnail inside, MPF pointing at a preview appended after the photo.
-    pub(crate) fn camera_file(photo: &[u8], thumb: &[u8], preview: &[u8], orientation: u16) -> Vec<u8> {
+    pub(crate) fn camera_file(
+        photo: &[u8],
+        thumb: &[u8],
+        preview: &[u8],
+        orientation: u16,
+    ) -> Vec<u8> {
         // EXIF: IFD0 at 8 (1 entry), IFD1 right after (2 entries), thumb after.
         let ifd0_at = 8u32;
         let ifd1_at = ifd0_at + 2 + 12 + 4;
@@ -403,7 +427,10 @@ pub(crate) mod tests {
         // 160 px is too small for 320: the 750×500 preview, rotated 90°.
         let img = embedded(&p, 320).unwrap();
         assert_eq!((img.width(), img.height()), (500, 750));
-        assert!(img.to_rgb8().get_pixel(250, 375)[2] > 150, "the preview, not the photo");
+        assert!(
+            img.to_rgb8().get_pixel(250, 375)[2] > 150,
+            "the preview, not the photo"
+        );
         // A small enough tile can use the EXIF thumbnail.
         let small = embedded(&p, 100).unwrap();
         assert_eq!((small.width(), small.height()), (107, 160));
@@ -423,12 +450,27 @@ pub(crate) mod tests {
     #[test]
     fn thin_bars_are_cut_off() {
         // Sony: a 3:2 photo, a 1616×1080 preview (1077 rows of picture).
-        assert_eq!(picture_area((1616, 1080), (9504, 6336)), Some((0, 1, 1616, 1077)));
+        assert_eq!(
+            picture_area((1616, 1080), (9504, 6336)),
+            Some((0, 1, 1616, 1077))
+        );
         assert_eq!(picture_area((1620, 1080), (9504, 6336)), None);
-        assert_eq!(picture_area((1080, 1616), (6336, 9504)), Some((1, 0, 1077, 1616)));
+        assert_eq!(
+            picture_area((1080, 1616), (6336, 9504)),
+            Some((1, 0, 1077, 1616))
+        );
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("sony.jpg");
-        std::fs::write(&p, camera_file(&jpeg(1500, 1000, 10), &jpeg(160, 107, 20), &jpeg(748, 500, 200), 1)).unwrap();
+        std::fs::write(
+            &p,
+            camera_file(
+                &jpeg(1500, 1000, 10),
+                &jpeg(160, 107, 20),
+                &jpeg(748, 500, 200),
+                1,
+            ),
+        )
+        .unwrap();
         let img = embedded(&p, 320).unwrap();
         assert_eq!((img.width(), img.height()), (748, 499));
         let l = largest(&p, 320).unwrap();
@@ -459,12 +501,22 @@ mod bench {
         println!("{head:?}");
         let t = std::time::Instant::now();
         let full = image::open(&p).unwrap().thumbnail(320, 320);
-        println!("full decode: {:?} -> {}x{}", t.elapsed(), full.width(), full.height());
+        println!(
+            "full decode: {:?} -> {}x{}",
+            t.elapsed(),
+            full.width(),
+            full.height()
+        );
         let t = std::time::Instant::now();
         match super::embedded(&p, crate::thumbs::THUMB_MAX) {
             Some(i) => {
                 let i = i.thumbnail(320, 320);
-                println!("preview:     {:?} -> {}x{}", t.elapsed(), i.width(), i.height());
+                println!(
+                    "preview:     {:?} -> {}x{}",
+                    t.elapsed(),
+                    i.width(),
+                    i.height()
+                );
             }
             None => println!("preview:     none fits ({:?})", t.elapsed()),
         }

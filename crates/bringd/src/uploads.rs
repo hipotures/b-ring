@@ -260,7 +260,11 @@ pub(crate) fn has_enough_space(
     avail_after.saturating_mul(100) >= total_bytes.saturating_mul(min_pct)
 }
 
-fn check_disk_space(root: &Path, incoming_bytes: u64, min_free_percent: u8) -> Result<(), ApiError> {
+fn check_disk_space(
+    root: &Path,
+    incoming_bytes: u64,
+    min_free_percent: u8,
+) -> Result<(), ApiError> {
     let st = rustix::fs::statvfs(root).map_err(|e| ApiError::internal(io::Error::from(e)))?;
     let frsize = u128::from(st.f_frsize);
     let total = u128::from(st.f_blocks).saturating_mul(frsize);
@@ -655,7 +659,14 @@ pub fn commit(up: &Uploads, dev: &AuthDevice, id: &str) -> Result<Committed, Api
         Placed::Linked(path) => {
             let meta = std::fs::symlink_metadata(path.to_fs_path(&up.root)).map_err(io_err)?;
             (
-                record_file(&tx, &path, DiskStat::of(&meta), u.expected, dev.id, u.source.as_deref())?,
+                record_file(
+                    &tx,
+                    &path,
+                    DiskStat::of(&meta),
+                    u.expected,
+                    dev.id,
+                    u.source.as_deref(),
+                )?,
                 true,
             )
         }

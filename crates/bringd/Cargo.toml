@@ -24,6 +24,7 @@ blake3.workspace = true
 bring-core.workspace = true
 getrandom.workspace = true
 image.workspace = true
+jpeg-encoder.workspace = true
 mime_guess.workspace = true
 notify-debouncer-full.workspace = true
 notify-rust.workspace = true

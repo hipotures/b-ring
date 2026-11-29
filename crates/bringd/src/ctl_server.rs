@@ -218,16 +218,13 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
         } => {
             let ring_root = ctx.ring_root.clone();
             let r = library_call(&db, move |c| {
-                crate::library::add(c, &name, &root, &ring_root, &devices)
-                    .map(|l| vec![l])
+                crate::library::add(c, &name, &root, &ring_root, &devices).map(|l| vec![l])
             })
             .await;
             ctx.libraries.wake();
             Ok(r)
         }
-        CtlRequest::Libraries => {
-            Ok(library_call(&db, |c| Ok(crate::library::list(c)?)).await)
-        }
+        CtlRequest::Libraries => Ok(library_call(&db, |c| Ok(crate::library::list(c)?)).await),
         CtlRequest::LibraryShare { name, device } => Ok(library_call(&db, move |c| {
             crate::library::share(c, &name, &device).map(|l| vec![l])
         })

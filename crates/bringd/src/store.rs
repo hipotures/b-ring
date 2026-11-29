@@ -87,8 +87,7 @@ impl FileRow {
     }
 }
 
-const FILE_COLS: &str =
-    "id, path, size, mtime_ns, mime, blake3, thumb_blake3, origin_device_id, deleted, seq, library_id";
+const FILE_COLS: &str = "id, path, size, mtime_ns, mime, blake3, thumb_blake3, origin_device_id, deleted, seq, library_id";
 
 fn file_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileRow> {
     Ok(FileRow {

@@ -199,18 +199,18 @@ fn unique_slug(conn: &Connection, name: &str, exclude_id: Option<i64>) -> Result
         // `external/` holds the external libraries, not a device's files.
         let taken = slug == bring_core::api::EXTERNAL_DIR
             || match exclude_id {
-            Some(id) => conn
-                .query_row(
-                    "SELECT 1 FROM devices WHERE slug = ?1 AND id != ?2",
-                    params![&slug, id],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some(),
-            None => conn
-                .query_row("SELECT 1 FROM devices WHERE slug = ?1", [&slug], |_| Ok(()))
-                .optional()?
-                .is_some(),
+                Some(id) => conn
+                    .query_row(
+                        "SELECT 1 FROM devices WHERE slug = ?1 AND id != ?2",
+                        params![&slug, id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some(),
+                None => conn
+                    .query_row("SELECT 1 FROM devices WHERE slug = ?1", [&slug], |_| Ok(()))
+                    .optional()?
+                    .is_some(),
             };
         if !taken {
             return Ok(slug);
@@ -358,7 +358,10 @@ mod tests {
         let c = open_in_memory(Role::Ring).unwrap();
         let (a, _) = register(&c, [1; 16], "SM-S918B", 100).unwrap();
         let (b, _) = register(&c, [2; 16], "SM-S918B", 100).unwrap();
-        assert_eq!((a.slug.as_str(), b.slug.as_str()), ("sm-s918b", "sm-s918b-2"));
+        assert_eq!(
+            (a.slug.as_str(), b.slug.as_str()),
+            ("sm-s918b", "sm-s918b-2")
+        );
 
         // Renaming to the same slug (different case) keeps our own slug.
         let a = rename(&c, a.id, "sm-s918b").unwrap().unwrap();

@@ -180,10 +180,30 @@ mod tests {
 
     #[test]
     fn min_free_percent_validation() {
-        assert!(Config::parse("min_free_percent = 0").unwrap().validate().is_err());
-        assert!(Config::parse("min_free_percent = 100").unwrap().validate().is_err());
-        assert!(Config::parse("min_free_percent = 1").unwrap().validate().is_ok());
-        assert!(Config::parse("min_free_percent = 99").unwrap().validate().is_ok());
+        assert!(
+            Config::parse("min_free_percent = 0")
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(
+            Config::parse("min_free_percent = 100")
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(
+            Config::parse("min_free_percent = 1")
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            Config::parse("min_free_percent = 99")
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
     }
 
     #[test]
