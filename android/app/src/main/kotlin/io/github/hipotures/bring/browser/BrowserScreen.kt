@@ -275,7 +275,8 @@ fun BrowserScreen(
         item {
             if (trash) {
                 TrashBar(
-                    count = browse?.total?.takeIf { ready }?.let { it.toLong() + (binFolders?.size ?: 0) },
+                    files = browse?.total?.takeIf { ready }?.toInt(),
+                    folders = binFolders?.size ?: 0,
                     onBack = { onTrashView(false) },
                     onRestoreAll = onRestoreAll,
                 )
@@ -586,7 +587,8 @@ private fun Breadcrumbs(
 
 /** In place of the breadcrumbs in the Trash: back to the folders, the count, Restore all. */
 @Composable
-private fun TrashBar(count: Long?, onBack: () -> Unit, onRestoreAll: () -> Unit) {
+private fun TrashBar(files: Int?, folders: Int, onBack: () -> Unit, onRestoreAll: () -> Unit) {
+    val count = files?.let { it + folders }
     val c = Tm.colors
     Row(
         Modifier
@@ -604,7 +606,7 @@ private fun TrashBar(count: Long?, onBack: () -> Unit, onRestoreAll: () -> Unit)
             modifier = Modifier.padding(horizontal = TmDimens.space2, vertical = 12.dp),
         )
         Text(
-            count?.let { files(it.toInt()) } ?: "…",
+            files?.let { itemsCount(it, folders) } ?: "…",
             style = Tm.text.numeric,
             color = c.text2,
             modifier = Modifier.weight(1f),
