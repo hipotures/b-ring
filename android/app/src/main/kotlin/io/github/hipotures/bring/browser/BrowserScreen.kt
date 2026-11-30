@@ -130,6 +130,9 @@ fun BrowserScreen(
     onTagFolder: (dir: String, tag: String) -> Unit = { _, _ -> },
     /** Files and whole folders (also what comes into them later) get a tag. */
     onTagItems: (files: List<Entry>, dirs: List<String>, tag: String, done: () -> Unit) -> Unit = { _, _, _, _ -> },
+    /** The tags picked files and folders have, each with how many of them have it. */
+    itemsTags: suspend (files: List<Entry>, dirs: List<String>) -> List<Pair<String, Int>> = { _, _ -> emptyList() },
+    onUntagItems: (files: List<Entry>, dirs: List<String>, tag: String) -> Unit = { _, _, _ -> },
     /** The folder tags of a folder and of the folders above it. */
     folderTags: suspend (dir: String) -> List<TagRule> = { emptyList() },
     onDeleteFolderTag: (TagRule) -> Unit = {},
@@ -410,7 +413,6 @@ fun BrowserScreen(
             SelectionAction.RESTORE ->
                 onRestore(onRingPicked, binFolders.orEmpty().filter { it.dir in selectedDirs }) { clearSelection() }
             SelectionAction.TAG -> tagging = true
-            SelectionAction.UNTAG -> tags.with.forEach { t -> onTagFiles(onRingPicked, t, false) { clearSelection() } }
             SelectionAction.TRASH -> toTrash(onRingPicked, selectedDirs.toList()) { clearSelection() }
             SelectionAction.FREE -> confirm = true
         }
@@ -422,8 +424,6 @@ fun BrowserScreen(
             if (trash) add(SelectionAction.RESTORE)
             else {
                 if (showTags && some) add(SelectionAction.TAG)
-                if (showTags && tags.with.isNotEmpty() && onRingPicked.isNotEmpty() && selectedDirs.isEmpty())
-                    add(SelectionAction.UNTAG)
                 if (showTrash && some) add(SelectionAction.TRASH)
                 if (selectedDirs.isEmpty() && picked.any { it.isFreeable() }) add(SelectionAction.FREE)
             }
@@ -435,14 +435,29 @@ fun BrowserScreen(
     }
 
     if (tagging) {
+        val onRing = picked.filter { it.remoteFileId != null }
+        val dirs = selectedDirs.toList()
+        var untagged by remember { mutableStateOf(false) }
+        val has by produceState<List<Pair<String, Int>>?>(null) {
+            value = runCatching { itemsTags(onRing, dirs) }.getOrDefault(emptyList())
+        }
         TagDialog(
-            title = "Tag ${itemsCount(picked.count { it.remoteFileId != null }, selectedDirs.size)}",
+            title = "Tags · ${itemsCount(onRing.size, dirs.size)}",
             known = allTags.map { it.value },
+            has = has.orEmpty(),
+            of = onRing.size + dirs.size,
+            onUntag = { t ->
+                untagged = true
+                onUntagItems(onRing, dirs, t)
+            },
             onTag = { t ->
                 tagging = false
-                onTagItems(picked.filter { it.remoteFileId != null }, selectedDirs.toList(), t) { clearSelection() }
+                onTagItems(onRing, dirs, t) { clearSelection() }
             },
-            onDismiss = { tagging = false },
+            onDismiss = {
+                tagging = false
+                if (untagged) clearSelection()
+            },
         )
     }
     if (folderTagging) {
@@ -507,7 +522,6 @@ private fun files(n: Int) = "$n ${if (n == 1) "file" else "files"}"
 enum class SelectionAction(val label: String, val danger: Boolean) {
     RESTORE("Restore", false),
     TAG("Tags", false),
-    UNTAG("Untag", false),
     TRASH("Trash", true),
     FREE("Free", true),
 }

@@ -151,8 +151,16 @@ fun TagDialog(
     onDismiss: () -> Unit,
     text: String? = null,
     action: String = "Tag",
+    /** Tags the picked items have already, each with how many of the [of] have it. */
+    has: List<Pair<String, Int>> = emptyList(),
+    of: Int = 0,
+    /** Takes a tag off the picked items (the dialog stays). */
+    onUntag: ((String) -> Unit)? = null,
 ) {
     var value by remember { mutableStateOf("") }
+    var gone by remember { mutableStateOf(emptySet<String>()) }
+    val own = has.filter { it.first !in gone }
+    val onAll = own.filter { it.second >= of }.map { it.first }.toSet()
     val typed = value.trim()
     // "Hidden" hides files: picked only while hidden files show (they would vanish unseen).
     val hiddenUntil by androidx.compose.ui.platform.LocalContext.current.bring.prefs.hiddenUntil.collectAsState()
@@ -167,6 +175,7 @@ fun TagDialog(
             .plus(known.filter { !it.equals(HIDDEN_TAG, ignoreCase = true) })
             .filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) }
             .filter { !it.equals(typed, ignoreCase = true) }
+            .filter { it !in onAll }
             .take(12)
     }
     androidx.compose.material3.AlertDialog(
@@ -181,6 +190,26 @@ fun TagDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
                 text?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                if (own.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                        verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                    ) {
+                        own.forEach { (t, n) ->
+                            val all = n >= of
+                            TagChip(
+                                t,
+                                whole = true,
+                                selected = all,
+                                // Some of them have it: shown as n/of, a tap gives it to all.
+                                mark = if (all) "" else "$n/$of  ",
+                                onClick = if (all) null else ({ onTag(t) }),
+                                onRemove = onUntag?.let { u -> { gone = gone + t; u(t) } },
+                            )
+                        }
+                    }
+                    androidx.compose.material3.HorizontalDivider(color = Tm.colors.line2)
+                }
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it.take(TAG_MAX_LEN) },

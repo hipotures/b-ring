@@ -1846,6 +1846,28 @@ impl Moon {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The tags these entries have, each with how many of them have it, by name
+    /// (Hidden only while hidden files show; never the Trash).
+    pub fn tags_of_entries(&self, ids: Vec<i64>) -> Result<Vec<FacetCount>, MoonError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.db();
+        let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let mut stmt = db.prepare(&format!(
+            "SELECT tag, count(DISTINCT entry_id) FROM entry_tags
+             WHERE entry_id IN ({list}) AND (kind IS NULL OR (kind = 'hidden' AND NOT ?1))
+             GROUP BY tag ORDER BY tag COLLATE NOCASE"
+        ))?;
+        let rows = stmt.query_map([self.hides_hidden()], |r| {
+            Ok(FacetCount {
+                value: r.get(0)?,
+                files: r.get::<_, i64>(1)?.max(0) as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The color (0..7) of each tag of `ring_id` the Ring has given one.
     pub fn tag_colors_for(&self, ring_id: String) -> Result<Vec<TagColor>, MoonError> {
         let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
@@ -2588,6 +2610,13 @@ mod browse_tests {
             ]
         );
         assert_eq!(m.tags_for(rid.clone()).unwrap().len(), 2);
+        let of = |m: &Moon, ids: Vec<i64>| {
+            m.tags_of_entries(ids).unwrap().into_iter().map(|c| (c.value, c.files)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(&m, all.files.iter().map(|e| e.id).collect()),
+            [("beach".to_owned(), 2), ("people/Anna".to_owned(), 2)]
+        );
 
         // The Trash: out of folders, search and tag counts; only in its own list.
         m.db()
@@ -2638,11 +2667,13 @@ mod browse_tests {
         assert!(m.find_files_for(rid.clone(), q(&[], &[])).unwrap().files.is_empty());
         assert_eq!(in_t(&m), (0, 0));
         assert!(m.tags_for(rid.clone()).unwrap().iter().all(|t| t.value != "Hidden"));
+        assert!(of(&m, vec![a_id]).iter().all(|t| t.0 != "Hidden"));
         m.set_hidden_shown_until(now_ms() + 60_000);
         let shown = m.find_files_for(rid.clone(), q(&[], &[])).unwrap();
         assert_eq!(names(shown.clone()), ["T/a.jpg"]);
         assert!(shown.files[0].tags.iter().any(|t| t.name == "Hidden"));
         assert!(m.tags_for(rid.clone()).unwrap().iter().any(|t| t.value == "Hidden"));
+        assert!(of(&m, vec![a_id]).iter().any(|t| t.0 == "Hidden"));
         assert_eq!(in_t(&m), (1, 1));
         m.set_hidden_shown_until(now_ms() - 1);
         assert_eq!(m.hidden_shown_until(), 0);

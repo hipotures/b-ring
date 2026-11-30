@@ -652,6 +652,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The tags [files] and whole folders [dirs] have, each with how many of them have it. */
+    suspend fun itemsTags(files: List<Entry>, dirs: List<String>): List<Pair<String, Int>> = withContext(Dispatchers.IO) {
+        val id = activeRingId() ?: return@withContext emptyList()
+        if (isDemo()) return@withContext emptyList()
+        val n = mutableMapOf<String, Int>()
+        if (files.isNotEmpty()) {
+            bring.moon.tagsOfEntries(files.map { it.id }).forEach { n[it.value] = it.files.toInt() }
+        }
+        if (dirs.isNotEmpty()) {
+            bring.moon.tagRulesFor(id).filter { it.folder && it.dir in dirs }
+                .groupBy { it.tag }
+                .forEach { (t, r) -> n[t] = (n[t] ?: 0) + r.map { it.dir }.distinct().size }
+        }
+        n.toList().sortedBy { it.first.lowercase() }
+    }
+
+    /** Takes [tag] off [files] and off whole folders [dirs] (their folder tag). */
+    fun untagItems(files: List<Entry>, dirs: List<String>, tag: String) {
+        if (isDemo() || (files.isEmpty() && dirs.isEmpty())) return
+        val id = activeRingId() ?: return
+        tagCall {
+            val n = files.takeIf { it.isNotEmpty() }
+                ?.let { bring.moon.tagEntriesFor(id, it.map { e -> e.id }, tag, false).changed.toInt() } ?: 0
+            val rules = if (dirs.isEmpty()) emptyList()
+            else bring.moon.tagRulesFor(id).filter { it.folder && it.tag == tag && it.dir in dirs }
+            rules.forEach { bring.moon.deleteTagRuleFor(id, it.id) }
+            "“$tag” taken off ${itemsCount(n, rules.size)}"
+        }
+    }
+
     /** Something just done that can be undone for a few seconds (the Trash). */
     /** [batch] undoes the files' change; [back] what folders did (they are rules, not batches). */
     data class UndoOffer(val text: String, val ringId: String, val batch: Long?, val back: (() -> Unit)? = null)

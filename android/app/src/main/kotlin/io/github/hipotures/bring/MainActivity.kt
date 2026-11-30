@@ -253,6 +253,8 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         onTagFiles = vm::tagFiles,
                         onTagFolder = vm::tagFolder,
                         onTagItems = vm::tagItems,
+                        itemsTags = vm::itemsTags,
+                        onUntagItems = vm::untagItems,
                         folderTags = vm::folderTags,
                         onDeleteFolderTag = vm::deleteTagRule,
                         showTags = active.showTags,
