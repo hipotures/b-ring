@@ -1286,7 +1286,7 @@ impl Meta {
                 let (files, waiting) = counts.get(&id).copied().unwrap_or_default();
                 SchemaView {
                     id,
-                    kind: Kind::parse(&kind).unwrap_or(Kind::Image),
+                    kind: Kind::parse(kind).unwrap_or(Kind::Image),
                     name,
                     state,
                     created_at,
