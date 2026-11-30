@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
-# Build & install bringd + bring CLI and safely restart the systemd user service.
+# Build & install bringd + bring CLI and safely restart the systemd user service;
+# also bring-moon (the desktop Moon) when it is installed on this computer.
 #
 # Usage:
-#   ./dist/update-ring.sh [--pull] [--force] [--no-backup]
+#   ./dist/update-ring.sh [--pull] [--force] [--no-backup] [--no-moon]
 #
 #   --pull       Run `git pull --ff-only` in the repository before building.
 #   --force      Restart bringd even if uploads are currently in progress.
 #   --no-backup  Skip the copy of ring.db made before the restart (the new
 #                bringd may migrate it; the 3 newest copies are kept).
+#   --no-moon    Leave bring-moon alone even if it is installed.
 
 set -euo pipefail
 
 PULL=0
 FORCE=0
 BACKUP=1
+MOON=1
 
 for arg in "$@"; do
     case "$arg" in
         --pull)  PULL=1 ;;
         --force) FORCE=1 ;;
         --no-backup) BACKUP=0 ;;
+        --no-moon) MOON=0 ;;
         -h|--help)
-            sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -126,3 +130,25 @@ echo "==> Status:"
 bring status
 echo
 bring devices
+
+# The desktop Moon, when this computer has one: the same binary version as
+# the Ring (its page and engine change with it), restarted if it runs.
+MOON_UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/bring-moon.service"
+if [ "$MOON" -eq 1 ] && { [ -x "$HOME/.cargo/bin/bring-moon" ] || [ -f "$MOON_UNIT" ]; }; then
+    echo
+    echo "==> Installing bring-moon..."
+    cargo install --path "$REPO_ROOT/crates/bring-moon" --locked
+    moon_db="${XDG_DATA_HOME:-$HOME/.local/share}/bring-moon/moon.db"
+    if [ "$BACKUP" -eq 1 ] && [ -f "$moon_db" ] && command -v sqlite3 >/dev/null 2>&1; then
+        echo "==> Backing up $moon_db..."
+        sqlite3 "$moon_db" ".timeout 10000" ".backup '$moon_db.bak-$(date +%Y%m%d-%H%M%S)'"
+        ls -1t "$moon_db".bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f -- || true
+    fi
+    if systemctl --user is-active bring-moon.service >/dev/null 2>&1; then
+        # An upload cut short resumes where it stopped.
+        echo "==> Restarting bring-moon.service..."
+        systemctl --user restart bring-moon.service
+    else
+        echo "==> bring-moon is not running as a service; restart it yourself if it runs."
+    fi
+fi

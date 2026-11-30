@@ -514,7 +514,7 @@ function ringHtml(r, rules = null) {
         ? `<p class="tm-meta bm-pad">The Ring's tag rules cannot be read now.</p>`
         : rules.length
           ? `<ul class="tm-list">${rules.map((t) => `<li class="tm-row bm-folder">
-            <span class="bm-folder__icon">${icon(t.folder ? "folder" : "tag")}</span>
+            <span class="bm-folder__icon" style="color:${tagColor(t.tag)}">${icon(t.folder ? "folder" : "tag")}</span>
             <span class="bm-folder__text"><span class="tm-truncate">${esc(t.tag)}</span><span class="tm-meta tm-truncate">${esc(ruleText(t))} · ${plural(t.files, "file", "files")}</span></span>
             <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-del-rule="${t.id}" data-what="${t.folder ? "folder tag" : "rule"} ${esc(t.tag)}" aria-label="Remove" data-tm-tip="Remove">${icon("trash")}</button></li>`).join("")}</ul>`
           : `<p class="tm-meta bm-pad">None. Tag a folder (Folder tags, in a folder) or tag search results with “Also files that match later”.</p>`}</div>
@@ -841,9 +841,19 @@ const TAG_VIA = {
   source: "From where the file came from",
 };
 
+/* A tag's color, one of the 8 chart colors, from the first part of its name
+   (people/Anna and people/Tom share one); the Android app picks the same. */
+function tagColor(name) {
+  const group = name.split("/")[0].toLowerCase();
+  let h = 0;
+  for (let i = 0; i < group.length; i++) h = (Math.imul(h, 31) + group.charCodeAt(i)) | 0;
+  return `var(--tm-chart-${(((h % 8) + 8) % 8) + 1})`;
+}
+const tagDot = (name) => `<span class="bm-tag__dot" style="background:${tagColor(name)}" aria-hidden="true"></span>`;
+
 /* A tag chip; `remove` adds a × button that carries data-untag. */
 function tagChip(name, via = "user", remove = false) {
-  return `<span class="tm-chip bm-tag" data-name="${esc(name)}" data-via="${via}" data-tm-tip="${esc(TAG_VIA[via] || "")}">${via === "user" ? "" : `<span class="bm-tag__via" aria-hidden="true">${via === "source" ? "↗" : via === "folder" ? "▸" : "≈"}</span>`}${esc(name)}${remove
+  return `<span class="tm-chip bm-tag" data-name="${esc(name)}" data-via="${via}" data-tm-tip="${esc(TAG_VIA[via] || "")}">${tagDot(name)}${via === "user" ? "" : `<span class="bm-tag__via" aria-hidden="true">${via === "source" ? "↗" : via === "folder" ? "▸" : "≈"}</span>`}${esc(name)}${remove
     ? `<button type="button" class="bm-tag__x" data-untag="${esc(name)}" aria-label="Take ${esc(name)} off">${icon("x", "tm-icon--sm")}</button>`
     : ""}</span>`;
 }
@@ -1232,7 +1242,7 @@ function filesView(ringId, dir, open = null, show = null) {
     const chip = (t) => {
       const on = tagsIn.has(t), off = tagsOut.has(t);
       const tip = on ? "Only files without it" : off ? "Let it go" : "Only files with this tag";
-      return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${tip}">${icon("tag", "tm-icon--sm")}${off ? "not " : ""}${esc(t)}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
+      return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${tip}">${tagDot(t)}${off ? "not " : ""}${esc(t)}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
     };
     const html = chosen.length || shown.length
       ? `<div class="bm-chips" role="group" aria-label="Tags">${chosen.map(chip).join("")}${shown.map(chip).join("")}${rest.length > LIMIT
@@ -1251,7 +1261,7 @@ function filesView(ringId, dir, open = null, show = null) {
       <div class="tm-dialog__head"><h2 class="tm-dialog__title">Folder tags</h2>
         <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
       <div class="tm-dialog__body"><p>Every file in <span class="tm-mono">${esc(dir)}</span> and below gets these tags, also files that come later.</p>
-        <div class="bm-chips bm-mt" id="ft-own">${own.length ? own.map((r) => `<span class="tm-chip bm-tag">${esc(r.tag)} <span class="tm-meta tm-num">${num(r.files)}</span><button type="button" class="bm-tag__x" data-rule="${r.id}" aria-label="Remove ${esc(r.tag)} from this folder">${icon("x", "tm-icon--sm")}</button></span>`).join("") : '<span class="tm-meta">None yet.</span>'}</div>
+        <div class="bm-chips bm-mt" id="ft-own">${own.length ? own.map((r) => `<span class="tm-chip bm-tag">${tagDot(r.tag)}${esc(r.tag)} <span class="tm-meta tm-num">${num(r.files)}</span><button type="button" class="bm-tag__x" data-rule="${r.id}" aria-label="Remove ${esc(r.tag)} from this folder">${icon("x", "tm-icon--sm")}</button></span>`).join("") : '<span class="tm-meta">None yet.</span>'}</div>
         ${above.length ? `<p class="tm-meta bm-mt">From folders above: ${above.map((r) => `${esc(r.tag)} (${esc(r.dir)})`).join(", ")}</p>` : ""}</div>
       <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Close</button><button class="tm-btn tm-btn--primary" type="button" data-act="ft-add">${icon("plus", "tm-icon--sm")}Add a tag</button></div>
     </form>`);

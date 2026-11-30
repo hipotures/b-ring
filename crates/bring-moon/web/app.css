@@ -256,6 +256,7 @@ html, .tm-main { scrollbar-gutter: stable; }
 /* Tags: a picked "not" chip is struck through; the via mark is small. */
 .bm-chip--not { text-decoration: line-through; text-decoration-thickness: 1px; }
 .bm-tag { display: inline-flex; align-items: center; gap: var(--tm-space-1); }
+.bm-tag__dot { display: inline-block; flex: none; width: 0.6rem; height: 0.6rem; margin-right: 0.35rem; border-radius: 1px; vertical-align: baseline; }
 .bm-tag__via { color: var(--tm-text-3); font-size: var(--tm-text-xs); }
 .bm-tag__x { display: inline-flex; padding: 0; margin-right: calc(-1 * var(--tm-space-1)); border: 0; background: none; color: var(--tm-text-3); cursor: pointer; }
 .bm-tag__x:hover, .bm-tag__x:focus-visible { color: var(--tm-text); }

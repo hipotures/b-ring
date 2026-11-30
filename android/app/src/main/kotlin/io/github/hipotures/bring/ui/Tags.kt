@@ -37,6 +37,17 @@ import themechanics.compose.tmHardShadow
 /** Longest tag name the Ring takes. */
 const val TAG_MAX_LEN = 120
 
+/**
+ * A tag's color, one of the 8 chart colors, from the first part of its name (people/Anna and
+ * people/Tom share one); the desktop page picks the same (String.hashCode there too).
+ */
+@Composable
+fun tagColor(name: String): androidx.compose.ui.graphics.Color {
+    val c = Tm.colors
+    val palette = listOf(c.chart1, c.chart2, c.chart3, c.chart4, c.chart5, c.chart6, c.chart7, c.chart8)
+    return palette[Math.floorMod(name.substringBefore('/').lowercase().hashCode(), 8)]
+}
+
 /** Where a file's tag comes from, for its chip: by hand shows nothing. */
 fun TagVia.mark(): String = when (this) {
     TagVia.USER -> ""
@@ -65,6 +76,8 @@ fun TagChip(
     selected: Boolean = false,
     onClick: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
+    /** The tag's color mark; off for chips that are not tags ("+ Tag"). */
+    dot: Boolean = true,
 ) {
     val c = Tm.colors
     Row(
@@ -76,6 +89,11 @@ fun TagChip(
             .padding(start = TmDimens.space2, end = if (onRemove != null) 0.dp else TmDimens.space2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (dot) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.padding(end = TmDimens.space1_5).size(10.dp).background(tagColor(name)),
+            )
+        }
         if (mark.isNotEmpty()) Text(mark, style = MaterialTheme.typography.bodySmall, color = c.text3)
         Text(name, style = MaterialTheme.typography.bodySmall, color = c.text, maxLines = 1)
         if (count != null) {

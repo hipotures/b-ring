@@ -429,7 +429,7 @@ private fun InfoBar(
                                 verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
                             ) {
                                 e.tags.forEach { t -> TagChip(t.name, mark = t.via.mark(), onRemove = { tag(t.name, false) }) }
-                                TagChip("+ Tag", onClick = { tagging = true })
+                                TagChip("+ Tag", onClick = { tagging = true }, dot = false)
                             }
                         }
                     }
