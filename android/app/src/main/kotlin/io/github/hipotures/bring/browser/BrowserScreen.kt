@@ -410,6 +410,7 @@ fun BrowserScreen(
             SelectionAction.RESTORE ->
                 onRestore(onRingPicked, binFolders.orEmpty().filter { it.dir in selectedDirs }) { clearSelection() }
             SelectionAction.TAG -> tagging = true
+            SelectionAction.UNTAG -> tags.with.forEach { t -> onTagFiles(onRingPicked, t, false) { clearSelection() } }
             SelectionAction.TRASH -> toTrash(onRingPicked, selectedDirs.toList()) { clearSelection() }
             SelectionAction.FREE -> confirm = true
         }
@@ -421,6 +422,8 @@ fun BrowserScreen(
             if (trash) add(SelectionAction.RESTORE)
             else {
                 if (showTags && some) add(SelectionAction.TAG)
+                if (showTags && tags.with.isNotEmpty() && onRingPicked.isNotEmpty() && selectedDirs.isEmpty())
+                    add(SelectionAction.UNTAG)
                 if (showTrash && some) add(SelectionAction.TRASH)
                 if (selectedDirs.isEmpty() && picked.any { it.isFreeable() }) add(SelectionAction.FREE)
             }
@@ -504,6 +507,7 @@ private fun files(n: Int) = "$n ${if (n == 1) "file" else "files"}"
 enum class SelectionAction(val label: String, val danger: Boolean) {
     RESTORE("Restore", false),
     TAG("Tags", false),
+    UNTAG("Untag", false),
     TRASH("Trash", true),
     FREE("Free", true),
 }
