@@ -30,6 +30,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import io.github.hipotures.bring.ffi.TagVia
+import io.github.hipotures.bring.bring
+import androidx.compose.runtime.collectAsState
 import themechanics.compose.Tm
 import themechanics.compose.TmDimens
 import themechanics.compose.tmHardShadow
@@ -88,8 +90,13 @@ fun TagChip(
     onRemove: (() -> Unit)? = null,
     /** The tag's color mark; off for chips that are not tags ("+ Tag"). */
     dot: Boolean = true,
+    /** The whole name whatever the "Tag groups" setting (picking a tag to give). */
+    whole: Boolean = false,
 ) {
     val c = Tm.colors
+    val groups by androidx.compose.ui.platform.LocalContext.current.bring.prefs.tagGroups.collectAsState()
+    // Without groups a chip shows what comes after the last "/" (Anna in people/Anna).
+    val label = if (groups || whole || !dot) name else name.substringAfterLast('/')
     Row(
         modifier
             .border(TmDimens.bw2, if (selected) c.ink else c.line2, ControlShape)
@@ -106,7 +113,7 @@ fun TagChip(
         }
         if (mark.isNotEmpty()) Text(mark, style = MaterialTheme.typography.bodySmall, color = c.text3)
         Text(
-            if (excluded) "not $name" else name,
+            if (excluded) "not $label" else label,
             style = MaterialTheme.typography.bodySmall,
             color = c.text,
             maxLines = 1,
@@ -190,7 +197,7 @@ fun TagDialog(
                         horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
                         verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
                     ) {
-                        matches.forEach { TagChip(it, onClick = { value = it }) }
+                        matches.forEach { TagChip(it, onClick = { value = it }, whole = true) }
                     }
                 } else {
                     Text(

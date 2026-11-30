@@ -893,11 +893,16 @@ function tagColor(name) {
   }
   return `var(--tm-chart-${c + 1})`;
 }
+/* A tag's group is what comes before its last "/" (people in people/Anna).
+   Whether chips show it is this browser's choice (Settings → Tags); the
+   name stays whole everywhere else (and in the chip's tip). */
+const tagGroups = () => pref("bm-tag-groups", "show") !== "hide";
+const tagLabel = (name) => (tagGroups() ? name : name.slice(name.lastIndexOf("/") + 1));
 const tagDot = (name) => `<span class="bm-tag__dot" style="background:${tagColor(name)}" aria-hidden="true"></span>`;
 
 /* A tag chip; `remove` adds a × button that carries data-untag. */
 function tagChip(name, via = "user", remove = false) {
-  return `<span class="tm-chip bm-tag" data-name="${esc(name)}" data-via="${via}" data-tm-tip="${esc(TAG_VIA[via] || "")}">${tagDot(name)}${via === "user" ? "" : `<span class="bm-tag__via" aria-hidden="true">${via === "source" ? "↗" : via === "folder" ? "▸" : "≈"}</span>`}${esc(name)}${remove
+  return `<span class="tm-chip bm-tag" data-name="${esc(name)}" data-via="${via}" data-tm-tip="${esc((tagLabel(name) === name ? "" : `${name} · `) + (TAG_VIA[via] || ""))}">${tagDot(name)}${via === "user" ? "" : `<span class="bm-tag__via" aria-hidden="true">${via === "source" ? "↗" : via === "folder" ? "▸" : "≈"}</span>`}${esc(tagLabel(name))}${remove
     ? `<button type="button" class="bm-tag__x" data-untag="${esc(name)}" aria-label="Take ${esc(name)} off">${icon("x", "tm-icon--sm")}</button>`
     : ""}</span>`;
 }
@@ -1425,7 +1430,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       const on = tagsIn.has(t), off = tagsOut.has(t);
       const none = !on && !off && !counts.has(t);
       const tip = on ? (tagPick() === "one" ? "Let it go" : "Only files without it") : off ? "Let it go" : none ? "No matches with this tag" : "Only files with this tag";
-      return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}${none ? " bm-chip--none" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${tip}">${tagDot(t)}${off ? "not " : ""}${esc(t)}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
+      return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}${none ? " bm-chip--none" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${esc(tagLabel(t) === t ? tip : `${t} · ${tip}`)}">${tagDot(t)}${off ? "not " : ""}${esc(tagLabel(t))}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
     };
     const html = shown.length
       ? `<div class="bm-chips" role="group" aria-label="Tags">${shown.map(chip).join("")}${hidden > 0 || allTags && order.length > LIMIT
@@ -1444,7 +1449,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       <div class="tm-dialog__head"><h2 class="tm-dialog__title">Folder tags</h2>
         <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
       <div class="tm-dialog__body"><p>Every file in <span class="tm-mono">${esc(dir)}</span> and below gets these tags, also files that come later.</p>
-        <div class="bm-chips bm-mt" id="ft-own">${own.length ? own.map((r) => `<span class="tm-chip bm-tag">${tagDot(r.tag)}${esc(r.tag)} <span class="tm-meta tm-num">${num(r.files)}</span><button type="button" class="bm-tag__x" data-rule="${r.id}" aria-label="Remove ${esc(r.tag)} from this folder">${icon("x", "tm-icon--sm")}</button></span>`).join("") : '<span class="tm-meta">None yet.</span>'}</div>
+        <div class="bm-chips bm-mt" id="ft-own">${own.length ? own.map((r) => `<span class="tm-chip bm-tag" data-tm-tip="${esc(r.tag)}">${tagDot(r.tag)}${esc(tagLabel(r.tag))} <span class="tm-meta tm-num">${num(r.files)}</span><button type="button" class="bm-tag__x" data-rule="${r.id}" aria-label="Remove ${esc(r.tag)} from this folder">${icon("x", "tm-icon--sm")}</button></span>`).join("") : '<span class="tm-meta">None yet.</span>'}</div>
         ${above.length ? `<p class="tm-meta bm-mt">From folders above: ${above.map((r) => `${esc(r.tag)} (${esc(r.dir)})`).join(", ")}</p>` : ""}</div>
       <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Close</button><button class="tm-btn tm-btn--primary" type="button" data-act="ft-add">${icon("plus", "tm-icon--sm")}Add a tag</button></div>
     </form>`);
@@ -2741,13 +2746,19 @@ function settingsView() {
         <label class="tm-field bm-mt"><span class="tm-label">Dates</span>
           <select class="tm-select" id="date-format">${DATE_FORMATS.map(([id, label]) => `<option value="${id}" ${id === dateFormat ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
         <p class="tm-meta bm-mt">Saved in this browser only.</p></div></section>
-      <section class="tm-panel" aria-labelledby="h-tagpick"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-tagpick">Tag filter</h2></header>
+      <section class="tm-panel" aria-labelledby="h-tags"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-tags">Tags</h2></header>
         <div class="tm-panel__body bm-stack">
+          <span class="tm-label" id="h-tagpick">Tag filter</span>
           <fieldset class="tm-segmented" id="tag-pick" aria-labelledby="h-tagpick"><legend class="tm-sr-only">Tag filter</legend>
             ${[["one", "One tag"], ["combine", "Combine tags"]].map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="tag-pick" value="${id}" ${id === tagPick() ? "checked" : ""}>${label}</label>`).join("")}
           </fieldset>
           <p class="tm-meta"><strong>One tag:</strong> a click shows the files with it; a click on another tag switches to that one.<br>
-            <strong>Combine tags:</strong> a click shows the files with the tag, a second click the files without it, a third lets it go; several tags work together. Saved in this browser only.</p></div></section>
+            <strong>Combine tags:</strong> a click shows the files with the tag, a second click the files without it, a third lets it go; several tags work together.</p>
+          <span class="tm-label bm-mt" id="h-taggroups">Tag groups</span>
+          <fieldset class="tm-segmented" id="tag-groups" aria-labelledby="h-taggroups"><legend class="tm-sr-only">Tag groups</legend>
+            ${[["show", "Show"], ["hide", "Hide"]].map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="tag-groups" value="${id}" ${(id === "show") === tagGroups() ? "checked" : ""}>${label}</label>`).join("")}
+          </fieldset>
+          <p class="tm-meta">A “/” puts a tag in a group: people/Anna is Anna in the group people. Hide shows only Anna on the chips (the whole name is in the tip). Saved in this browser only.</p></div></section>
       <section class="tm-panel" aria-labelledby="h-trash"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-trash">Trash</h2></header>
         <div class="tm-panel__body bm-stack">
           <span class="tm-label" id="trash-ask-l">Ask before moving files to the Trash</span>
@@ -2810,6 +2821,7 @@ function settingsView() {
       checkRings();
       $("#rings-check", root).addEventListener("click", checkRings);
       $("#tag-pick", root).addEventListener("change", (e) => setPref("bm-tag-pick", e.target.value));
+      $("#tag-groups", root).addEventListener("change", (e) => setPref("bm-tag-groups", e.target.value));
       $("#trash-ask", root).addEventListener("change", (e) => {
         setPref("bm-trash-ask", e.target.value);
         $("#trash-min-f", root).hidden = e.target.value !== "many";

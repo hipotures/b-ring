@@ -121,13 +121,22 @@ fun AppSettingsScreen(vm: AppViewModel) {
             )
         }
 
-        Panel(title = "Tag filter") {
+        Panel(title = "Tags") {
             val tagPick by context.bring.prefs.tagPick.collectAsStateWithLifecycle()
+            val tagGroups by context.bring.prefs.tagGroups.collectAsStateWithLifecycle()
+            Text("Tag filter", style = MaterialTheme.typography.titleSmall, color = Tm.colors.text)
             Segmented(TagPick.entries, tagPick, context.bring.prefs::setTagPick, label = { it.label })
             Text(
                 "One tag: a tap shows the files with it; a tap on another tag switches to that one.\n" +
                     "Combine tags: a tap shows the files with the tag, a second tap the files without it, " +
                     "a third lets it go; several tags work together.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Tm.colors.text2,
+            )
+            Text("Tag groups", style = MaterialTheme.typography.titleSmall, color = Tm.colors.text)
+            Segmented(listOf(true, false), tagGroups, context.bring.prefs::setTagGroups, label = { if (it) "Show" else "Hide" })
+            Text(
+                "A “/” puts a tag in a group: people/Anna is Anna in the group people. Hide shows only Anna on the chips.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Tm.colors.text2,
             )

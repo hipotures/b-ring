@@ -112,7 +112,17 @@ class Prefs(context: Context) {
         _tagPick.value = v
     }
 
+    private val _tagGroups = MutableStateFlow(sp.getBoolean(TAG_GROUPS, true))
+    /** Tag chips show a tag's group (people in people/Anna); off shows only Anna. */
+    val tagGroups: StateFlow<Boolean> = _tagGroups.asStateFlow()
+
+    fun setTagGroups(show: Boolean) {
+        sp.edit { putBoolean(TAG_GROUPS, show) }
+        _tagGroups.value = show
+    }
+
     private companion object {
+        const val TAG_GROUPS = "tag_groups"
         const val TAG_PICK = "tag_pick"
         const val TRASH_ASK = "trash_ask"
         const val TRASH_MIN = "trash_min"
