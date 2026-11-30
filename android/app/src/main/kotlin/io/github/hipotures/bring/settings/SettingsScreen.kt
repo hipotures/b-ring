@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import io.github.hipotures.bring.TrashAsk
 import io.github.hipotures.bring.TagPick
+import io.github.hipotures.bring.ListDensity
 import io.github.hipotures.bring.ui.ConfirmDialog
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -121,6 +122,16 @@ fun AppSettingsScreen(vm: AppViewModel) {
             )
         }
 
+        Panel(title = "File list") {
+            val density by context.bring.prefs.density.collectAsStateWithLifecycle()
+            Segmented(ListDensity.entries, density, context.bring.prefs::setDensity, label = { it.label })
+            Text(
+                "Compact shows more files at once: smaller thumbnails, and a file's state as its mark only " +
+                    "(● on the Ring, ✓ synced, ■ only here).",
+                style = MaterialTheme.typography.bodySmall,
+                color = Tm.colors.text2,
+            )
+        }
         Panel(title = "Tags") {
             val tagPick by context.bring.prefs.tagPick.collectAsStateWithLifecycle()
             val tagGroups by context.bring.prefs.tagGroups.collectAsStateWithLifecycle()

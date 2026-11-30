@@ -194,6 +194,8 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         lastChecked = lastChecked,
                         queued = browse?.queued?.files?.toInt() ?: 0,
                         multiRing = multiRing,
+                        onTrash = if (active.showTrash) ({ inTrash = !inTrash }) else null,
+                        trashCount = browse?.trashCount,
                     )
                     BrowserScreen(
                         browse = browse,

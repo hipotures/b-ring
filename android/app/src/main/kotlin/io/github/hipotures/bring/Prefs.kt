@@ -107,6 +107,17 @@ class Prefs(context: Context) {
     /** How tag chips filter the list. */
     val tagPick: StateFlow<TagPick> = _tagPick.asStateFlow()
 
+    private val _density = MutableStateFlow(
+        runCatching { ListDensity.valueOf(sp.getString(DENSITY, null) ?: "") }.getOrDefault(ListDensity.STANDARD),
+    )
+    /** How many files a screen of the list shows. */
+    val density: StateFlow<ListDensity> = _density.asStateFlow()
+
+    fun setDensity(v: ListDensity) {
+        sp.edit { putString(DENSITY, v.name) }
+        _density.value = v
+    }
+
     fun setTagPick(v: TagPick) {
         sp.edit { putString(TAG_PICK, v.name) }
         _tagPick.value = v
@@ -124,6 +135,7 @@ class Prefs(context: Context) {
     private companion object {
         const val TAG_GROUPS = "tag_groups"
         const val TAG_PICK = "tag_pick"
+        const val DENSITY = "list_density"
         const val TRASH_ASK = "trash_ask"
         const val TRASH_MIN = "trash_min"
         const val BACKGROUND_ASKED = "background_asked"
@@ -146,6 +158,12 @@ class Prefs(context: Context) {
  * to it; [COMBINE] — a tap: files with it, again: files without it, again: let it go; several
  * tags work together.
  */
+/** The file list: Standard rows (56 dp thumbnail), or Compact ones (40 dp, the state as its mark only). */
+enum class ListDensity(val label: String) {
+    STANDARD("Standard"),
+    COMPACT("Compact"),
+}
+
 enum class TagPick(val label: String) {
     ONE("One tag"),
     COMBINE("Combine tags"),

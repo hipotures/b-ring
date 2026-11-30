@@ -82,6 +82,9 @@ import java.io.File
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.ui.platform.LocalContext
 import io.github.hipotures.bring.bring
+import io.github.hipotures.bring.ListDensity
+import io.github.hipotures.bring.ui.BadgeMark
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hipotures.bring.TagPick
 import androidx.compose.runtime.collectAsState
 
@@ -192,9 +195,11 @@ fun BrowserScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
+    val density by androidx.compose.ui.platform.LocalContext.current.bring.prefs.density.collectAsStateWithLifecycle()
+    androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides (density == ListDensity.COMPACT)) {
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = if (selecting) 160.dp else TmDimens.space6),
+        contentPadding = PaddingValues(bottom = if (selecting) 120.dp else TmDimens.space6),
     ) {
         item { header() }
         if (!trash) item {
@@ -261,8 +266,6 @@ fun BrowserScreen(
                 Breadcrumbs(
                     dir, onDir, rootLabel = ringName, onAddFolder = onAddFolder,
                     onFolderTags = if (showTags) ({ folderTagging = true }) else null,
-                    trashCount = browse?.trashCount,
-                    onTrash = if (showTrash) ({ onTrashView(true) }) else null,
                 )
             }
             RowDivider()
@@ -328,6 +331,7 @@ fun BrowserScreen(
                 LaunchedEffect(files.size) { limit += PAGE }
             }
         }
+    }
     }
     if (selecting) {
         SelectionBar(
@@ -490,8 +494,6 @@ private fun Breadcrumbs(
     rootLabel: String = "Ring",
     onAddFolder: (() -> Unit)? = null,
     onFolderTags: (() -> Unit)? = null,
-    trashCount: Long? = null,
-    onTrash: (() -> Unit)? = null,
 ) {
     val c = Tm.colors
     Row(
@@ -521,19 +523,6 @@ private fun Breadcrumbs(
         }
         if (dir.isNotEmpty() && onFolderTags != null) {
             ActionIcon(TagGlyph, "Folder tags", onFolderTags)
-        }
-        if (onTrash != null) {
-            // The Ring's Trash, with how many files it holds.
-            Row(
-                Modifier
-                    .clickable(onClick = onTrash)
-                    .padding(horizontal = TmDimens.space2, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(TmDimens.space1),
-            ) {
-                Icon(Icons.Outlined.Delete, "Trash", Modifier.size(20.dp), tint = c.text2)
-                if ((trashCount ?: 0) > 0) Text("$trashCount", style = Tm.text.numeric, color = c.text2)
-            }
         }
     }
 }
@@ -581,6 +570,9 @@ private fun Crumb(text: String, current: Boolean, onClick: () -> Unit) {
 }
 
 /** Record row on `surface`: 56 dp media square, name (wraps to two lines), mono meta. */
+/** Compact rows (Settings → File list): 40 dp thumbnails, the state as its mark. */
+private val LocalCompact = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 private fun RecordRow(
     onClick: () -> Unit,
@@ -594,7 +586,7 @@ private fun RecordRow(
             .fillMaxWidth()
             .background(if (selected) Tm.colors.selectBg else Tm.colors.surface)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = TmDimens.regionPad, vertical = TmDimens.space2),
+            .padding(horizontal = TmDimens.regionPad, vertical = if (LocalCompact.current) TmDimens.space1 else TmDimens.space2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
@@ -679,18 +671,21 @@ private fun FileRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            "${formatBytes(entry.size)} · ${formatMtime(entry.mtimeNs)}",
-            style = Tm.text.numeric,
-            color = Tm.colors.text2,
-            maxLines = 1,
-        )
-        FlowRow(
-            Modifier.padding(top = TmDimens.space0_5),
-            horizontalArrangement = Arrangement.spacedBy(TmDimens.space1),
-            verticalArrangement = Arrangement.spacedBy(TmDimens.space0_5),
-        ) {
-            badgesFor(entry.state, entry.uploadPending, entry.lastError, entry.suppressed, uploading).forEach { BadgeChip(it) }
+        // The state shares the line with size and date: marks first when compact,
+        // the labelled badges at the end otherwise.
+        val badges = badgesFor(entry.state, entry.uploadPending, entry.lastError, entry.suppressed, uploading)
+        val compact = LocalCompact.current
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TmDimens.space1)) {
+            if (compact) badges.forEach { BadgeMark(it) }
+            Text(
+                "${formatBytes(entry.size)} · ${formatMtime(entry.mtimeNs)}",
+                style = Tm.text.numeric,
+                color = Tm.colors.text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (!compact) badges.forEach { BadgeChip(it) }
         }
     }
 }
@@ -713,7 +708,7 @@ private fun Name(text: String) {
 private fun MediaSquare(content: @Composable BoxScope.() -> Unit) {
     Box(
         Modifier
-            .size(56.dp)
+            .size(if (LocalCompact.current) 40.dp else 56.dp)
             .border(TmDimens.bw3, Tm.colors.line3, RectangleShape)
             .background(Tm.colors.sunken),
         contentAlignment = Alignment.Center,

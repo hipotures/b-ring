@@ -23,6 +23,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
@@ -31,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -173,6 +177,9 @@ fun RingBar(
     lastChecked: Long = 0L,
     queued: Int = 0,
     multiRing: Boolean = false,
+    /** The Ring's Trash, with how many files it holds; null when the Ring has it off. */
+    onTrash: (() -> Unit)? = null,
+    trashCount: Long? = null,
 ) {
     val c = Tm.colors
     val whenText = when {
@@ -242,6 +249,19 @@ fun RingBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (onTrash != null) {
+                Row(
+                    Modifier
+                        .clickable(onClick = onTrash)
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = TmDimens.space2),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(TmDimens.space1),
+                ) {
+                    Icon(Icons.Outlined.Delete, "Trash", Modifier.size(20.dp), tint = c.text2)
+                    if ((trashCount ?: 0) > 0) Text("$trashCount", style = Tm.text.numeric, color = c.text2)
+                }
             }
             ActionIcon(Icons.Outlined.Refresh, "Sync now", onSync, enabled = !sync.running)
             ActionIcon(SlidersGlyph, "Ring settings", onRingSettings)

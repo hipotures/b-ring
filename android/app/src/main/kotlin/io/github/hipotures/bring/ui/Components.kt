@@ -18,6 +18,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -332,6 +334,19 @@ fun badgesFor(
 
 @Composable
 fun BadgeChip(badge: Badge) = Tag(badge.label, badge.tone)
+
+/** A badge as its marker alone, for compact rows; the label is its description. */
+@Composable
+fun BadgeMark(badge: Badge) {
+    val t = Tm.colors.tone(badge.tone)
+    Box(
+        Modifier
+            .semantics { contentDescription = badge.label }
+            .border(TmDimens.bw1, t.line, ControlShape)
+            .background(t.soft, ControlShape)
+            .padding(3.dp),
+    ) { ToneMark(badge.tone, t.fg) }
+}
 
 /**
  * Inline status (rows, lines of text): tone `soft` fill, 1 dp tone `line`
