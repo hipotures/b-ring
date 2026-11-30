@@ -1043,6 +1043,8 @@ function filesView(ringId, dir, open = null, show = null) {
   const tagsIn = new Set();
   const tagsOut = new Set();
   let allTags = false;
+  // Tag chips in the order they had before a tag was picked.
+  let tagOrder = [];
   const finding = () => !!(kindSel || words || tagsIn.size || tagsOut.size);
   const filterBody = () => ({
     dir,
@@ -1235,18 +1237,24 @@ function filesView(ringId, dir, open = null, show = null) {
   function renderTags() {
     const box = $("#fv-tags", root);
     const counts = new Map(data.tags);
-    const chosen = [...tagsIn, ...tagsOut];
-    const rest = data.tags.map(([t]) => t).filter((t) => !tagsIn.has(t) && !tagsOut.has(t));
+    // The order stays as it was before any tag was picked, so picking one
+    // moves nothing: tags without matches now stay in place, dimmed.
+    if (!tagsIn.size && !tagsOut.size) tagOrder = data.tags.map(([t]) => t);
+    const known = new Set(tagOrder);
+    const order = [...tagOrder, ...[...tagsIn, ...tagsOut, ...counts.keys()].filter((t) => !known.has(t))];
     const LIMIT = 24;
-    const shown = allTags ? rest : rest.slice(0, LIMIT);
+    // Picked tags are always shown, even past the limit.
+    const shown = allTags ? order : order.filter((t, i) => i < LIMIT || tagsIn.has(t) || tagsOut.has(t));
+    const hidden = order.length - shown.length;
     const chip = (t) => {
       const on = tagsIn.has(t), off = tagsOut.has(t);
-      const tip = on ? "Only files without it" : off ? "Let it go" : "Only files with this tag";
-      return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${tip}">${tagDot(t)}${off ? "not " : ""}${esc(t)}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
+      const none = !on && !off && !counts.has(t);
+      const tip = on ? "Only files without it" : off ? "Let it go" : none ? "No matches with this tag" : "Only files with this tag";
+      return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}${none ? " bm-chip--none" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${tip}">${tagDot(t)}${off ? "not " : ""}${esc(t)}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
     };
-    const html = chosen.length || shown.length
-      ? `<div class="bm-chips" role="group" aria-label="Tags">${chosen.map(chip).join("")}${shown.map(chip).join("")}${rest.length > LIMIT
-        ? `<button type="button" class="tm-chip" data-act="all-tags">${allTags ? "Fewer" : `${num(rest.length - LIMIT)} more`}</button>` : ""}</div>`
+    const html = shown.length
+      ? `<div class="bm-chips" role="group" aria-label="Tags">${shown.map(chip).join("")}${hidden > 0 || allTags && order.length > LIMIT
+        ? `<button type="button" class="tm-chip" data-act="all-tags">${allTags ? "Fewer" : `${num(hidden)} more`}</button>` : ""}</div>`
       : "";
     if (box.innerHTML !== html) box.innerHTML = html;
   }

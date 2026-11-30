@@ -181,8 +181,9 @@ fun BrowserScreen(
         }
         if (allTags.isNotEmpty() || tag != null) {
             item {
-                // The picked tag first; a tap picks a tag or lets it go.
-                val names = listOfNotNull(tag) + allTags.map { it.value }.filter { it != tag }
+                // Always in the Ring's order (picking one moves nothing); a tap picks a tag
+                // or lets it go.
+                val names = allTags.map { it.value }.let { all -> if (tag == null || tag in all) all else listOf(tag!!) + all }
                 val counts = allTags.associate { it.value to it.files.toLong() }
                 Row(
                     Modifier
