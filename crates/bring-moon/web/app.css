@@ -306,3 +306,5 @@ html, .tm-main { scrollbar-gutter: stable; }
 /* The tag chips sit close under the type chips. */
 #fv-kinds:not(:empty) + #fv-tags { margin-top: calc(-1 * var(--tm-space-2)); }
 .bm-mt-sm { margin-top: var(--tm-space-1-5); }
+.bm-switches { display: flex; flex-direction: column; align-items: flex-start; gap: var(--tm-space-3); }
+.bm-num-input { width: 8rem; }

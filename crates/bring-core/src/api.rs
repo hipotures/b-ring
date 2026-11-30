@@ -124,6 +124,43 @@ pub struct FileTag {
     /// Ring; none from a Ring older than tag colors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
+    /// `None` for a common tag; [`TAG_KIND_TRASH`] for the Ring's Trash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// [`FileTag::kind`] of the tag that puts a file in the Ring's Trash.
+pub const TAG_KIND_TRASH: &str = "trash";
+
+/// The name of the Trash tag: `POST /tags/files` with it puts files in the
+/// Trash (and takes them out), undone like any tag change.
+pub const TRASH_TAG: &str = "Trash";
+
+/// What a Ring's devices show, `GET /settings` (and with every index page).
+/// Only what they show: tags are still given while they are off, and files
+/// in the Trash stay in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingSettings {
+    pub show_tags: bool,
+    pub show_trash: bool,
+}
+
+impl Default for RingSettings {
+    fn default() -> Self {
+        Self {
+            show_tags: true,
+            show_trash: true,
+        }
+    }
+}
+
+/// `PUT /settings`: the switches to change (others stay).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingSettingsUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_tags: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_trash: Option<bool>,
 }
 
 /// Longest tag name, in bytes.
@@ -323,6 +360,9 @@ pub struct IndexResponse {
     /// propagate back to the Moon on its next sync).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_slug: Option<String>,
+    /// What the Ring's devices show. Older Rings do not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<RingSettings>,
 }
 
 /// `POST /rescan`

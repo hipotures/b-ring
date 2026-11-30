@@ -62,6 +62,9 @@ pub(super) struct BrowseQuery {
     tags: Option<String>,
     /// Tags the files must not have, one per line.
     not: Option<String>,
+    /// Only the files in the Ring's Trash.
+    #[serde(default)]
+    trash: bool,
 }
 
 /// What the page filters by (also the body of the tag-all requests).
@@ -75,6 +78,9 @@ pub(super) struct Filter {
     pub q: Option<String>,
     pub tags: Option<String>,
     pub not: Option<String>,
+    /// Only the files in the Trash (all of the Ring).
+    #[serde(default)]
+    pub trash: bool,
 }
 
 fn lines(s: Option<&str>) -> Vec<String> {
@@ -96,10 +102,14 @@ impl Filter {
         let name = self.q.clone().filter(|s| !s.trim().is_empty());
         let tags = lines(self.tags.as_deref());
         let without_tags = lines(self.not.as_deref());
-        let found = kind.is_some() || name.is_some() || !tags.is_empty() || !without_tags.is_empty();
+        let found = self.trash
+            || kind.is_some()
+            || name.is_some()
+            || !tags.is_empty()
+            || !without_tags.is_empty();
         Ok((
             FileQuery {
-                dir: self.dir.trim_matches('/').to_owned(),
+                dir: if self.trash { String::new() } else { self.dir.trim_matches('/').to_owned() },
                 deep: found,
                 state,
                 kind,
@@ -107,6 +117,7 @@ impl Filter {
                 name,
                 tags,
                 without_tags,
+                trash: self.trash,
                 sort,
                 offset,
                 limit,
@@ -137,6 +148,8 @@ pub(super) struct FileDto {
     added: Option<i64>,
     /// `[name, via]`: via is `user`, `folder`, `rule` or `source`.
     tags: Vec<(String, &'static str)>,
+    /// In the Ring's Trash.
+    trashed: bool,
 }
 
 #[derive(Serialize)]
@@ -191,6 +204,8 @@ pub(super) struct BrowseDto {
     found: bool,
     /// At the top of a Ring only: the files that reached it last.
     recent: Vec<FileDto>,
+    /// Files in the Ring's Trash.
+    trash_count: u64,
 }
 
 /// How many "recently added" files the top of a Ring shows.
@@ -275,6 +290,7 @@ impl From<Entry> for FileDto {
                     (t.name, via)
                 })
                 .collect(),
+            trashed: e.trashed,
             ring_path: e.ring_path,
         }
     }
@@ -311,6 +327,7 @@ pub(super) async fn browse(
             q: q.q.clone(),
             tags: q.tags.clone(),
             not: q.not.clone(),
+            trash: q.trash,
         };
         let (query, found) = filter.query(sort, q.offset, limit)?;
         let (state, dir) = (query.state, query.dir.clone());
@@ -364,6 +381,7 @@ pub(super) async fn browse(
         } else {
             Vec::new()
         };
+        let trash_count = app.moon.trash_count_for(r.ring_id.clone())?;
         let counts = app.moon.dir_counts_for(r.ring_id, dir.clone())?;
         Ok(Json(BrowseDto {
             dir,
@@ -377,6 +395,7 @@ pub(super) async fn browse(
             tag_colors: tag_colors.into_iter().map(|t| (t.name, t.color)).collect(),
             found,
             recent,
+            trash_count,
         }))
     })
     .await

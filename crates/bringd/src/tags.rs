@@ -49,6 +49,11 @@ fn ensure_tag(conn: &Connection, name: &str) -> Result<i64, TagError> {
     Ok(conn.query_row("SELECT id FROM tags WHERE name = ?1", [name], |r| r.get(0))?)
 }
 
+/// A tag people give files (not the Trash).
+fn is_common(conn: &Connection, tag_id: i64) -> Result<bool, TagError> {
+    Ok(conn.query_row("SELECT kind = 'common' FROM tags WHERE id = ?1", [tag_id], |r| r.get(0))?)
+}
+
 fn tag_id(conn: &Connection, name: &str) -> Result<Option<i64>, TagError> {
     Ok(conn
         .query_row("SELECT id FROM tags WHERE name = ?1", [name], |r| r.get(0))
@@ -104,7 +109,7 @@ pub fn list(conn: &Connection) -> Result<Vec<TagInfo>, TagError> {
                 (SELECT count(*) FROM file_tags ft JOIN files f ON f.id = ft.file_id
                  WHERE ft.tag_id = t.id AND ft.via <> 'off' AND f.deleted = 0) AS n
          FROM tags t
-         WHERE n > 0 OR EXISTS (SELECT 1 FROM tag_rules r WHERE r.tag_id = t.id)
+         WHERE t.kind = 'common' AND (n > 0 OR EXISTS (SELECT 1 FROM tag_rules r WHERE r.tag_id = t.id))
          ORDER BY t.name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -148,17 +153,27 @@ pub fn rules(conn: &Connection) -> Result<Vec<TagRuleInfo>, TagError> {
 /// Tags of one file, as sent in the index (`off` left out).
 pub fn of_file(conn: &Connection, file_id: i64) -> Result<Vec<FileTag>, DbError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT t.name, ft.via, t.color FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
+        "SELECT t.name, ft.via, t.color, t.kind FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
          WHERE ft.file_id = ?1 AND ft.via <> 'off' ORDER BY t.name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([file_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+        ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (name, via, color) = row?;
+        let (name, via, color, kind) = row?;
         if let Some(via) = TagVia::parse(&via) {
-            out.push(FileTag { name, via, color: u8::try_from(color).ok() });
+            out.push(FileTag {
+                name,
+                via,
+                color: u8::try_from(color).ok(),
+                kind: (kind != "common").then_some(kind),
+            });
         }
     }
     Ok(out)
@@ -214,6 +229,9 @@ pub fn add_rule(
     let via = if folder { "folder" } else { "rule" };
     let tx = conn.transaction()?;
     let tag_id = ensure_tag(&tx, &tag)?;
+    if !is_common(&tx, tag_id)? {
+        return Err(TagError::Invalid(format!("{tag:?} is not given by folders or rules")));
+    }
     let same: Option<i64> = tx
         .query_row(
             "SELECT id FROM tag_rules WHERE tag_id = ?1 AND via = ?2 AND dir = ?3 AND deep = ?4
@@ -448,6 +466,9 @@ pub fn delete_tag(conn: &mut Connection, tag: &str) -> Result<TagChangeResponse,
     let Some(tag_id) = tag_id(&tx, tag.trim())? else {
         return Err(TagError::NotFound(format!("no tag {tag:?}")));
     };
+    if !is_common(&tx, tag_id)? {
+        return Err(TagError::Invalid(format!("{tag:?} cannot be deleted")));
+    }
     begin_touched(&tx)?;
     tx.execute(
         "INSERT INTO temp.touched (id)

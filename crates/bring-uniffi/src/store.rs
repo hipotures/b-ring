@@ -24,6 +24,9 @@ pub struct RingRow {
     pub transferred_files: u64,
     /// Cumulative bytes ever transferred to this Ring (survives deletion/pruning).
     pub transferred_bytes: u64,
+    /// What the Ring shows (its settings, from the last index page).
+    pub show_tags: bool,
+    pub show_trash: bool,
 }
 
 impl RingRow {
@@ -57,7 +60,8 @@ impl RingRow {
 }
 
 const RING_COLS: &str = "id, ring_id, name, lan_url, wan_url, tls_cert_sha256, device_uuid, \
-                         device_slug, offload_threshold_bytes, transferred_files, transferred_bytes";
+                         device_slug, offload_threshold_bytes, transferred_files, transferred_bytes, \
+                         show_tags, show_trash";
 
 fn decode_offload(v: Option<i64>) -> Option<u64> {
     v.map(|n| if n < 0 { u64::MAX } else { n as u64 })
@@ -84,6 +88,8 @@ fn ring_from_row(r: &Row<'_>) -> rusqlite::Result<RingRow> {
         offload_threshold_bytes: decode_offload(r.get(8)?),
         transferred_files: r.get::<_, i64>(9)?.max(0) as u64,
         transferred_bytes: r.get::<_, i64>(10)?.max(0) as u64,
+        show_tags: r.get(11)?,
+        show_trash: r.get(12)?,
     })
 }
 
@@ -544,6 +550,19 @@ pub fn other_rings_watched_dirs(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Stores what the Ring shows (its settings).
+pub fn set_ring_settings(
+    c: &Connection,
+    ring_db_id: i64,
+    s: &bring_core::api::RingSettings,
+) -> Result<(), MoonError> {
+    c.execute(
+        "UPDATE rings SET show_tags = ?1, show_trash = ?2 WHERE id = ?3",
+        rusqlite::params![s.show_tags, s.show_trash, ring_db_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,3 +588,4 @@ mod tests {
         );
     }
 }
+

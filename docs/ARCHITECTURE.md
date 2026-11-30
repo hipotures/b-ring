@@ -193,6 +193,20 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
   (`tag_*_for` calls), are written to `entry_tags` at once, and are then
   confirmed by an index sync. "Tag all" sends the remote ids of every
   match, not of one page; files not on the Ring yet are left out and counted.
+- **Trash** (`ring/0008_trash_and_switches.sql`): `tags.kind` is `common` or
+  `trash`; the one `trash` tag, named `Trash`, puts a file in the Ring's Trash.
+  The file stays where it is. Putting it there and restoring it are ordinary
+  `POST /tags/files` changes (with their batch for Undo). Lists of tags, rules
+  and colors take only common tags; the Trash takes no folder or rule and
+  cannot be deleted. The index sends `kind: "trash"` on that tag; Moons keep it
+  in `entry_tags.kind` and leave such files out of folders, search and tag
+  counts (`FileQuery.trash` lists only them) while the Ring shows a Trash.
+  Folder totals (`dir_stats`) still count them.
+- **Switches**: `meta.show_tags` / `meta.show_trash` (1 by default), `GET/PUT
+  /settings`, also sent as `IndexResponse.settings` and kept in the Moon's
+  `rings.show_tags` / `show_trash`. They change only what devices show: tags
+  are still given while hidden, and files keep the Trash tag while the Trash
+  is off (they then show in their folders).
 
 ### 2.2 Moon (Android, same `bring-core::db` module)
 

@@ -171,7 +171,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val (page, total) = if (w.tag != null) {
                     val found = moon.findFilesFor(id, FileQuery(
                         dir = w.dir, deep = true, state = w.state, kind = null, ext = null, name = null,
-                        tags = listOf(w.tag), withoutTags = emptyList(),
+                        tags = listOf(w.tag), withoutTags = emptyList(), trash = false,
                         sort = FileSort.NEWEST, offset = have.toUInt(), limit = more,
                     ))
                     found.files to found.total

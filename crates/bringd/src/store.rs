@@ -302,7 +302,7 @@ pub fn index_since(
     let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
                 f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at,
-                (SELECT group_concat(t.name || char(31) || ft.via || char(31) || t.color, char(30))
+                (SELECT group_concat(t.name || char(31) || ft.via || char(31) || t.color || char(31) || t.kind, char(30))
                  FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
                  WHERE ft.file_id = f.id AND ft.via <> 'off')
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
@@ -333,23 +333,55 @@ pub fn index_since(
     Ok((entries, has_more))
 }
 
-/// Tags packed by `index_since`: `name \x1f via \x1f color`, joined by `\x1e`.
+/// Tags packed by `index_since`: `name \x1f via \x1f color \x1f kind`, joined by `\x1e`.
 fn parse_tags(packed: Option<&str>) -> Vec<bring_core::api::FileTag> {
     let mut tags: Vec<_> = packed
         .unwrap_or("")
         .split('\x1e')
         .filter_map(|t| {
             let mut parts = t.split('\x1f');
-            let (name, via, color) = (parts.next()?, parts.next()?, parts.next());
+            let (name, via, color, kind) = (parts.next()?, parts.next()?, parts.next(), parts.next());
             Some(bring_core::api::FileTag {
                 name: name.to_owned(),
                 via: bring_core::api::TagVia::parse(via)?,
                 color: color.and_then(|c| c.parse().ok()),
+                kind: kind.filter(|k| *k != "common").map(str::to_owned),
             })
         })
         .collect();
     tags.sort_by_cached_key(|t| t.name.to_lowercase());
     tags
+}
+
+/// What the Ring's devices show (`meta` show_tags / show_trash).
+pub fn settings(conn: &Connection) -> Result<bring_core::api::RingSettings, DbError> {
+    let on = |key: &str| -> Result<bool, DbError> {
+        Ok(conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_none_or(|v| v != 0))
+    };
+    Ok(bring_core::api::RingSettings {
+        show_tags: on("show_tags")?,
+        show_trash: on("show_trash")?,
+    })
+}
+
+/// Changes the switches given; returns them all.
+pub fn set_settings(
+    conn: &Connection,
+    upd: &bring_core::api::RingSettingsUpdate,
+) -> Result<bring_core::api::RingSettings, DbError> {
+    for (key, v) in [("show_tags", upd.show_tags), ("show_trash", upd.show_trash)] {
+        if let Some(v) = v {
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, i64::from(v)],
+            )?;
+        }
+    }
+    settings(conn)
 }
 
 /// Hex-encoded Ring identity.

@@ -30,7 +30,7 @@ pub async fn index(
     }
     let limit = q.limit.unwrap_or(INDEX_MAX_LIMIT).clamp(1, INDEX_MAX_LIMIT);
     let device = dev.id;
-    let (entries, has_more, next_since) = state
+    let (entries, has_more, next_since, settings) = state
         .db
         .call(move |c| -> Result<_, bring_core::db::DbError> {
             let (entries, has_more) = store::index_since(c, q.since, limit, device)?;
@@ -41,7 +41,7 @@ pub async fn index(
             } else {
                 store::max_seq(c)?.max(q.since)
             };
-            Ok((entries, has_more, next))
+            Ok((entries, has_more, next, store::settings(c)?))
         })
         .await?;
     Ok(Json(IndexResponse {
@@ -49,6 +49,7 @@ pub async fn index(
         next_since,
         has_more,
         device_slug: Some(dev.slug),
+        settings: Some(settings),
     }))
 }
 
@@ -142,4 +143,22 @@ pub async fn rescan(State(state): State<AppState>) -> Result<Json<RescanResponse
     state.hashq.enqueue_all(to_hash);
     info!(queued, "on-demand rescan queued");
     Ok(Json(RescanResponse { queued }))
+}
+
+/// `GET /settings` — what the Ring's devices show.
+pub async fn settings(
+    State(state): State<AppState>,
+) -> Result<Json<bring_core::api::RingSettings>, ApiError> {
+    Ok(Json(state.db.call(|c| store::settings(c)).await?))
+}
+
+/// `PUT /settings` — switch what the Ring's devices show.
+pub async fn set_settings(
+    State(state): State<AppState>,
+    Extension(dev): Extension<AuthDevice>,
+    Json(upd): Json<bring_core::api::RingSettingsUpdate>,
+) -> Result<Json<bring_core::api::RingSettings>, ApiError> {
+    let s = state.db.call(move |c| store::set_settings(c, &upd)).await?;
+    tracing::info!(device = %dev.slug, ?s, "settings changed");
+    Ok(Json(s))
 }

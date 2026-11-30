@@ -22,6 +22,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0005_library_mounts.sql"),
     include_str!("ring/0006_tags.sql"),
     include_str!("ring/0007_tag_colors.sql"),
+    include_str!("ring/0008_trash_and_switches.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -36,6 +37,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0010_ring_mounts.sql"),
     include_str!("moon/0011_tags.sql"),
     include_str!("moon/0012_tag_colors.sql"),
+    include_str!("moon/0013_trash_and_switches.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

@@ -38,6 +38,8 @@ object DemoData {
             offloadThresholdBytes = 100UL * MIB,
             transferredFiles = 1842UL,
             transferredBytes = 45UL * GIB + 312UL * MIB,
+            showTags = true,
+            showTrash = true,
         ),
         RingInfo(
             id = 102L,
@@ -51,6 +53,8 @@ object DemoData {
             offloadThresholdBytes = 500UL * MIB,
             transferredFiles = 418UL,
             transferredBytes = 6UL * GIB + 740UL * MIB,
+            showTags = true,
+            showTrash = true,
         ),
         RingInfo(
             id = 103L,
@@ -64,6 +68,8 @@ object DemoData {
             offloadThresholdBytes = ULong.MAX_VALUE,
             transferredFiles = 296UL,
             transferredBytes = 11UL * GIB + 410UL * MIB,
+            showTags = true,
+            showTrash = true,
         ),
     )
 
@@ -145,6 +151,7 @@ object DemoData {
                 source = null,
                 addedAt = null,
                 tags = emptyList(),
+                trashed = false,
             )
         }
 

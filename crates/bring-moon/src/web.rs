@@ -110,6 +110,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/sync", post(sync_now))
         .route("/api/rings/{ring}/forget", post(forget_ring))
         .route("/api/rings/{ring}/rename", post(rename_ring))
+        .route("/api/rings/{ring}/settings", post(ring_settings))
         .route("/api/rings/{ring}/device-name", post(rename_device))
         .route("/api/activity", get(activity))
         .route("/api/rings/{ring}/browse", get(files::browse))
@@ -495,6 +496,9 @@ struct RingDto {
     last_sync: Option<SyncRun>,
     /// When new files were last fetched from the Ring between syncs.
     fetched_at: Option<u64>,
+    /// The Ring's switches (for all its devices): tags shown, a Trash.
+    show_tags: bool,
+    show_trash: bool,
 }
 
 #[derive(Serialize)]
@@ -537,6 +541,8 @@ fn ring_dto(
         device_slug: r.device_slug,
         transferred_files: r.transferred_files,
         transferred_bytes: r.transferred_bytes,
+        show_tags: r.show_tags,
+        show_trash: r.show_trash,
     })
 }
 
@@ -750,6 +756,29 @@ async fn rename_ring(
             ));
         }
         app.moon.rename_ring(r.ring_id, name.to_owned())?;
+        Ok(())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct RingSwitches {
+    show_tags: Option<bool>,
+    show_trash: Option<bool>,
+}
+
+/// The Ring's switches (on the Ring, for all its devices).
+async fn ring_settings(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+    Json(req): Json<RingSwitches>,
+) -> Result<StatusCode, ApiError> {
+    let app = web.app.clone();
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        app.moon
+            .set_ring_settings_for(r.ring_id, req.show_tags, req.show_trash)?;
         Ok(())
     })
     .await?;

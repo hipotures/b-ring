@@ -105,6 +105,10 @@ pub struct RingInfo {
     pub transferred_files: u64,
     /// Cumulative bytes transferred to this Ring (aggregate counter, survives pruning).
     pub transferred_bytes: u64,
+    /// The Ring shows tags (its switch, for all its devices).
+    pub show_tags: bool,
+    /// The Ring has a Trash: files in it are left out of folders and search.
+    pub show_trash: bool,
 }
 
 impl From<&store::RingRow> for RingInfo {
@@ -121,6 +125,8 @@ impl From<&store::RingRow> for RingInfo {
             offload_threshold_bytes: r.offload_threshold_bytes,
             transferred_files: r.transferred_files,
             transferred_bytes: r.transferred_bytes,
+            show_tags: r.show_tags,
+            show_trash: r.show_trash,
         }
     }
 }
@@ -149,8 +155,10 @@ pub struct Entry {
     pub source: Option<String>,
     /// When the file reached the Ring (Unix seconds), if the Ring said.
     pub added_at: Option<i64>,
-    /// Its tags, as the Ring sent them last.
+    /// Its tags, as the Ring sent them last (the Trash not among them).
     pub tags: Vec<EntryTag>,
+    /// In its Ring's Trash.
+    pub trashed: bool,
 }
 
 /// Where a file's tag came from.
@@ -316,6 +324,9 @@ pub struct FileQuery {
     pub tags: Vec<String>,
     /// Tags the files must not have.
     pub without_tags: Vec<String>,
+    /// Only the files in the Trash (otherwise they are left out, while the
+    /// Ring shows a Trash).
+    pub trash: bool,
     pub sort: FileSort,
     pub offset: u32,
     pub limit: u32,
@@ -559,7 +570,8 @@ impl Moon {
         let mut stmt = db.prepare(&format!(
             "SELECT {cols}, r.ring_id, o.entry_id IS NOT NULL, o.last_error,
                     (SELECT group_concat(t.tag || char(31) || t.via, char(30))
-                     FROM entry_tags t WHERE t.entry_id = e.id)
+                     FROM entry_tags t WHERE t.entry_id = e.id AND t.kind IS NULL),
+                    EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.kind = 'trash')
              FROM entries e
              JOIN rings r ON r.id = e.ring_id
              LEFT JOIN outbox o ON o.entry_id = e.id
@@ -586,6 +598,7 @@ impl Moon {
                 source: e.source,
                 added_at: e.added_at,
                 tags: unpack_tags(r.get(18)?),
+                trashed: r.get(19)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -625,8 +638,9 @@ impl Moon {
             let tx = db.transaction()?;
             {
                 let mut stmt = tx.prepare_cached(if add {
-                    "INSERT INTO entry_tags (entry_id, tag, via, color)
-                     SELECT id, ?3, 'user', (SELECT max(color) FROM entry_tags WHERE tag = ?3)
+                    "INSERT INTO entry_tags (entry_id, tag, via, color, kind)
+                     SELECT id, ?3, 'user', (SELECT max(color) FROM entry_tags WHERE tag = ?3),
+                            CASE WHEN ?3 = 'Trash' COLLATE NOCASE THEN 'trash' END
                      FROM entries WHERE ring_id = ?1 AND remote_file_id = ?2
                      ON CONFLICT (entry_id, tag) DO UPDATE SET via = 'user'"
                 } else {
@@ -678,21 +692,29 @@ impl Moon {
     }
 }
 
-/// The `WHERE` condition (on `entries e`) and its arguments for `q`; the type and extension
-/// filters only when asked, so the same query can count per type or per extension.
+/// An entry `e` in its Ring's Trash.
+const IN_TRASH: &str = "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash')";
+
 fn sql_refs(a: &[rusqlite::types::Value]) -> Vec<&dyn rusqlite::ToSql> {
     a.iter().map(|v| v as &dyn rusqlite::ToSql).collect()
 }
 
+/// The `WHERE` condition (on `entries e`) and its arguments for `q`; the type and extension
+/// filters only when asked, so the same query can count per type or per extension.
 fn find_condition(
-    ring: i64,
+    ring: &store::RingRow,
     q: &FileQuery,
     with_kind: bool,
     with_ext: bool,
 ) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let mut cond = vec!["e.ring_id = ?".to_owned(), "e.suppressed = 0".to_owned()];
-    let mut args = vec![Value::Integer(ring)];
+    let mut args = vec![Value::Integer(ring.id)];
+    if q.trash {
+        cond.push(IN_TRASH.to_owned());
+    } else if ring.show_trash {
+        cond.push(format!("NOT {IN_TRASH}"));
+    }
     let (prefix, upper) = dir_bounds(&q.dir);
     if !q.deep {
         cond.push("e.dir = ?".into());
@@ -1443,15 +1465,32 @@ impl Moon {
             EntryState::Synced => "synced",
             EntryState::RemoteOnly => "remote-only",
         });
-        let total: i64 = self.db().query_row(
+        let mut total: i64 = self.db().query_row(
             &format!(
                 "SELECT COALESCE(SUM({count}), 0) FROM dir_stats WHERE ring_id = ?1 AND dir = ?2"
             ),
             params![ring.id, prefix],
             |r| r.get(0),
         )?;
+        let hide = if ring.show_trash {
+            // The folder's totals count the files in the Trash too.
+            let trashed: i64 = self.db().query_row(
+                &format!(
+                    "SELECT count(*) FROM entries e WHERE e.ring_id = ?1 AND e.dir = ?2
+                       AND e.suppressed = 0 AND (?3 IS NULL OR e.state = ?3) AND {IN_TRASH}"
+                ),
+                params![ring.id, prefix, state_sql],
+                |r| r.get(0),
+            )?;
+            total -= trashed;
+            format!(" AND NOT {IN_TRASH}")
+        } else {
+            String::new()
+        };
         let files = self.query_entries_tail(
-            "e.ring_id = ?1 AND e.dir = ?2 AND e.suppressed = 0 AND (?3 IS NULL OR e.state = ?3)",
+            &format!(
+                "e.ring_id = ?1 AND e.dir = ?2 AND e.suppressed = 0 AND (?3 IS NULL OR e.state = ?3){hide}"
+            ),
             "ORDER BY e.mtime_ns DESC, e.ring_path LIMIT ?4 OFFSET ?5",
             &[&ring.id, &prefix, &state_sql, &limit, &offset],
         )?;
@@ -1491,7 +1530,7 @@ impl Moon {
             Ok(rows.collect::<Result<_, _>>()?)
         };
 
-        let (mut cond, args) = find_condition(ring.id, &q, true, true);
+        let (mut cond, args) = find_condition(&ring, &q, true, true);
         if q.sort == FileSort::Added {
             // Files of external libraries (0): they never "reached" the
             // Ring, and millions of them would push out what did.
@@ -1522,20 +1561,20 @@ impl Moon {
             sql_refs(&page_args).as_slice(),
         )?;
 
-        let (c, a) = find_condition(ring.id, &q, false, false);
+        let (c, a) = find_condition(&ring, &q, false, false);
         let kinds = facet("kind", &c, &a)?;
         let exts = if q.kind.is_some() {
-            let (c, a) = find_condition(ring.id, &q, true, false);
+            let (c, a) = find_condition(&ring, &q, true, false);
             facet("ext", &c, &a)?
         } else {
             Vec::new()
         };
         let tags = {
-            let (c, a) = find_condition(ring.id, &q, true, true);
+            let (c, a) = find_condition(&ring, &q, true, true);
             let db = self.db();
             let mut stmt = db.prepare(&format!(
                 "SELECT t.tag, count(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
-                 WHERE {c} GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 100"
+                 WHERE {c} AND t.kind IS NULL GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 100"
             ))?;
             let rows = stmt.query_map(sql_refs(&a).as_slice(), |r| {
                 Ok(FacetCount {
@@ -1554,6 +1593,36 @@ impl Moon {
         })
     }
 
+    /// How many files of `ring_id` are in its Trash.
+    pub fn trash_count_for(&self, ring_id: String) -> Result<u64, MoonError> {
+        let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
+            return Ok(0);
+        };
+        let n: i64 = self.db().query_row(
+            "SELECT count(*) FROM entry_tags x JOIN entries e ON e.id = x.entry_id
+             WHERE x.kind = 'trash' AND e.ring_id = ?1 AND e.suppressed = 0",
+            [ring.id],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// Switches what `ring_id` shows, on the Ring (for all its devices) and
+    /// here; `None` leaves a switch as it is.
+    pub fn set_ring_settings_for(
+        &self,
+        ring_id: String,
+        show_tags: Option<bool>,
+        show_trash: Option<bool>,
+    ) -> Result<RingInfo, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        let upd = bring_core::api::RingSettingsUpdate { show_tags, show_trash };
+        let settings: bring_core::api::RingSettings =
+            self.rt.block_on(s.json(s.put("/settings").json(&upd)))?;
+        store::set_ring_settings(&self.db(), s.ring.id, &settings)?;
+        Ok(RingInfo::from(&self.ring_row(&ring_id)?))
+    }
+
     /// Every tag of `ring_id` with its count of files, by name.
     pub fn tags_for(&self, ring_id: String) -> Result<Vec<FacetCount>, MoonError> {
         let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
@@ -1562,10 +1631,11 @@ impl Moon {
         let db = self.db();
         let mut stmt = db.prepare(
             "SELECT t.tag, count(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
-             WHERE e.ring_id = ?1 AND e.suppressed = 0
+             WHERE e.ring_id = ?1 AND e.suppressed = 0 AND t.kind IS NULL
+               AND NOT (?2 AND EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash'))
              GROUP BY t.tag ORDER BY t.tag COLLATE NOCASE",
         )?;
-        let rows = stmt.query_map([ring.id], |r| {
+        let rows = stmt.query_map(params![ring.id, ring.show_trash], |r| {
             Ok(FacetCount {
                 value: r.get(0)?,
                 files: r.get::<_, i64>(1)?.max(0) as u64,
@@ -1582,7 +1652,7 @@ impl Moon {
         let db = self.db();
         let mut stmt = db.prepare(
             "SELECT t.tag, max(t.color) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
-             WHERE e.ring_id = ?1 AND t.color IS NOT NULL GROUP BY t.tag",
+             WHERE e.ring_id = ?1 AND t.color IS NOT NULL AND t.kind IS NULL GROUP BY t.tag",
         )?;
         let rows = stmt.query_map([ring.id], |r| {
             Ok(TagColor {
@@ -1639,7 +1709,7 @@ impl Moon {
         add: bool,
     ) -> Result<TagChange, MoonError> {
         let ring = self.ring_row(&ring_id)?;
-        let (cond, args) = find_condition(ring.id, &q, true, true);
+        let (cond, args) = find_condition(&ring, &q, true, true);
         let (file_ids, local) = {
             let db = self.db();
             let mut stmt = db.prepare(&format!("SELECT e.remote_file_id FROM entries e WHERE {cond}"))?;
@@ -2164,6 +2234,7 @@ mod browse_tests {
             name: None,
             tags: Vec::new(),
             without_tags: Vec::new(),
+            trash: false,
             sort: FileSort::Newest,
             offset: 0,
             limit: 50,
@@ -2257,6 +2328,7 @@ mod browse_tests {
             name: None,
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             without_tags: without.iter().map(|t| (*t).to_owned()).collect(),
+            trash: false,
             sort: FileSort::Newest,
             offset: 0,
             limit: 50,
@@ -2277,7 +2349,29 @@ mod browse_tests {
                 EntryTag { name: "people/Anna".into(), via: TagVia::Folder },
             ]
         );
-        assert_eq!(m.tags_for(rid).unwrap().len(), 2);
+        assert_eq!(m.tags_for(rid.clone()).unwrap().len(), 2);
+
+        // The Trash: out of folders, search and tag counts; only in its own list.
+        m.db()
+            .execute(
+                "INSERT INTO entry_tags (entry_id, tag, via, kind) VALUES (31, 'Trash', 'user', 'trash')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(names(m.find_files_for(rid.clone(), q(&[], &[])).unwrap()), ["T/a.jpg", "T/c.jpg"]);
+        let trash = m
+            .find_files_for(rid.clone(), FileQuery { trash: true, ..q(&[], &[]) })
+            .unwrap();
+        assert_eq!(names(trash.clone()), ["T/b.jpg"]);
+        assert!(trash.files[0].trashed);
+        assert!(trash.tags.iter().all(|t| t.value != "Trash"));
+        assert_eq!(m.trash_count_for(rid.clone()).unwrap(), 1);
+        let page = m.files_for(rid.clone(), "T".into(), None, 0, 50).unwrap();
+        assert_eq!((page.files.len(), page.total_files), (2, 2));
+        assert_eq!(m.tags_for(rid.clone()).unwrap().iter().map(|t| t.files).sum::<u64>(), 3);
+        // A Ring without a Trash shows them where they are.
+        m.db().execute("UPDATE rings SET show_trash = 0", []).unwrap();
+        assert_eq!(m.find_files_for(rid.clone(), q(&[], &[])).unwrap().files.len(), 3);
     }
 
     #[test]

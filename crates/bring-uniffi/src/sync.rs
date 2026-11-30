@@ -549,10 +549,11 @@ fn set_entry_tags(
     c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [entry_id])?;
     if !tags.is_empty() {
         let mut ins = c.prepare_cached(
-            "INSERT OR REPLACE INTO entry_tags (entry_id, tag, via, color) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO entry_tags (entry_id, tag, via, color, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for t in tags {
-            ins.execute(params![entry_id, t.name, t.via.as_str(), t.color])?;
+            ins.execute(params![entry_id, t.name, t.via.as_str(), t.color, t.kind])?;
         }
     }
     Ok(())
@@ -715,6 +716,9 @@ impl Moon {
                 {
                     store::set_device_slug(&mut db, s.ring.id, &cur.device_slug, server_slug)?;
                 }
+            }
+            if let Some(settings) = &page.settings {
+                store::set_ring_settings(&self.db(), s.ring.id, settings)?;
             }
             {
                 let mut db = self.db();

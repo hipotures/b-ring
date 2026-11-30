@@ -74,6 +74,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/files/{id}/thumb", get(thumbs::file_thumb))
         .route("/api/v1/files/{id}/preview", get(thumbs::file_preview))
         .route("/api/v1/rescan", post(index::rescan))
+        .route(
+            "/api/v1/settings",
+            get(index::settings).put(index::set_settings),
+        )
         .route("/api/v1/tags", get(tags::list))
         .route("/api/v1/tags/rules", get(tags::rules).post(tags::add_rule))
         .route(

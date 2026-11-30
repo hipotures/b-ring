@@ -204,7 +204,7 @@ fn migration_gives_existing_files_source_tags() {
     )
     .unwrap();
     db::migrate(&mut c, Role::Ring).unwrap();
-    assert_eq!(latest, 7);
+    assert_eq!(latest, 8);
     assert_eq!(tags(&c, 1), [t("source/Screenshot", TagVia::Source)]);
     assert!(seq(&c, 1) >= 3, "re-sent above every old seq");
     assert_eq!(seq(&c, 2), 2);
@@ -229,4 +229,38 @@ fn new_tags_take_the_least_used_color() {
     c.execute("DELETE FROM tags WHERE name = 't3'", []).unwrap();
     c.execute("INSERT INTO tags (name, created_at) VALUES ('new', 0)", []).unwrap();
     assert_eq!(color("new"), freed, "the color no tag has now");
+}
+
+#[test]
+fn trash_is_a_tag_kept_out_of_lists() {
+    let mut c = conn();
+    let a = add(&c, "DCIM/a.jpg");
+    let r = apply(&mut c, bring_core::api::TRASH_TAG, true, &[a]).unwrap();
+    assert_eq!(r.changed, 1);
+    let ft = of_file(&c, a).unwrap();
+    assert_eq!(ft.len(), 1);
+    assert_eq!(ft[0].kind.as_deref(), Some(bring_core::api::TAG_KIND_TRASH));
+    let (idx, _) = store::index_since(&c, 0, 10, 0).unwrap();
+    assert_eq!(idx[0].tags[0].kind.as_deref(), Some("trash"));
+    assert!(list(&c).unwrap().is_empty(), "the Trash is not a tag to pick");
+    assert!(add_rule(&mut c, "trash", true, &TagMatch::default()).is_err());
+    assert!(delete_tag(&mut c, "Trash").is_err());
+    // Restore is the same change undone, or the tag taken off.
+    undo(&mut c, r.batch.unwrap()).unwrap();
+    assert!(of_file(&c, a).unwrap().is_empty());
+    apply(&mut c, "holidays", true, &[a]).unwrap();
+    assert_eq!(of_file(&c, a).unwrap()[0].kind, None);
+}
+
+#[test]
+fn settings_default_on_and_switch() {
+    let c = conn();
+    let s = store::settings(&c).unwrap();
+    assert!(s.show_tags && s.show_trash);
+    let s = store::set_settings(
+        &c,
+        &bring_core::api::RingSettingsUpdate { show_tags: Some(false), show_trash: None },
+    )
+    .unwrap();
+    assert!(!s.show_tags && s.show_trash);
 }

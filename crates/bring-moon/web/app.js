@@ -297,7 +297,7 @@ function upArrow(h) {
   let m;
   let to = "";
   let tip = "";
-  if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/))) {
+  if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/(?:settings|trash)$/))) {
     to = filesHref(m[1]); tip = `Back to ${ringById(m[1])?.name || "files"}`;
   } else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/files\/(.+)$/))) {
     const parts = decodeDir(m[2]).split("/").filter(Boolean);
@@ -317,6 +317,7 @@ function route() {
   let m;
   let next;
   if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/)) && ringById(m[1])) next = ringView(m[1]);
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/trash$/)) && ringById(m[1])) next = filesView(m[1], "", null, null, true);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) {
     const qs = new URLSearchParams(query);
     next = filesView(m[1], decodeDir(m[2] || ""), qs.get("open"), qs.get("show"));
@@ -408,6 +409,29 @@ function ringView(ringId) {
       root = document.createElement("div");
       root.className = "bm-page";
       main.append(root);
+      root.addEventListener("change", async (e) => {
+        const sw = e.target.closest("[data-switch]");
+        if (!sw) return;
+        const key = sw.dataset.switch, on = sw.checked;
+        if (key === "show_trash" && !on) {
+          let n = 0;
+          try { n = (await api("GET", `/api/rings/${ringId}/browse?trash=true&limit=1`)).total_files; } catch { /* asked anyway below */ }
+          if (n && !await confirmDialog({
+            title: "Turn the Trash off?",
+            body: `${plural(n, "file", "files")} in the Trash will show in their folders again. They stay marked, and go back to the Trash when it is on again.`,
+            confirm: "Turn off",
+          })) { sw.checked = true; return; }
+        }
+        sw.disabled = true;
+        try {
+          await api("POST", `/api/rings/${ringId}/settings`, { [key]: on });
+          await refresh();
+          toast({ tone: "success", title: `${key === "show_tags" ? "Tags" : "Trash"} ${on ? "on" : "off"}` });
+        } catch (err) {
+          sw.checked = !on;
+          toast({ tone: "danger", title: "Not changed", body: err.message });
+        } finally { sw.disabled = false; }
+      });
       root.addEventListener("click", async (e) => {
         const del = e.target.closest("[data-del-rule]");
         if (!del) return onRingClick(e, ringId);
@@ -508,7 +532,14 @@ function ringHtml(r, rules = null) {
         </dl>
       </div>
     </section>
-    <section class="tm-panel bm-span" aria-labelledby="h-tags">
+    <section class="tm-panel bm-span" aria-labelledby="h-shows">
+      <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-shows">What ${esc(r.name)} shows</h2><span class="tm-panel__meta">On the Ring, for all its devices</span></header>
+      <div class="tm-panel__body bm-switches">
+        <label class="bm-switchrow"><input type="checkbox" class="tm-switch" role="switch" data-switch="show_tags" ${r.show_tags !== false ? "checked" : ""}><span>Tags <span class="tm-meta">· off hides them everywhere; folders, rules and sources still tag files</span></span></label>
+        <label class="bm-switchrow"><input type="checkbox" class="tm-switch" role="switch" data-switch="show_trash" ${r.show_trash !== false ? "checked" : ""}><span>Trash <span class="tm-meta">· off shows files in the Trash in their folders again; they stay marked</span></span></label>
+      </div>
+    </section>
+    ${r.show_tags === false ? "" : `<section class="tm-panel bm-span" aria-labelledby="h-tags">
       <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-tags">Tag rules</h2><span class="tm-panel__meta">${rules ? plural(rules.length, "rule", "rules") : ""}</span></header>
       <div class="tm-panel__body tm-panel__body--flush">${!rules
         ? `<p class="tm-meta bm-pad">The Ring's tag rules cannot be read now.</p>`
@@ -518,7 +549,7 @@ function ringHtml(r, rules = null) {
             <span class="bm-folder__text"><span class="tm-truncate">${esc(t.tag)}</span><span class="tm-meta tm-truncate">${esc(ruleText(t))} · ${plural(t.files, "file", "files")}</span></span>
             <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-del-rule="${t.id}" data-what="${t.folder ? "folder tag" : "rule"} ${esc(t.tag)}" aria-label="Remove" data-tm-tip="Remove">${icon("trash")}</button></li>`).join("")}</ul>`
           : `<p class="tm-meta bm-pad">None. Tag a folder (Folder tags, in a folder) or tag search results with “Also files that match later”.</p>`}</div>
-    </section>
+    </section>`}
     <section class="tm-panel bm-span" aria-labelledby="h-danger">
       <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-danger">Pairing</h2></header>
       <div class="tm-panel__body tm-danger-zone">
@@ -736,6 +767,7 @@ function decodeDir(s) {
 }
 const filesHref = (ringId, dir = "") => (dir ? `#/ring/${ringId}/files/${encodeDir(dir)}` : `#/ring/${ringId}`);
 const settingsHref = (ringId) => `#/ring/${ringId}/settings`;
+const trashHref = (ringId) => `#/ring/${ringId}/trash`;
 /* The Ring folder of a file ("" at the top). */
 const fileDir = (f) => f.ring_path.slice(0, Math.max(0, f.ring_path.length - f.name.length - 1));
 /* Its folder, with the file picked out. */
@@ -801,6 +833,7 @@ function fileMenu(ringId, f, at, actions) {
     + (actions.folder ? item("folder", "folder", "Show in folder") : "")
     + `<a class="tm-menu__item" role="menuitem" href="${contentUrl(ringId, f, true)}" download data-ctx="download">${icon("download", "tm-icon--sm")}Download</a>`
     + (actions.tag && f.state !== "local" ? item("tag", "tag", "Add tag…") : "")
+    + (actions.trash && f.state !== "local" ? item("trash", "trash", f.trashed ? "Restore from the Trash" : "Move to Trash") : "")
     + `<div class="tm-menu__sep" role="separator"></div>`
     + item("name", "copy", "Copy name") + item("path", "copy", "Copy path on the Ring");
   m.onclick = (e) => {
@@ -810,6 +843,7 @@ function fileMenu(ringId, f, at, actions) {
     m.hidePopover();
     if (act === "open") actions.open();
     else if (act === "tag") actions.tag();
+    else if (act === "trash") actions.trash();
     else if (act === "folder") location.hash = showHref(ringId, f);
     else if (act === "name" || act === "path") {
       navigator.clipboard?.writeText(act === "name" ? f.name : f.ring_path)
@@ -888,6 +922,8 @@ async function askTag({ ringId, title, body = "", action = "Add", rule = null, n
       <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Cancel</button><button class="tm-btn tm-btn--primary" value="ok">${esc(action)}</button></div>
     </form>`);
     const input = $("#tag-v", d);
+    // "Trash" is the Ring's Trash, not a tag to give by name.
+    input.addEventListener("input", () => input.setCustomValidity(input.value.trim().toLowerCase() === TRASH_TAG.toLowerCase() ? "That is the Ring's Trash: use Move to Trash." : ""));
     tagSuggest(input, list);
     input.focus();
     d.addEventListener("close", () => {
@@ -951,7 +987,7 @@ function tagSuggest(input, names) {
 }
 
 /* Sends a tag change and says what it did, with Undo when it can be. */
-async function tagChange(ringId, path, body, title, after) {
+async function tagChange(ringId, path, body, title, after, undoFor = 12000) {
   let r;
   try {
     r = await api("POST", `/api/rings/${ringId}/tags/${path}`, body);
@@ -960,7 +996,7 @@ async function tagChange(ringId, path, body, title, after) {
     return null;
   }
   const left = r.not_on_ring ? `${plural(r.not_on_ring, "file", "files")} left out: not on the Ring yet.` : "";
-  const el = toast({ tone: "success", title: title(r), body: left, timeout: r.batch ? 12000 : 5000 });
+  const el = toast({ tone: "success", title: title(r), body: left, timeout: r.batch ? undoFor : 5000 });
   if (r.batch) {
     const b = document.createElement("button");
     b.type = "button";
@@ -982,6 +1018,31 @@ async function tagChange(ringId, path, body, title, after) {
   }
   after?.();
   return r;
+}
+
+/* ---------- Trash ------------------------------------------------------ */
+
+/* The Trash is a tag on the Ring (files stay where they are; folders and
+   search leave them out). Whether to ask first is this browser's choice
+   (Settings): never, always, or from a number of files (10 unless set). */
+const TRASH_TAG = "Trash";
+const trashAsk = () => pref("bm-trash-ask", "many");
+const trashMin = () => Math.max(1, parseInt(pref("bm-trash-min", "10"), 10) || 10);
+const askBeforeTrash = (n) => trashAsk() === "always" || (trashAsk() === "many" && n >= trashMin());
+
+/* Files into the Trash (`add`) or out of it, by id or every match of a
+   filter; Undo for 5 s. Resolves to the change, or null. */
+async function trashFiles(ringId, { ids = null, filter = null, n, name = "" }, add, after) {
+  const what = n === 1 && name ? `“${name}”` : plural(n, "file", "files");
+  if (add && askBeforeTrash(n) && !await confirmDialog({
+    title: `Move ${what} to the Trash?`,
+    body: "They stay where they are on the Ring, out of folders and search, until restored.",
+    confirm: "Move to Trash",
+  })) return null;
+  const body = ids ? { ids, tag: TRASH_TAG, add } : { ...filter, tag: TRASH_TAG, add };
+  return tagChange(ringId, ids ? "files" : "found", body,
+    (r) => add ? `Moved to the Trash: ${n === 1 && name ? name : plural(r.changed, "file", "files")}` : `Restored: ${n === 1 && name ? name : plural(r.changed, "file", "files")}`,
+    after, 5000);
 }
 
 const FILTERS = [["all", "Everywhere"], ["local", "Local only"], ["synced", "Synced"], ["remote", "Ring only"]];
@@ -1085,12 +1146,13 @@ function fileName(name) {
 const STATE_LABEL = { local: "Only here", synced: "Synced", remote: "Only on Ring" };
 const STATE_MARK = { local: "pending", synced: "complete", remote: "none" };
 
-function filesView(ringId, dir, open = null, show = null) {
+/* A folder of a Ring, or (`inTrash`) the files in its Trash, from all of it. */
+function filesView(ringId, dir, open = null, show = null, inTrash = false) {
   let root;
   let data = null;
   let files = [];
   // Coming to pick out a file: every state, or it might be filtered away.
-  let filter = show ? "all" : pref("bm-filter", "all");
+  let filter = show || inTrash ? "all" : pref("bm-filter", "all");
   // The list at the top of a Ring: by when files reached it, or by their
   // own dates (both matter: a file copied in today may be days old).
   let recentBy = pref("bm-recent", "added") === "newest" ? "newest" : "added";
@@ -1109,7 +1171,10 @@ function filesView(ringId, dir, open = null, show = null) {
   let allTags = false;
   // Tag chips in the order they had before a tag was picked.
   let tagOrder = [];
-  const finding = () => !!(kindSel || words || tagsIn.size || tagsOut.size);
+  const finding = () => !!(inTrash || kindSel || words || tagsIn.size || tagsOut.size);
+  // The Ring's switches (Ring settings): tags shown, a Trash.
+  const showTags = () => ringById(ringId)?.show_tags !== false;
+  const showTrash = () => ringById(ringId)?.show_trash !== false;
   const filterBody = () => ({
     dir,
     state: filter === "all" ? null : filter,
@@ -1118,6 +1183,7 @@ function filesView(ringId, dir, open = null, show = null) {
     q: words || null,
     tags: [...tagsIn].join("\n") || null,
     not: [...tagsOut].join("\n") || null,
+    trash: inTrash,
   });
   let loading = false;
   let seq = 0;
@@ -1139,6 +1205,7 @@ function filesView(ringId, dir, open = null, show = null) {
     if (tagsIn.size) q.set("tags", [...tagsIn].join("\n"));
     if (tagsOut.size) q.set("not", [...tagsOut].join("\n"));
     if (recentBy !== "added") q.set("recent", recentBy);
+    if (inTrash) q.set("trash", "true");
     try {
       const d = await api("GET", `/api/rings/${ringId}/browse?${q}`);
       if (my !== seq) return;
@@ -1179,13 +1246,14 @@ function filesView(ringId, dir, open = null, show = null) {
   }
 
   function openRecent(i) {
-    viewer(ringId, data.recent.slice(), i, { has: () => false, load: async () => data.recent });
+    viewer(ringId, data.recent.slice(), i, { has: () => false, load: async () => data.recent, changed: () => load() });
   }
 
   function openAt(i) {
     viewer(ringId, files, i, {
       has: () => data.total_files > files.length,
       load: () => load(true).then(() => files),
+      changed: () => load(),
     });
   }
 
@@ -1197,12 +1265,31 @@ function filesView(ringId, dir, open = null, show = null) {
       .concat(parts.map((p, i) => i === parts.length - 1
         ? `<li><span aria-current="page">${esc(p)}</span></li>`
         : `<li><a href="${filesHref(ringId, parts.slice(0, i + 1).join("/"))}">${esc(p)}</a></li>`));
+    if (inTrash) return `<header class="tm-page-head">
+      <div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">Files on ${esc(r.name)}</div>
+        <h1 class="tm-page-title">Trash</h1>
+        <p class="tm-meta-row">Files here stay where they are on the Ring, left out of folders and search. Restore puts them back.</p></div>
+      <div class="bm-actions"><a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a></div></header>
+      <div class="tm-toolbar bm-filebar">
+        <div class="tm-input-group bm-search"><span class="tm-affix">${icon("search", "tm-icon--sm")}</span>
+          <input class="tm-input tm-input--sm" type="search" id="fv-q" placeholder="Search names in the Trash" aria-label="Search file names in the Trash" autocomplete="off"></div>
+        <span class="tm-toolbar__spacer"></span>
+        <select class="tm-select tm-input--sm bm-sort" id="fv-sort" aria-label="Sort files">${SORTS.map(([id, label]) => `<option value="${id}" ${id === sort ? "selected" : ""}>${label}</option>`).join("")}</select>
+        <fieldset class="tm-segmented tm-segmented--sm" aria-label="Layout"><legend class="tm-sr-only">Layout</legend>
+          <label class="tm-segmented__option" data-tm-tip="Thumbnails"><input type="radio" name="fv-layout" value="grid" ${layout === "grid" ? "checked" : ""}>${icon("grid", "tm-icon--sm")}<span class="tm-sr-only">Thumbnails</span></label>
+          <label class="tm-segmented__option" data-tm-tip="List"><input type="radio" name="fv-layout" value="list" ${layout === "list" ? "checked" : ""}>${icon("list", "tm-icon--sm")}<span class="tm-sr-only">List</span></label>
+        </fieldset>
+      </div>
+      <div id="fv-kinds" class="bm-kinds"></div>
+      <div id="fv-tags" class="bm-kinds"></div>
+      <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div>`;
     return `<header class="tm-page-head">
       <div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">${parts.length ? `Files on ${esc(r.name)}` : "Files"}</div>
         <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
         ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : `<p class="tm-meta-row" id="fv-meta">${ringMeta(r)}</p>`}</div>
       <div class="bm-actions">
-        ${parts.length ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
+        ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--sm" href="${trashHref(ringId)}" data-tm-tip="Files moved to the Trash">${icon("trash", "tm-icon--sm")}Trash<span class="tm-num tm-meta" id="fv-trash-n"></span></a>` : ""}
+        ${parts.length && r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
       <div id="fv-status">${ringAlerts(r, true)}</div>
@@ -1232,6 +1319,8 @@ function filesView(ringId, dir, open = null, show = null) {
     }
     renderKinds();
     renderTags();
+    const tn = $("#fv-trash-n", root);
+    if (tn) tn.textContent = data.trash_count ? ` ${num(data.trash_count)}` : "";
     const found = data.found;
     const folders = data.folders.length
       ? `<ul class="tm-list bm-tree">${data.folders.map((f) => `<li><a class="tm-row tm-row--interactive bm-tree__row" href="${filesHref(ringId, f.path)}">
@@ -1247,7 +1336,10 @@ function filesView(ringId, dir, open = null, show = null) {
         ? `<ul class="bm-tiles">${files.map((f, i) => tile(f, i)).join("")}</ul>`
         : `<ul class="tm-list bm-filelist">${files.map((f, i) => fileRow(f, i)).join("")}</ul>`;
     }
-    const empty = !data.folders.length && !files.length && found
+    const empty = inTrash && !files.length && !kindSel && !words && !tagsIn.size && !tagsOut.size
+      ? `<div class="tm-state"><div class="tm-state__icon">${icon("trash")}</div><h2 class="tm-state__title">The Trash is empty</h2>
+          <p class="tm-state__body">Files moved to the Trash show up here, with the folder each is in.</p></div>`
+      : !data.folders.length && !files.length && found
       ? `<div class="tm-state"><div class="tm-state__icon">${icon("search")}</div><h2 class="tm-state__title">No matching files</h2>
           <p class="tm-state__body">Nothing ${dir ? "in this folder or below it" : "on this Ring"} matches${words ? ` “${esc(words)}”` : ""}${kindSel ? ` among ${esc(kindLabel(kindSel).toLowerCase())}` : ""}.</p>
           <button class="tm-btn tm-btn--outline" type="button" data-act="clear">Clear filters</button></div>`
@@ -1257,10 +1349,14 @@ function filesView(ringId, dir, open = null, show = null) {
           ${filter === "all" && !dir && r?.has_token ? `<button class="tm-btn tm-btn--primary" type="button" data-act="add-folder">${icon("plus", "tm-icon--sm")}Add folder</button>` : ""}</div>`
       : "";
     const fileHead = !files.length ? ""
+      : inTrash
+      ? `<div class="bm-section-meta tm-meta bm-found-head"><span>${plural(data.total_files, "file", "files")} in the Trash</span>
+          <span class="bm-found-head__acts"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="restore-all">${icon("refresh", "tm-icon--sm")}Restore ${data.total_files === 1 ? "it" : "all"}</button></span></div>`
       : found
       ? `<div class="bm-section-meta tm-meta bm-found-head"><span>${plural(data.total_files, "match", "matches")} ${dir ? "in this folder and below" : "on this Ring"}</span>
-          <span class="bm-found-head__acts"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="tag-all">${icon("tag", "tm-icon--sm")}Tag all…</button>
-          ${data.tags.length ? `<button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-act="untag-all">Remove a tag…</button>` : ""}</span></div>`
+          <span class="bm-found-head__acts">${showTags() ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="tag-all">${icon("tag", "tm-icon--sm")}Tag all…</button>
+          ${data.tags.length ? `<button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-act="untag-all">Remove a tag…</button>` : ""}` : ""}
+          ${showTrash() ? `<button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-act="trash-all">${icon("trash", "tm-icon--sm")}Move all to Trash</button>` : ""}</span></div>`
       : `<div class="bm-section-meta tm-meta">${plural(data.total_files, "file", "files")} in this folder${data.folders.length ? ` · ${plural(data.folders.length, "folder", "folders")}` : ""}</div>`;
     // The top of a Ring: what reached it last, under the device folders.
     const recent = data.recent?.length
@@ -1301,6 +1397,7 @@ function filesView(ringId, dir, open = null, show = null) {
      a second one for files without it, a third lets it go. */
   function renderTags() {
     const box = $("#fv-tags", root);
+    if (!showTags()) { box.innerHTML = ""; return; }
     const counts = new Map(data.tags);
     // The order stays as it was before any tag was picked, so picking one
     // moves nothing: tags without matches now stay in place, dimmed.
@@ -1374,6 +1471,17 @@ function filesView(ringId, dir, open = null, show = null) {
     await tagChange(ringId, "found", { ...filterBody(), tag: a.tag, add, rule: add && a.rule },
       (r) => a.rule ? `Rule added: ${plural(r.changed, "file", "files")} tagged ${a.tag}` : `${a.tag}: ${plural(r.changed, "file", "files")} ${add ? "tagged" : "untagged"}`,
       () => load());
+  }
+
+  /* One file into the Trash, or (in the Trash) back out. */
+  function trashOne(f) {
+    if (f.state === "local") return toast({ tone: "info", title: "Not on the Ring yet", body: "Only files on the Ring go to the Trash." });
+    return trashFiles(ringId, { ids: [f.id], n: 1, name: f.name }, !f.trashed, () => load());
+  }
+
+  /* Every match (not just the loaded ones) into the Trash, or out of it. */
+  function trashAll(add) {
+    return trashFiles(ringId, { filter: filterBody(), n: data.total_files }, add, () => load());
   }
 
   async function tagOne(f) {
@@ -1500,7 +1608,8 @@ function filesView(ringId, dir, open = null, show = null) {
         fileMenu(ringId, rec ? data.recent[i] : files[i], kb ? { x: r.left + 8, y: r.top + 24, keyboard: true } : { x: e.clientX, y: e.clientY }, {
           open: () => (rec ? openRecent(i) : openAt(i)),
           folder: rec || data.found,
-          tag: () => tagOne(rec ? data.recent[i] : files[i]),
+          tag: showTags() && (() => tagOne(rec ? data.recent[i] : files[i])),
+          trash: (showTrash() || inTrash) && (() => trashOne(rec ? data.recent[i] : files[i])),
         });
       });
       root.addEventListener("input", (e) => {
@@ -1512,6 +1621,14 @@ function filesView(ringId, dir, open = null, show = null) {
         }, 250);
       });
       root.addEventListener("keydown", (e) => {
+        // Delete: the focused file into the Trash (not out of it: Restore does that).
+        const on = e.target.closest?.("#fv-body [data-i], #fv-body [data-r]");
+        if (on && e.key === "Delete" && !inTrash && showTrash() && !e.altKey && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          const f = on.dataset.r !== undefined ? data.recent[+on.dataset.r] : files[+on.dataset.i];
+          if (f && !f.trashed) trashOne(f);
+          return;
+        }
         if (e.target.closest?.("#fv-body [data-i]") && !e.altKey && !e.ctrlKey && !e.metaKey) return moveFocus(e);
         if (e.target.id === "fv-q" && e.key === "Escape" && e.target.value) {
           e.preventDefault(); e.stopPropagation();
@@ -1546,6 +1663,8 @@ function filesView(ringId, dir, open = null, show = null) {
         if (b.dataset.act === "tag-all") return tagAll(true);
         if (b.dataset.act === "untag-all") return tagAll(false);
         if (b.dataset.act === "folder-tags") return folderTags();
+        if (b.dataset.act === "trash-all") return trashAll(true);
+        if (b.dataset.act === "restore-all") return trashAll(false);
         if (b.dataset.act === "clear") {
           kindSel = ""; extSel = null; words = ""; tagsIn.clear(); tagsOut.clear();
           const box = $("#fv-q", root); if (box) box.value = "";
@@ -1568,7 +1687,7 @@ function filesView(ringId, dir, open = null, show = null) {
       if (meta) meta.innerHTML = ringMeta(r);
       const box = $("#fv-status", root);
       const html = ringAlerts(r, true);
-      if (box.innerHTML !== html) box.innerHTML = html;
+      if (box && box.innerHTML !== html) box.innerHTML = html;
       const at = syncMark(r);
       if (at !== lastSyncAt) { lastSyncAt = at; load(); }
     },
@@ -1580,7 +1699,7 @@ function filesView(ringId, dir, open = null, show = null) {
      it is fixed, when it failed). Polled only while indexing runs. */
   async function loadLibs() {
     clearTimeout(libTimer);
-    if (dir) return;
+    if (dir || inTrash) return;
     let libs;
     try { libs = await api("GET", `/api/rings/${ringId}/libraries`); } catch { libs = []; }
     const box = root?.isConnected && $("#fv-libs", root);
@@ -2185,7 +2304,8 @@ function viewer(ringId, files, start, more) {
       ${f.added ? `<dt>Added to the Ring</dt><dd>${esc(fmtDate(f.added, true))}</dd>` : ""}
       <dt>Type</dt><dd>${esc(f.mime || "unknown")}</dd>
       ${f.source ? `<dt>Source</dt><dd class="tm-wrap-anywhere">${sourceHtml(f.source)}</dd>` : ""}
-      ${f.state !== "local" ? `<dt>Tags</dt><dd><div class="bm-chips">${(f.tags || []).map(([t, via]) => tagChip(t, via, true)).join("")}
+      ${f.trashed ? `<dt>Trash</dt><dd><span class="tm-badge">In the Trash</span> <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" data-act="vw-restore">${icon("refresh", "tm-icon--sm")}Restore</button></dd>` : ""}
+      ${f.state !== "local" && ringById(ringId)?.show_tags !== false ? `<dt>Tags</dt><dd><div class="bm-chips">${(f.tags || []).map(([t, via]) => tagChip(t, via, true)).join("")}
         <button type="button" class="tm-chip" data-act="vw-tag">${icon("plus", "tm-icon--sm")}Tag</button></div></dd>` : ""}
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
       ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
@@ -2282,9 +2402,20 @@ function viewer(ringId, files, start, more) {
     f.tags = add ? [...rest, [tag, "user"]].sort((a, b) => a[0].localeCompare(b[0])) : rest;
     if (files[i] === f) renderInfo(f);
   }
+  /* The file shown into the Trash (then on to the next one) or out of it. */
+  async function trashShown(add) {
+    const f = files[i];
+    if (f.state === "local") return;
+    const r = await trashFiles(ringId, { ids: [f.id], n: 1, name: f.name }, add, () => more.changed?.());
+    if (!r) return;
+    f.trashed = add;
+    if (files[i] === f) renderInfo(f);
+    if (add) go(1);
+  }
   $("#vw-info", d).addEventListener("click", async (e) => {
     const x = e.target.closest("[data-untag]");
     if (x) return tagShown(x.dataset.untag, false);
+    if (e.target.closest('[data-act="vw-restore"]')) return trashShown(false);
     if (e.target.closest('[data-act="vw-tag"]')) {
       const a = await askTag({ ringId, title: `Tag ${files[i].name}` });
       if (a) tagShown(a.tag, true);
@@ -2371,6 +2502,7 @@ function viewer(ringId, files, start, more) {
     else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); go(1); }
     else if ((e.key === "Home" || e.key === "End") && !m) { e.preventDefault(); e.stopPropagation(); jump(e.key === "End"); }
     else if (e.key === "i" && !e.shiftKey) toggleInfo();
+    else if (e.key === "Delete" && ringById(ringId)?.show_trash !== false && !files[i].trashed) { e.preventDefault(); e.stopPropagation(); trashShown(true); }
   };
   document.addEventListener("keydown", onKey, true);
   // A focused button fires its click on Space *up*; keep that from closing
@@ -2588,6 +2720,15 @@ function settingsView() {
         <label class="tm-field bm-mt"><span class="tm-label">Dates</span>
           <select class="tm-select" id="date-format">${DATE_FORMATS.map(([id, label]) => `<option value="${id}" ${id === dateFormat ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
         <p class="tm-meta bm-mt">Saved in this browser only.</p></div></section>
+      <section class="tm-panel" aria-labelledby="h-trash"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-trash">Trash</h2></header>
+        <div class="tm-panel__body bm-stack">
+          <span class="tm-label" id="trash-ask-l">Ask before moving files to the Trash</span>
+          <fieldset class="tm-segmented" id="trash-ask" aria-labelledby="trash-ask-l"><legend class="tm-sr-only">Ask before moving files to the Trash</legend>
+            ${[["never", "Never"], ["many", "For many files"], ["always", "Always"]].map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="trash-ask" value="${id}" ${id === trashAsk() ? "checked" : ""}>${label}</label>`).join("")}
+          </fieldset>
+          <label class="tm-field" id="trash-min-f" ${trashAsk() === "many" ? "" : "hidden"}><span class="tm-label">From how many files</span>
+            <input class="tm-input bm-num-input" type="number" id="trash-min" min="2" max="100000" value="${trashMin()}"></label>
+          <p class="tm-meta">Without a question the Trash shows Undo for 5 seconds. Saved in this browser only.</p></div></section>
       <section class="tm-panel" aria-labelledby="h-start" id="start-panel" hidden><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-start">Start at login</h2></header>
         <div class="tm-panel__body bm-stack">
           <label class="bm-switchrow"><input type="checkbox" class="tm-switch" role="switch" id="autostart"><span>Start bring-moon when I log in</span></label>
@@ -2614,6 +2755,15 @@ function settingsView() {
         renderChrome();
       });
       $("#debug", root).addEventListener("change", (e) => { setPref("bm-debug", e.target.checked ? "1" : "0"); tellDebug(); });
+      $("#trash-ask", root).addEventListener("change", (e) => {
+        setPref("bm-trash-ask", e.target.value);
+        $("#trash-min-f", root).hidden = e.target.value !== "many";
+      });
+      $("#trash-min", root).addEventListener("change", (e) => {
+        const n = Math.max(2, Math.min(100000, parseInt(e.target.value, 10) || 10));
+        e.target.value = n;
+        setPref("bm-trash-min", String(n));
+      });
       const sw = $("#autostart", root);
       const showStart = (st) => {
         sw.checked = st.enabled;
