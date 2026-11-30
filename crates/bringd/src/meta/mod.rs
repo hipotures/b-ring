@@ -297,26 +297,17 @@ impl Schemas {
     /// Recognizes the schema of a file's fields, adding a new one (or new
     /// fields to a known one) as needed.
     fn classify(&self, kind: Kind, fields: &[(String, String)]) -> Result<Class, DbError> {
-        let sig = schema::signature(kind, fields.iter().map(|(n, _)| n.as_str()));
+        let sig = schema::signature(fields.iter().map(|(n, _)| n.as_str()));
         let mut cache = self.lock();
         self.load(&mut cache)?;
-        let best = cache
+        // One exact set of names, or a set joined into a schema by hand.
+        let found = cache
             .list
             .iter()
-            .enumerate()
-            .filter(|(_, k)| k.kind == kind)
-            .map(|(i, k)| {
-                let s = k
-                    .sigs
-                    .iter()
-                    .map(|s| schema::similarity(s, &sig))
-                    .fold(0.0, f64::max);
-                (i, s)
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        let idx = match best {
-            Some((i, s)) if s >= schema::SAME_SCHEMA => i,
-            _ => {
+            .position(|k| k.kind == kind && k.sigs.contains(&sig));
+        let idx = match found {
+            Some(i) => i,
+            None => {
                 let id = self.create(kind, &sig, fields)?;
                 cache.list.push(Known {
                     id,
@@ -386,14 +377,6 @@ impl Schemas {
                 "INSERT INTO meta_schema_fields (schema_id, name, sample, target, pos)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, name, value, schema::suggest(kind, name), pos as i64],
-            )?;
-        }
-        if kind == Kind::Image && !fields.iter().any(|(n, _)| n == extract::GPS_FIELD) {
-            // Pictures with a position may come later; offer it now.
-            tx.execute(
-                "INSERT INTO meta_schema_fields (schema_id, name, sample, target, pos)
-                 VALUES (?1, ?2, NULL, 'gps', ?3)",
-                params![id, extract::GPS_FIELD, fields.len() as i64],
             )?;
         }
         tx.commit()?;
@@ -1076,7 +1059,21 @@ pub struct SchemaView {
     pub waiting: u64,
     /// Field sets recognized as this schema.
     pub sets: u64,
+    /// The other schema of the kind most like this one, to offer joining.
+    pub closest: Option<Closest>,
     pub fields: Vec<SchemaField>,
+}
+
+/// How much a schema is like another one: names in both sets / all names.
+#[derive(Debug, Serialize)]
+pub struct Closest {
+    pub id: i64,
+    pub name: Option<String>,
+    pub active: bool,
+    pub shared: u64,
+    pub all: u64,
+    /// `shared / all` is at least [`schema::VERY_LIKE`].
+    pub very_like: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1234,11 +1231,15 @@ impl Meta {
                 suggested,
             });
         }
-        let sets: HashMap<i64, u64> = c
-            .prepare("SELECT schema_id, count(*) FROM meta_schema_sigs GROUP BY schema_id")?
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64)))?
-            .collect::<Result<_, _>>()?;
-        let schemas = c
+        let mut sigs: HashMap<i64, Vec<BTreeSet<String>>> = HashMap::new();
+        for row in c
+            .prepare("SELECT schema_id, sig FROM meta_schema_sigs")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        {
+            let (id, sig) = row?;
+            sigs.entry(id).or_default().push(schema::sig_parse(&sig));
+        }
+        let rows = c
             .prepare(
                 "SELECT id, kind, name, state, created_at, decided_at FROM meta_schemas
                  ORDER BY state = 'active', created_at DESC, id DESC",
@@ -1253,9 +1254,35 @@ impl Meta {
                     r.get::<_, Option<i64>>(5)?,
                 ))
             })?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let closest = |id: i64, kind: &str| -> Option<Closest> {
+            let mine = sigs.get(&id)?;
+            rows.iter()
+                .filter(|o| o.0 != id && o.1 == kind)
+                .filter_map(|o| {
+                    let theirs = sigs.get(&o.0)?;
+                    // The best pair of sets of the two schemas.
+                    let (shared, all) = mine
+                        .iter()
+                        .flat_map(|a| theirs.iter().map(move |b| (a.intersection(b).count(), a.union(b).count())))
+                        .max_by(|x, y| (x.0 * y.1).cmp(&(y.0 * x.1)))?;
+                    Some((o, shared as u64, all as u64))
+                })
+                .max_by(|x, y| (x.1 * y.2).cmp(&(y.1 * x.2)).then(x.0.3.cmp(&y.0.3).reverse()))
+                .filter(|(_, shared, _)| *shared > 0)
+                .map(|(o, shared, all)| Closest {
+                    id: o.0,
+                    name: o.2.clone(),
+                    active: o.3 == "active",
+                    shared,
+                    all,
+                    very_like: shared as f64 >= schema::VERY_LIKE * all as f64,
+                })
+        };
+        let schemas = rows
+            .iter()
             .map(|(id, kind, name, state, created_at, decided_at)| {
+                let (id, name, state, created_at, decided_at) = (*id, name.clone(), state.clone(), *created_at, *decided_at);
                 let (files, waiting) = counts.get(&id).copied().unwrap_or_default();
                 SchemaView {
                     id,
@@ -1266,7 +1293,8 @@ impl Meta {
                     decided_at,
                     files,
                     waiting,
-                    sets: sets.get(&id).copied().unwrap_or(0),
+                    sets: sigs.get(&id).map_or(0, |s| s.len() as u64),
+                    closest: closest(id, kind),
                     fields: fields.remove(&id).unwrap_or_default(),
                 }
             })

@@ -250,17 +250,19 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
   thumbnail.
 - **Schemas** (in `ring.db`: `meta_schemas`, `meta_schema_sigs`,
   `meta_schema_fields`): a file's schema is the *set of its field names*,
-  never values (GPS fields of pictures, location tags of videos left out, as
-  they come and go per shot). Two sets with Jaccard similarity ≥ 0.85 are
-  one schema (a set seen this way is kept as one more signature). A new
-  schema is `new`: its files wait (`waiting`) until a person decides, in the
-  browser only, which fields to index and as what (a common column, *as is*
-  into `fields`, or not at all); it is then `active` and its files are read.
-  A field first seen after the decision is listed as new and not indexed
-  until decided; choosing a field later reads that schema's files again.
-  Schemas can be renamed, joined into another one of the same kind (its
-  files are read again under it) or forgotten (its files are classified
-  anew).
+  all of them, never values; no name is an exception. Only the very same set
+  is the same schema (or a set joined into it by hand, kept as one more
+  signature in `meta_schema_sigs`). Any other set is a new schema, shown
+  with the schema of its kind most like it (`closest`: names in both / all
+  names; `very_like` from 0.8) so it can be joined into it; the page joins
+  every new schema very like a decided one at once. A new schema is `new`:
+  its files wait (`waiting`) until a person decides, in the browser only,
+  which fields to index and as what (a common column, *as is* into
+  `fields`, or not at all); it is then `active` and its files are read. A
+  field a decided schema did not have (one joined in, or first seen later)
+  is listed as new and not indexed until saved; choosing a field later reads
+  that schema's files again. Schemas can be renamed, joined or forgotten
+  (its files are classified anew).
 - **Meta databases** (`<data_dir>/meta/{image,video,audio}.db`): one SQLite
   file per kind, attached as `m` to a connection of `ring.db`, so it can be
   dropped and built again (`POST /jobs/{id}/rebuild`) without touching the

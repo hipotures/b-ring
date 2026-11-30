@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use super::Kind;
 use super::extract::GPS_FIELD;
 
-/// How alike two field sets must be (shared names / all names) to be the
-/// same schema. Pictures of one camera differ by a few fields (flash,
-/// scene, HDR), another camera by many.
-pub const SAME_SCHEMA: f64 = 0.85;
+/// From this likeness on (shared names / all names), a new schema is shown
+/// as very like a known one and offered to be joined into it. Nothing joins
+/// by itself: a schema is one exact set of names, or sets joined by hand.
+pub const VERY_LIKE: f64 = 0.8;
 
 /// The value of a field kept under its own name.
 pub const EXTRA: &str = "extra";
@@ -40,26 +40,9 @@ pub fn is_target(t: &str) -> bool {
     t == EXTRA || TARGETS.iter().any(|(id, _)| *id == t)
 }
 
-/// Whether a field name takes part in recognizing a schema. Fields that
-/// come and go within one camera's files (GPS) stay out.
-pub fn in_signature(kind: Kind, name: &str) -> bool {
-    match kind {
-        Kind::Image => !name.starts_with("GPS"),
-        // Phones add a location only when they have a fix.
-        Kind::Video | Kind::Audio => {
-            let n = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
-            !(n == "location" || n.contains("iso6709") || n == "location-eng")
-        }
-    }
-}
-
-/// The names that recognize a schema.
-pub fn signature<'a>(kind: Kind, names: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
-    names
-        .into_iter()
-        .filter(|n| in_signature(kind, n))
-        .map(str::to_owned)
-        .collect()
+/// The names that recognize a schema: all of them, with no exceptions.
+pub fn signature<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    names.into_iter().map(str::to_owned).collect()
 }
 
 pub fn sig_text(sig: &BTreeSet<String>) -> String {
@@ -250,12 +233,10 @@ mod tests {
     }
 
     #[test]
-    fn signatures_leave_out_what_comes_and_goes() {
-        let s = signature(Kind::Image, ["Make", "GPSLatitude", GPS_FIELD, "Model"]);
-        assert_eq!(sig_text(&s), "Make\nModel");
+    fn signatures_keep_every_name() {
+        let s = signature(["Make", "GPSLatitude", GPS_FIELD, "Model"]);
+        assert_eq!(sig_text(&s), "GPSLatitude\nGPSPosition\nMake\nModel");
         assert_eq!(sig_parse(&sig_text(&s)), s);
-        let v = signature(Kind::Video, ["location", "video:handler_name", "major_brand"]);
-        assert_eq!(sig_text(&v), "major_brand\nvideo:handler_name");
         let a: BTreeSet<String> = ["a", "b", "c", "d"].map(String::from).into();
         let b: BTreeSet<String> = ["a", "b", "c", "e"].map(String::from).into();
         assert!((similarity(&a, &b) - 0.6).abs() < 1e-9);

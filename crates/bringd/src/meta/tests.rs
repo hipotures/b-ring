@@ -280,24 +280,56 @@ fn the_same_camera_matches_another_one_makes_a_new_schema() {
     e.accept(sid, &[]);
     e.drain();
 
-    // The same camera with the flash on: one more field, same schema,
-    // indexed at once; the new field waits undecided.
+    // The same camera with the flash on: one more field, so a new schema,
+    // shown as very like the first. Joined, its file is indexed with the
+    // first's choices; the new field waits undecided.
     let flash = short(Tag::Flash, 1);
     let b = e.put("b.jpg", &jpeg(&camera("Sony", "ILCE-7M4", "2024:01:02 03:04:06", &[flash])));
-    // Pictures without a position are the same schema too.
+    // With a position: more fields, another new schema.
     let c = e.put(
         "c.jpg",
         &jpeg(&[camera("Sony", "ILCE-7M4", "2024:01:02 03:04:07", &[]), gps((1, 2, 3), false, (4, 5, 6), false)].concat()),
     );
     e.drain();
+    assert_eq!(e.status(Kind::Image, b).as_deref(), Some("waiting"));
+    let (sb, sc) = (e.schema_of(Kind::Image, b), e.schema_of(Kind::Image, c));
+    assert!(sb != sid && sc != sid && sb != sc);
+    let close = e.schema(sb).closest.unwrap();
+    assert_eq!((close.id, close.active, close.very_like), (sid, true, true));
+    assert_eq!(close.all, close.shared + 1);
+    assert_eq!(e.schema(sc).closest.unwrap().id, sid);
+    assert_eq!(e.meta.new_schemas().unwrap(), 2);
+    assert_eq!(e.meta.merge(sb, sid).unwrap(), 1);
+    assert_eq!(e.meta.merge(sc, sid).unwrap(), 1);
+    e.drain();
     assert_eq!(e.status(Kind::Image, b).as_deref(), Some("done"));
     assert_eq!(e.schema_of(Kind::Image, b), sid);
     assert_eq!(e.schema_of(Kind::Image, c), sid);
-    let v = e.values(Kind::Image, c);
-    assert!(v["lat"].starts_with("-1.03"), "{v:?}");
+    // The position came in as a new field: not indexed until it is chosen.
+    assert!(!e.values(Kind::Image, c).contains_key("lat"));
     let s = e.schema(sid);
     let fl = s.fields.iter().find(|f| f.name == "Flash").unwrap();
     assert!(!fl.decided && fl.target.is_none());
+    let pos = s.fields.iter().find(|f| f.name == extract::GPS_FIELD).unwrap();
+    assert_eq!((pos.decided, pos.target.as_deref(), pos.suggested), (false, None, Some("gps")));
+    let choices = s
+        .fields
+        .iter()
+        .map(|f| FieldChoice {
+            name: f.name.clone(),
+            target: if f.name == extract::GPS_FIELD { Some("gps".into()) } else { f.target.clone() },
+        })
+        .collect();
+    assert_eq!(e.meta.decide(sid, &Decision { name: None, fields: choices }).unwrap(), 3);
+    e.drain();
+    let v = e.values(Kind::Image, c);
+    assert!(v["lat"].starts_with("-1.03"), "{v:?}");
+    let s = e.schema(sid);
+    assert_eq!(s.sets, 3);
+    // The next picture with the flash on is this schema at once.
+    let b2 = e.put("b2.jpg", &jpeg(&camera("Sony", "ILCE-7M4", "2024:01:02 03:04:09", &[short(Tag::Flash, 0)])));
+    e.drain();
+    assert_eq!(e.status(Kind::Image, b2).as_deref(), Some("done"));
 
     // A phone with many fields of its own.
     let phone: Vec<Field> = vec![
@@ -319,6 +351,7 @@ fn the_same_camera_matches_another_one_makes_a_new_schema() {
     e.drain();
     let sid2 = e.schema_of(Kind::Image, d);
     assert_ne!(sid2, sid);
+    assert!(!e.schema(sid2).closest.unwrap().very_like);
     assert_eq!(e.status(Kind::Image, d).as_deref(), Some("waiting"));
     assert_eq!(e.schema(sid2).name.as_deref(), Some("samsung SM-S918B"));
 
@@ -328,7 +361,7 @@ fn the_same_camera_matches_another_one_makes_a_new_schema() {
     assert_eq!(e.schema_of(Kind::Image, d), sid);
     assert_eq!(e.status(Kind::Image, d).as_deref(), Some("done"));
     assert_eq!(e.values(Kind::Image, d)["model"], "SM-S918B");
-    assert_eq!(e.schema(sid).sets, 2);
+    assert_eq!(e.schema(sid).sets, 4);
     // A picture like the phone's now matches the merged schema at once.
     let e2 = e.put("e.jpg", &jpeg(&phone));
     e.drain();
@@ -354,7 +387,7 @@ fn the_same_camera_matches_another_one_makes_a_new_schema() {
             },
         )
         .unwrap();
-    assert_eq!(n, 5);
+    assert_eq!(n, 6);
     e.drain();
     assert!(e.values(Kind::Image, b)["Flash"].starts_with("fired"));
     assert_eq!(e.schema(sid).name.as_deref(), Some("Sony A7 IV"));

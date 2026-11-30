@@ -765,6 +765,20 @@ function schemasView(ringId) {
     catch (err) { error = err.message; }
     if (root?.isConnected) render();
   };
+  // Every new schema very like a decided one joins it.
+  const joinAlike = async () => {
+    const list = (data?.schemas || []).filter((s) => s.state === "new" && s.closest?.very_like && s.closest.active);
+    if (!list.length || !await confirmDialog({ title: `Join ${plural(list.length, "schema", "schemas")}?`, confirm: "Join" })) return;
+    let n = 0, files = 0;
+    for (const sc of list) {
+      try {
+        const r = await api("POST", `/api/rings/${ringId}/ring-api/meta/schemas/${sc.id}/merge`, { into: sc.closest.id });
+        n++; files += r.requeued;
+      } catch (err) { toast({ tone: "danger", title: "Not joined", body: err.message }); break; }
+    }
+    if (n) toast({ tone: "success", title: `Joined ${plural(n, "schema", "schemas")} · ${plural(files, "file", "files")} to read` });
+    await load();
+  };
   const choices = (panel) => [...panel.querySelectorAll("[data-field]")].map((sel) => ({ name: sel.dataset.field, target: sel.value || null }));
   return {
     mount(main) {
@@ -772,6 +786,7 @@ function schemasView(ringId) {
       root.className = "bm-page";
       main.append(root);
       root.addEventListener("click", async (e) => {
+        if (e.target.closest('[data-schemas-act="join-alike"]')) return joinAlike();
         const b = e.target.closest("[data-schema-act]");
         if (!b) return;
         const panel = b.closest("[data-schema]");
@@ -821,14 +836,14 @@ function schemasView(ringId) {
 function schemaPanel(sc, data) {
   const opts = (cur) => `<option value="">—</option>${data.targets.map((t) => `<option value="${t.id}" ${t.id === cur ? "selected" : ""}>${esc(t.label)}</option>`).join("")}`;
   const rows = sc.fields.map((f) => {
-    const cur = f.target ?? (sc.state === "active" ? null : f.suggested);
+    const cur = f.target ?? (f.decided ? null : f.suggested);
     return `<tr class="${cur ? "" : "bm-schema__off"}">
       <td class="tm-mono tm-table__primary">${esc(f.name)}${!f.decided && sc.state === "active" ? ' <span class="tm-badge tm-badge--warning">new</span>' : ""}</td>
       <td class="bm-schema__sample"><span class="tm-truncate" data-tm-tip="${esc(f.sample ?? "")}">${f.sample == null ? '<span class="tm-muted">—</span>' : esc(f.sample)}</span></td>
       <td><select class="tm-select tm-input--sm" data-field="${esc(f.name)}" aria-label="${esc(f.name)}">${opts(cur)}</select></td></tr>`;
   }).join("");
   const others = data.schemas.filter((o) => o.kind === sc.kind && o.id !== sc.id);
-  const picked = sc.fields.filter((f) => f.target ?? (sc.state === "active" ? null : f.suggested)).length;
+  const picked = sc.fields.filter((f) => f.target ?? (f.decided ? null : f.suggested)).length;
   return `<section class="tm-panel bm-span" data-schema="${sc.id}" aria-label="${esc(sc.name || `Schema ${sc.id}`)}">
     <header class="tm-panel__head bm-schema__head">
       <input class="tm-input tm-input--sm bm-schema__name" data-schema-name value="${esc(sc.name ?? "")}" placeholder="Schema ${sc.id}" aria-label="Name" maxlength="80">
@@ -836,6 +851,7 @@ function schemaPanel(sc, data) {
       ${sc.state === "new" ? '<span class="tm-badge tm-badge--warning">New</span>' : ""}
       <span class="tm-panel__meta">${plural(sc.files, "file", "files")}${sc.waiting ? ` · ${num(sc.waiting)} waiting` : ""} · ${picked}/${sc.fields.length} fields${sc.sets > 1 ? ` · ${sc.sets} sets` : ""}</span>
     </header>
+    ${sc.closest ? `<p class="tm-meta bm-schema__like${sc.closest.very_like ? " bm-schema__like--very" : ""}">${sc.closest.shared} of ${sc.closest.all} fields like <strong>${esc(sc.closest.name || `Schema ${sc.closest.id}`)}</strong>${sc.closest.active ? "" : " (new)"}</p>` : ""}
     <div class="tm-panel__body tm-panel__body--flush"><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table bm-schema">
       <thead><tr><th>Field</th><th>Example</th><th>Index as</th></tr></thead><tbody>${rows}</tbody></table></div></div>
     <footer class="tm-panel__foot bm-schema__foot">
@@ -843,7 +859,7 @@ function schemaPanel(sc, data) {
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="all">All</button>
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="none">None</button>
       <span class="tm-toolbar__spacer"></span>
-      ${others.length ? `<select class="tm-select tm-input--sm" data-merge-into aria-label="Join into"><option value="">Join into…</option>${others.map((o) => `<option value="${o.id}">${esc(o.name || `Schema ${o.id}`)}${o.state === "new" ? " (new)" : ""}</option>`).join("")}</select>
+      ${others.length ? `<select class="tm-select tm-input--sm" data-merge-into aria-label="Join into"><option value="">Join into…</option>${others.map((o) => `<option value="${o.id}" ${o.id === sc.closest?.id ? "selected" : ""}>${esc(o.name || `Schema ${o.id}`)}${o.state === "new" ? " (new)" : ""}</option>`).join("")}</select>
         <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schema-act="merge">Join</button>` : ""}
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="forget">${icon("trash", "tm-icon--sm")}Forget</button>
     </footer>
@@ -861,8 +877,10 @@ function schemasHtml(r, data, error) {
   }
   const fresh = data.schemas.filter((s) => s.state === "new");
   const known = data.schemas.filter((s) => s.state !== "new");
+  const alike = fresh.filter((s) => s.closest?.very_like && s.closest.active).length;
+  const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike">Join ${plural(alike, "very like schema", "very like schemas")}</button></div>` : "";
   const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data)).join("")}</div>` : "";
-  return `${head}${group("New", fresh)}${group("Indexed", known)}`;
+  return `${head}${joinAll}${group("New", fresh)}${group("Indexed", known)}`;
 }
 
 const TRIGGER = { start: "Start", files: "Files changed", timer: "Timer", manual: "Manual" };

@@ -337,3 +337,6 @@ html, .tm-main { scrollbar-gutter: stable; }
   .bm-schema__sample { max-width: 9rem; }
 }
 .bm-meta-all summary { cursor: pointer; margin-block: var(--tm-space-2); }
+.bm-schema__like { padding: var(--tm-space-2) var(--tm-panel-pad) 0; margin: 0; }
+.bm-schema__like--very { color: var(--tm-text); }
+.bm-schema__bulk { margin-top: var(--tm-space-4); }
