@@ -1458,6 +1458,7 @@ function filesView(ringId, dir, open = null, show = null) {
         }
         const b = e.target.closest("[data-i], [data-r], [data-act]");
         if (!b) return;
+        if (b.dataset.act === "lib-hide") { setPref(b.dataset.key, b.dataset.at); loadLibs(); return; }
         if (b.dataset.act === "all-tags") { allTags = !allTags; renderTags(); return; }
         if (b.dataset.act === "tag-all") return tagAll(true);
         if (b.dataset.act === "untag-all") return tagAll(false);
@@ -1492,8 +1493,8 @@ function filesView(ringId, dir, open = null, show = null) {
   };
 
   /* External libraries of this Ring, at its top: progress while one is
-     being indexed, then its summary for a day (or until it is fixed, when
-     it failed). Polled only while indexing runs. */
+     being indexed, then its summary for an hour or until closed (or until
+     it is fixed, when it failed). Polled only while indexing runs. */
   async function loadLibs() {
     clearTimeout(libTimer);
     if (dir) return;
@@ -1502,7 +1503,8 @@ function filesView(ringId, dir, open = null, show = null) {
     const box = root?.isConnected && $("#fv-libs", root);
     if (!box) return;
     const now = Date.now() / 1000;
-    const shown = libs.filter((l) => l.state !== "done" || now - (l.scan_finished_at || 0) < 86400);
+    // A finished scan's summary stays for an hour, until closed.
+    const shown = libs.filter((l) => l.state !== "done" || (now - (l.scan_finished_at || 0) < 3600 && pref(libKey(l), "") !== String(l.scan_finished_at)));
     const html = shown.length ? `<section class="tm-panel bm-libs" aria-label="External libraries"><div class="tm-panel__body tm-panel__body--flush"><ul class="tm-list">${shown.map(libRow).join("")}</ul></div></section>` : "";
     if (box.innerHTML !== html) box.innerHTML = html;
     if (libs.some((l) => l.state === "scanning")) libTimer = setTimeout(loadLibs, 2000);
@@ -1512,6 +1514,9 @@ function filesView(ringId, dir, open = null, show = null) {
 }
 
 const duration = (s) => (s < 60 ? `${Math.max(0, Math.round(s))} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`);
+
+/* Remembers which finished scan of a library was closed. */
+const libKey = (l) => `bm-lib-closed:${l.ring_path}`;
 
 function libRow(l) {
   const started = l.scan_started_at || l.created_at;
@@ -1530,6 +1535,7 @@ function libRow(l) {
   }
   return `<li class="tm-row bm-libs__row"><span class="bm-libs__name"><strong>${esc(l.ring_path)}</strong> ${state}</span>
     <span class="tm-meta bm-libs__line" title="${esc(l.root)}">${line}</span>
+    ${l.state === "done" ? `<button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm bm-libs__x" type="button" data-act="lib-hide" data-key="${esc(libKey(l))}" data-at="${l.scan_finished_at}" aria-label="Close" data-tm-tip="Close">${icon("x")}</button>` : ""}
     ${l.state === "scanning" ? `<progress class="tm-progress tm-progress--sm bm-libs__bar" aria-label="Indexing ${esc(l.name)}"></progress>` : ""}</li>`;
 }
 

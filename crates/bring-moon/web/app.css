@@ -290,7 +290,9 @@ html, .tm-main { scrollbar-gutter: stable; }
 
 /* External libraries at the top of a Ring. */
 .bm-libs { margin-bottom: var(--tm-space-3, 0.75rem); }
-.bm-libs__row { display: grid; grid-template-columns: 1fr; gap: 0.25rem; align-items: start; }
+.bm-libs__row { display: grid; grid-template-columns: 1fr auto; gap: 0.25rem; align-items: start; }
+.bm-libs__row > :not(.bm-libs__x) { grid-column: 1; }
+.bm-libs__x { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .bm-libs__name { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 .bm-libs__line { overflow-wrap: anywhere; }
 .bm-libs__err { color: var(--tm-danger); }
