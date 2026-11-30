@@ -9,7 +9,7 @@
 // Wide screens get the sidebar shell; below 900px the sidebar becomes a
 // horizontal bar of Ring tabs, as in the Android app.
 
-import { init, toast, confirmDialog, setFieldError } from "./vendor/the-mechanics/the-mechanics.js";
+import { init, toast, confirmDialog, setFieldError, anchorPopover, followAnchor } from "./vendor/the-mechanics/the-mechanics.js";
 
 /* ---------- Small helpers -------------------------------------------- */
 
@@ -871,19 +871,73 @@ async function askTag({ ringId, title, body = "", action = "Add", rule = null, n
       <div class="tm-dialog__head"><h2 class="tm-dialog__title">${esc(title)}</h2>
         <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
       <div class="tm-dialog__body">${body ? `<p>${esc(body)}</p>` : ""}<div class="tm-field"><label class="tm-field__label" for="tag-v">Tag</label>
-        <input class="tm-input" id="tag-v" name="v" list="tag-list" required maxlength="120" autocomplete="off" placeholder="holidays, people/Anna">
-        <datalist id="tag-list">${list.map((t) => `<option value="${esc(t)}">`).join("")}</datalist>
+        <input class="tm-input" id="tag-v" name="v" required maxlength="120" autocomplete="off" placeholder="holidays, people/Anna"
+          role="combobox" aria-autocomplete="list" aria-expanded="false">
         <span class="tm-field__hint">A “/” groups tags: people/Anna, people/Tom.</span></div>
         ${rule ? `<label class="bm-switchrow bm-mt"><input type="checkbox" id="tag-rule" ${rule.ok ? "" : "disabled"}><span>Also files that match later${rule.ok ? "" : ` <span class="tm-meta">(${esc(rule.why)})</span>`}</span></label>` : ""}</div>
       <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Cancel</button><button class="tm-btn tm-btn--primary" value="ok">${esc(action)}</button></div>
     </form>`);
     const input = $("#tag-v", d);
+    tagSuggest(input, list);
     input.focus();
     d.addEventListener("close", () => {
       const v = input.value.trim();
       resolve(d.returnValue === "ok" && v ? { tag: v, rule: !!$("#tag-rule", d)?.checked } : null);
     });
   });
+}
+
+/* The Ring's tags that match what is typed, in a The Mechanics listbox under
+   the field (a <datalist> popup is the browser's own and cannot be styled).
+   ↓/↑ move, Enter or a click picks, Esc closes the list only. */
+function tagSuggest(input, names) {
+  let list = null, unfollow = null, at = -1;
+  const items = () => (list ? [...list.querySelectorAll('[role="option"]')] : []);
+  const close = () => {
+    unfollow?.(); unfollow = null;
+    list?.remove(); list = null; at = -1;
+    input.setAttribute("aria-expanded", "false");
+  };
+  const mark = (i) => {
+    at = i;
+    items().forEach((b, j) => b.setAttribute("aria-selected", String(j === i)));
+    items()[i]?.scrollIntoView({ block: "nearest" });
+  };
+  const pick = (t) => { input.value = t; close(); input.focus(); };
+  const open = () => {
+    const v = input.value.trim().toLowerCase();
+    const hits = names.filter((t) => t.toLowerCase().includes(v) && t.toLowerCase() !== v).slice(0, 50);
+    if (!hits.length) return close();
+    if (!list) {
+      list = document.createElement("div");
+      list.className = "tm-menu tm-listbox";
+      list.setAttribute("role", "listbox");
+      list.setAttribute("popover", "manual");
+      list.setAttribute("aria-label", "Tags on the Ring");
+      // Keep the focus in the field while clicking the list.
+      list.addEventListener("pointerdown", (e) => e.preventDefault());
+      list.addEventListener("click", (e) => { const b = e.target.closest("[data-pick]"); if (b) pick(b.dataset.pick); });
+      input.closest("dialog").append(list);
+      list.showPopover();
+      unfollow = followAnchor(list, input, close);
+      input.setAttribute("aria-expanded", "true");
+    }
+    list.innerHTML = hits.map((t) => `<button type="button" tabindex="-1" class="tm-menu__item tm-listbox__option" role="option" aria-selected="false" data-pick="${esc(t)}">${tagDot(t)}${esc(t)}</button>`).join("");
+    at = -1;
+    list.style.minWidth = `${input.offsetWidth}px`;
+    anchorPopover(list, input);
+  };
+  input.addEventListener("input", open);
+  input.addEventListener("focus", open);
+  input.addEventListener("blur", () => setTimeout(close, 0));
+  input.addEventListener("keydown", (e) => {
+    const n = items().length;
+    if (e.key === "ArrowDown") { e.preventDefault(); if (!list) open(); else if (n) mark(Math.min(n - 1, at + 1)); }
+    else if (e.key === "ArrowUp" && list) { e.preventDefault(); mark(Math.max(0, at - 1)); }
+    else if (e.key === "Enter" && list && at >= 0) { e.preventDefault(); pick(items()[at].dataset.pick); }
+    else if (e.key === "Escape" && list) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  input.closest("dialog").addEventListener("close", close);
 }
 
 /* Sends a tag change and says what it did, with Undo when it can be. */
