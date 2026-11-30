@@ -563,6 +563,12 @@ pub fn set_ring_settings(
     Ok(())
 }
 
+/// A Ring too old for the Trash (its index sends no settings).
+pub fn ring_without_trash(c: &Connection, ring_db_id: i64) -> Result<(), MoonError> {
+    c.execute("UPDATE rings SET show_trash = 0 WHERE id = ?1", [ring_db_id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

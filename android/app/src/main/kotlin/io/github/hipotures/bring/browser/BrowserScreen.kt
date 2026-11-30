@@ -166,11 +166,16 @@ fun BrowserScreen(
     val files = browse?.files.orEmpty()
     val ready = browse?.ready == true
     val moreFiles = browse != null && ready && files.size < browse.total
-    val rows = remember(browse, dir, filter, watchedFolders) {
+    val rows = remember(browse, dir, filter, watchedFolders, trash, tags) {
         if (browse == null) {
             emptyList()
         } else {
-            val folders = if (filter == Filter.ALL) withWatchedFolders(browse.folders, dir, watchedFolders) else browse.folders
+            // The Trash and a tag filter list files only, from every folder below: no folders.
+            val folders = when {
+                trash || !tags.isEmpty -> emptyList()
+                filter == Filter.ALL -> withWatchedFolders(browse.folders, dir, watchedFolders)
+                else -> browse.folders
+            }
             folders.map { DirRow.Folder(it.name, it.path, it.files.toInt(), it.bytes.toLong(), it.library) } +
                 browse.files.map { DirRow.File(it, it.ringPath.substringAfterLast('/')) }
         }

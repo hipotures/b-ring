@@ -625,6 +625,15 @@ impl Moon {
             });
         }
         let s = self.session_for(ring_id)?;
+        if tag.eq_ignore_ascii_case(bring_core::api::TRASH_TAG) {
+            // An older Ring has no Trash and would make "Trash" an ordinary tag.
+            let r = self.rt.block_on(s.get("/settings").timeout(Duration::from_secs(30)).send());
+            if matches!(&r, Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND) {
+                return Err(MoonError::invalid(
+                    "this Ring has no Trash yet: update its bringd (dist/update-ring.sh)",
+                ));
+            }
+        }
         let req = bring_core::api::TagFilesRequest {
             tag: tag.clone(),
             add,

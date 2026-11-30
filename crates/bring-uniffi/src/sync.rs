@@ -719,6 +719,10 @@ impl Moon {
             }
             if let Some(settings) = &page.settings {
                 store::set_ring_settings(&self.db(), s.ring.id, settings)?;
+            } else {
+                // A Ring older than the Trash: "Trash" there would be an
+                // ordinary tag, so its devices offer no Trash.
+                store::ring_without_trash(&self.db(), s.ring.id)?;
             }
             {
                 let mut db = self.db();
