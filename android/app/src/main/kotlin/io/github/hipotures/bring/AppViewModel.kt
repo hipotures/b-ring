@@ -668,17 +668,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         n.toList().sortedBy { it.first.lowercase() }
     }
 
-    /** Takes [tag] off [files] and off whole folders [dirs] (their folder tag). */
-    fun untagItems(files: List<Entry>, dirs: List<String>, tag: String) {
-        if (isDemo() || (files.isEmpty() && dirs.isEmpty())) return
+    /**
+     * Gives [add] to [files] and whole folders [dirs] and takes [remove] off them (a folder's
+     * tag off the folder).
+     */
+    fun saveItemsTags(files: List<Entry>, dirs: List<String>, add: List<String>, remove: List<String>, then: () -> Unit = {}) {
+        if (isDemo() || (files.isEmpty() && dirs.isEmpty()) || (add.isEmpty() && remove.isEmpty())) return
         val id = activeRingId() ?: return
-        tagCall {
-            val n = files.takeIf { it.isNotEmpty() }
-                ?.let { bring.moon.tagEntriesFor(id, it.map { e -> e.id }, tag, false).changed.toInt() } ?: 0
-            val rules = if (dirs.isEmpty()) emptyList()
-            else bring.moon.tagRulesFor(id).filter { it.folder && it.tag == tag && it.dir in dirs }
-            rules.forEach { bring.moon.deleteTagRuleFor(id, it.id) }
-            "“$tag” taken off ${itemsCount(n, rules.size)}"
+        tagCall(then) {
+            val ids = files.map { it.id }
+            remove.forEach { t ->
+                if (ids.isNotEmpty()) bring.moon.tagEntriesFor(id, ids, t, false)
+                if (dirs.isNotEmpty()) bring.moon.tagRulesFor(id)
+                    .filter { it.folder && it.tag == t && it.dir in dirs }
+                    .forEach { bring.moon.deleteTagRuleFor(id, it.id) }
+            }
+            add.forEach { t ->
+                if (ids.isNotEmpty()) bring.moon.tagEntriesFor(id, ids, t, true)
+                dirs.forEach { bring.moon.tagFolderFor(id, it, t) }
+            }
+            listOfNotNull(
+                add.takeIf { it.isNotEmpty() }?.joinToString(", ", "Tagged ") { "“$it”" },
+                remove.takeIf { it.isNotEmpty() }?.joinToString(", ", "took off ") { "“$it”" },
+            ).joinToString(" · ") + ": ${itemsCount(files.size, dirs.size)}"
         }
     }
 

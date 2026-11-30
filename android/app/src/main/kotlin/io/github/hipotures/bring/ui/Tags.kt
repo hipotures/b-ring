@@ -154,12 +154,17 @@ fun TagDialog(
     /** Tags the picked items have already, each with how many of the [of] have it. */
     has: List<Pair<String, Int>> = emptyList(),
     of: Int = 0,
-    /** Takes a tag off the picked items (the dialog stays). */
-    onUntag: ((String) -> Unit)? = null,
+    /**
+     * Editing the picked items' tags: taps and x only mark what changes, Save gives [onSave]
+     * the tags to add and to take off (instead of [onTag]).
+     */
+    onSave: ((add: List<String>, remove: List<String>) -> Unit)? = null,
 ) {
     var value by remember { mutableStateOf("") }
     var gone by remember { mutableStateOf(emptySet<String>()) }
-    val own = has.filter { it.first !in gone }
+    var added by remember { mutableStateOf(emptyList<String>()) }
+    val own = has.filter { it.first !in gone }.map { (t, n) -> t to if (t in added) of else n } +
+        added.filter { a -> has.none { it.first == a } }.map { it to of }
     val onAll = own.filter { it.second >= of }.map { it.first }.toSet()
     val typed = value.trim()
     // "Hidden" hides files: picked only while hidden files show (they would vanish unseen).
@@ -170,7 +175,14 @@ fun TagDialog(
     val reserved = typed.equals("trash", ignoreCase = true) || (hiddenTyped && !hiddenShown)
     val ok = typed.isNotEmpty() && typed.length <= TAG_MAX_LEN && !reserved &&
         typed.split('/').none { it.isBlank() }
-    val matches = remember(known, typed, hiddenShown) {
+    val changed = gone.isNotEmpty() || added.isNotEmpty()
+    fun add(t: String) {
+        gone = gone - t
+        if (t !in added) added = added + t
+        value = ""
+    }
+    fun save() = onSave?.invoke(added + listOfNotNull(typed.takeIf { ok && it !in added }), gone.toList())
+    val matches = remember(known, typed, hiddenShown, onAll) {
         (if (hiddenShown) listOf(HIDDEN_TAG) else emptyList())
             .plus(known.filter { !it.equals(HIDDEN_TAG, ignoreCase = true) })
             .filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) }
@@ -203,8 +215,11 @@ fun TagDialog(
                                 selected = all,
                                 // Some of them have it: shown as n/of, a tap gives it to all.
                                 mark = if (all) "" else "$n/$of  ",
-                                onClick = if (all) null else ({ onTag(t) }),
-                                onRemove = onUntag?.let { u -> { gone = gone + t; u(t) } },
+                                onClick = if (all) null else ({ add(t) }),
+                                onRemove = {
+                                    added = added - t
+                                    if (has.any { it.first == t }) gone = gone + t
+                                },
                             )
                         }
                     }
@@ -221,7 +236,7 @@ fun TagDialog(
                         capitalization = KeyboardCapitalization.None,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { if (ok) onTag(typed) }),
+                    keyboardActions = KeyboardActions(onDone = { if (ok) { if (onSave != null) add(typed) else onTag(typed) } }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (reserved) {
@@ -235,7 +250,7 @@ fun TagDialog(
                         horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
                         verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
                     ) {
-                        matches.forEach { TagChip(it, onClick = { value = it }, whole = true) }
+                        matches.forEach { TagChip(it, onClick = { if (onSave != null) add(it) else value = it }, whole = true) }
                     }
                 } else {
                     Text(
@@ -246,7 +261,10 @@ fun TagDialog(
                 }
             }
         },
-        confirmButton = { SharpButton(action, primary = true, enabled = ok, onClick = { onTag(typed) }) },
+        confirmButton = {
+            if (onSave != null) SharpButton("Save", primary = true, enabled = changed || ok, onClick = { save() })
+            else SharpButton(action, primary = true, enabled = ok, onClick = { onTag(typed) })
+        },
         dismissButton = { SharpButton("Cancel", onClick = onDismiss) },
     )
 }

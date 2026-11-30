@@ -132,7 +132,8 @@ fun BrowserScreen(
     onTagItems: (files: List<Entry>, dirs: List<String>, tag: String, done: () -> Unit) -> Unit = { _, _, _, _ -> },
     /** The tags picked files and folders have, each with how many of them have it. */
     itemsTags: suspend (files: List<Entry>, dirs: List<String>) -> List<Pair<String, Int>> = { _, _ -> emptyList() },
-    onUntagItems: (files: List<Entry>, dirs: List<String>, tag: String) -> Unit = { _, _, _ -> },
+    onSaveItemsTags: (files: List<Entry>, dirs: List<String>, add: List<String>, remove: List<String>, done: () -> Unit) -> Unit =
+        { _, _, _, _, _ -> },
     /** The folder tags of a folder and of the folders above it. */
     folderTags: suspend (dir: String) -> List<TagRule> = { emptyList() },
     onDeleteFolderTag: (TagRule) -> Unit = {},
@@ -437,7 +438,6 @@ fun BrowserScreen(
     if (tagging) {
         val onRing = picked.filter { it.remoteFileId != null }
         val dirs = selectedDirs.toList()
-        var untagged by remember { mutableStateOf(false) }
         val has by produceState<List<Pair<String, Int>>?>(null) {
             value = runCatching { itemsTags(onRing, dirs) }.getOrDefault(emptyList())
         }
@@ -446,18 +446,12 @@ fun BrowserScreen(
             known = allTags.map { it.value },
             has = has.orEmpty(),
             of = onRing.size + dirs.size,
-            onUntag = { t ->
-                untagged = true
-                onUntagItems(onRing, dirs, t)
-            },
-            onTag = { t ->
+            onSave = { add, remove ->
                 tagging = false
-                onTagItems(onRing, dirs, t) { clearSelection() }
+                onSaveItemsTags(onRing, dirs, add, remove) { clearSelection() }
             },
-            onDismiss = {
-                tagging = false
-                if (untagged) clearSelection()
-            },
+            onTag = { },
+            onDismiss = { tagging = false },
         )
     }
     if (folderTagging) {
