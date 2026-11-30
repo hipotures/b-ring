@@ -123,13 +123,14 @@ pub fn list(conn: &Connection) -> Result<Vec<TagInfo>, TagError> {
 
 /// Tagged folders and rules.
 pub fn rules(conn: &Connection) -> Result<Vec<TagRuleInfo>, TagError> {
-    let mut stmt = conn.prepare(
+    // Each rule counts its own files: two tagged folders with one tag do not add up.
+    let mut stmt = conn.prepare(&format!(
         "SELECT r.id, t.name, r.via, r.dir, r.deep, r.kind, r.ext, r.name, r.created_at,
                 (SELECT count(*) FROM file_tags ft JOIN files f ON f.id = ft.file_id
-                 WHERE ft.tag_id = r.tag_id AND ft.via = r.via AND f.deleted = 0)
+                 WHERE ft.tag_id = r.tag_id AND ft.via = r.via AND {RULE_MATCH})
          FROM tag_rules r JOIN tags t ON t.id = r.tag_id
-         ORDER BY t.name COLLATE NOCASE, r.dir, r.id",
-    )?;
+         ORDER BY t.name COLLATE NOCASE, r.dir, r.id"
+    ))?;
     let rows = stmt.query_map([], |r| {
         let via: String = r.get(2)?;
         Ok(TagRuleInfo {

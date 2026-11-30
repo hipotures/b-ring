@@ -275,6 +275,12 @@ fn a_folder_goes_to_the_trash_whole() {
     let n = add(&c, "Old/new.jpg");
     assert_eq!(tags(&c, n), [trash]);
     assert!(list(&c).unwrap().is_empty(), "still not a tag to pick");
+    // Two folders in the Trash: each counts its own files.
+    let o = add_rule(&mut c, bring_core::api::TRASH_TAG, true, &TagMatch { dir: "Other".into(), ..TagMatch::default() })
+        .unwrap();
+    let counts: Vec<(String, u64)> = rules(&c).unwrap().into_iter().map(|r| (r.matches.dir, r.files)).collect();
+    assert_eq!(counts, [("Old".to_string(), 3), ("Other".to_string(), 1)]);
+    delete_rule(&mut c, o.rule.unwrap()).unwrap();
     // Restoring the folder brings all of it back.
     delete_rule(&mut c, r.rule.unwrap()).unwrap();
     for id in [a, b, n] {
