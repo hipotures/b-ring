@@ -439,7 +439,7 @@ fn a_file_shows_what_is_indexed_and_all_it_says() {
     assert_eq!(fm.kind, Some(Kind::Image));
     assert_eq!(fm.indexed.as_ref().unwrap().status, "waiting");
     assert_eq!(fm.schema_name.as_deref(), Some("Fujifilm X-T5"));
-    assert!(fm.all.iter().any(|n| n.name == "Model" && n.value == "\"X-T5\"" || n.value == "X-T5"), "{:?}", fm.all);
+    assert!(fm.all.iter().any(|n| n.name == "Model" && n.value == "X-T5"), "{:?}", fm.all);
     let txt = e.put("notes.txt", b"hello");
     let fm = e.meta.file(&e.root, txt).unwrap().unwrap();
     assert_eq!(fm.kind, None);

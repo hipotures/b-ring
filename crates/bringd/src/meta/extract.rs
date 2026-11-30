@@ -136,7 +136,16 @@ pub fn image(path: &Path) -> Result<Extracted, ExtractError> {
         {
             continue;
         }
-        let value = f.display_value().with_unit(&exif).to_string();
+        // Text as it is: the display form puts it in quotes.
+        let value = match &f.value {
+            Value::Ascii(parts) => parts
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).trim_end_matches('\0').to_owned())
+                .filter(|p| !p.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => f.display_value().with_unit(&exif).to_string(),
+        };
         push(&mut fields, f.tag.to_string(), value);
     }
     if let Some(pos) = gps(&exif) {
