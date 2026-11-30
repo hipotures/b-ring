@@ -14,6 +14,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import coil3.SingletonImageLoader
 import io.github.hipotures.bring.browser.Browse
+import io.github.hipotures.bring.browser.TagFilter
 import io.github.hipotures.bring.ffi.Entry
 import io.github.hipotures.bring.ffi.FileQuery
 import io.github.hipotures.bring.ffi.FileSort
@@ -113,7 +114,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val dir: String,
         val state: EntryState?,
         val limit: Int,
-        val tag: String? = null,
+        val tags: TagFilter = TagFilter(),
         val trash: Boolean = false,
     )
 
@@ -122,10 +123,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * The browser wants [dir] (a Ring path, "" for the root) filtered by [state], with [limit]
-     * files; with a [tag], the files with it in [dir] and below; with [trash], the Ring's Trash.
+     * files; with [tags], the files that match them in [dir] and below; with [trash], the Ring's Trash.
      */
-    fun showDir(dir: String, state: EntryState?, limit: Int, tag: String?, trash: Boolean = false) {
-        want = Want(dir, state, limit, tag, trash)
+    fun showDir(dir: String, state: EntryState?, limit: Int, tags: TagFilter, trash: Boolean = false) {
+        want = Want(dir, state, limit, tags, trash)
         reloadBrowse(withQueue = false)
     }
 
@@ -143,11 +144,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         browseJob = viewModelScope.launch(Dispatchers.IO) {
             val prev = _browse.value?.takeIf { it.ringId == id }
             val sameDir = prev != null && prev.dir == w.dir
-            val same = sameDir && prev!!.state == w.state && prev.tag == w.tag && prev.trash == w.trash && prev.ready
+            val same = sameDir && prev!!.state == w.state && prev.tagFilter == w.tags && prev.trash == w.trash && prev.ready
             // Anything else starts empty (but keeps what does not depend on the filter).
             var cur = if (same) prev!!.copy(limit = w.limit) else Browse(
                 id, w.dir, w.state, w.limit,
-                tag = w.tag,
+                tagFilter = w.tags,
                 trash = w.trash,
                 trashCount = prev?.trashCount,
                 counts = prev?.counts?.takeIf { sameDir },
@@ -170,16 +171,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val keep = same && !withQueue
             if (!keep || !cur.foldersReady) {
-                val folders = if (w.tag != null || w.trash) emptyList() else moon.foldersFor(id, w.dir, w.state)
+                val folders = if (!w.tags.isEmpty || w.trash) emptyList() else moon.foldersFor(id, w.dir, w.state)
                 publish(cur.copy(folders = folders, foldersReady = true), "folders")
             }
             val have = if (keep) cur.files.size else 0
             if (!keep || !cur.filesReady || have < w.limit) {
                 val more = (w.limit - have).coerceAtLeast(0).toUInt()
-                val (page, total) = if (w.tag != null || w.trash) {
+                val (page, total) = if (!w.tags.isEmpty || w.trash) {
                     val found = moon.findFilesFor(id, FileQuery(
                         dir = if (w.trash) "" else w.dir, deep = true, state = w.state, kind = null, ext = null, name = null,
-                        tags = listOfNotNull(w.tag.takeIf { !w.trash }), withoutTags = emptyList(), trash = w.trash,
+                        tags = if (w.trash) emptyList() else w.tags.with,
+                        withoutTags = if (w.trash) emptyList() else w.tags.without, trash = w.trash,
                         sort = FileSort.NEWEST, offset = have.toUInt(), limit = more,
                     ))
                     found.files to found.total

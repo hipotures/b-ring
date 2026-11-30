@@ -82,6 +82,8 @@ import java.io.File
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.ui.platform.LocalContext
 import io.github.hipotures.bring.bring
+import io.github.hipotures.bring.TagPick
+import androidx.compose.runtime.collectAsState
 
 /** Which entries the list shows. */
 enum class Filter(val label: String, val state: EntryState?) {
@@ -100,8 +102,8 @@ fun BrowserScreen(
     browse: Browse?,
     dir: String,
     onDir: (String) -> Unit,
-    /** Asks for [dir] with the state filter, the number of files wanted and a tag (or null). */
-    onShow: (dir: String, state: EntryState?, limit: Int, tag: String?, trash: Boolean) -> Unit,
+    /** Asks for [dir] with the state filter, the number of files wanted and the tags picked. */
+    onShow: (dir: String, state: EntryState?, limit: Int, tags: TagFilter, trash: Boolean) -> Unit,
     onOpen: (Entry) -> Unit,
     header: @Composable () -> Unit,
     /** Ring path of the file being uploaded right now, if any. */
@@ -132,13 +134,26 @@ fun BrowserScreen(
     onRestoreAll: () -> Unit = {},
 ) {
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
-    // Files with this tag in this folder and below, instead of the folder's own list.
-    var tag by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(showTags) { if (!showTags) tag = null }
-    val state = if (trash) null else filter.state
-    var limit by rememberSaveable(dir, filter, tag, trash) { mutableIntStateOf(PAGE) }
-    LaunchedEffect(dir, state, limit, tag, trash) { onShow(dir, state, limit, tag, trash) }
+    // Files that match these tags in this folder and below, instead of the folder's own list.
+    var tagsSaved by rememberSaveable { mutableStateOf("") }
+    val tags = remember(tagsSaved) { TagFilter.decode(tagsSaved) }
+    LaunchedEffect(showTags) { if (!showTags) tagsSaved = "" }
     val prefs = LocalContext.current.bring.prefs
+    val tagPick by prefs.tagPick.collectAsState()
+    /** A tap on a tag chip, as the "Tag filter" setting says. */
+    fun tapTag(t: String) {
+        val on = t in tags.with
+        val off = t in tags.without
+        tagsSaved = when {
+            tagPick == TagPick.ONE -> if (on || off) TagFilter() else TagFilter(listOf(t))
+            on -> TagFilter(tags.with - t, tags.without + t)
+            off -> TagFilter(tags.with, tags.without - t)
+            else -> TagFilter(tags.with + t, tags.without)
+        }.encode()
+    }
+    val state = if (trash) null else filter.state
+    var limit by rememberSaveable(dir, filter, tagsSaved, trash) { mutableIntStateOf(PAGE) }
+    LaunchedEffect(dir, state, limit, tags, trash) { onShow(dir, state, limit, tags, trash) }
     var trashing by remember { mutableStateOf<List<Entry>?>(null) }
     fun toTrash(files: List<Entry>, then: () -> Unit) {
         if (files.isEmpty()) return
@@ -199,11 +214,11 @@ fun BrowserScreen(
             )
             HorizontalDivider(thickness = TmDimens.bw2, color = Tm.colors.line2)
         }
-        if (!trash && showTags && (allTags.isNotEmpty() || tag != null)) {
+        if (!trash && showTags && (allTags.isNotEmpty() || !tags.isEmpty)) {
             item {
                 // Always in the Ring's order (picking one moves nothing); a tap picks a tag
                 // or lets it go.
-                val names = allTags.map { it.value }.let { all -> if (tag == null || tag in all) all else listOf(tag!!) + all }
+                val names = allTags.map { it.value }.let { all -> (tags.with + tags.without).filter { it !in all } + all }
                 val counts = allTags.associate { it.value to it.files.toLong() }
                 Row(
                     Modifier
@@ -217,10 +232,13 @@ fun BrowserScreen(
                     names.forEach { t ->
                         TagChip(
                             t,
-                            count = counts[t].takeIf { t != tag },
-                            selected = t == tag,
-                            onClick = { tag = if (t == tag) null else t },
-                            onRemove = if (t == tag) ({ tag = null }) else null,
+                            count = counts[t].takeIf { t !in tags.with && t !in tags.without },
+                            selected = t in tags.with || t in tags.without,
+                            excluded = t in tags.without,
+                            onClick = { tapTag(t) },
+                            onRemove = if (t in tags.with || t in tags.without) ({
+                                tagsSaved = TagFilter(tags.with - t, tags.without - t).encode()
+                            }) else null,
                         )
                     }
                 }
@@ -244,10 +262,10 @@ fun BrowserScreen(
             }
             RowDivider()
         }
-        if (!trash && tag != null && ready) {
+        if (!trash && !tags.isEmpty && ready) {
             item {
                 Text(
-                    "${files(browse.total.toInt())} tagged “$tag” in ${if (dir.isEmpty()) ringName else dir.substringAfterLast('/')} and below",
+                    "${files(browse.total.toInt())} ${describe(tags)} in ${if (dir.isEmpty()) ringName else dir.substringAfterLast('/')} and below",
                     style = Tm.text.numeric,
                     color = Tm.colors.text2,
                     modifier = Modifier.padding(horizontal = TmDimens.regionPad, vertical = TmDimens.space2),
@@ -261,7 +279,7 @@ fun BrowserScreen(
                     when {
                         !ready -> "Loading…"
                         trash -> "The Trash is empty. Files moved here stay where they are, hidden from their folders, until they are restored."
-                        tag != null -> "No files tagged “$tag” here or below."
+                        !tags.isEmpty -> "No files ${describe(tags)} here or below."
                         filter.state != null -> "No ${filter.label.lowercase()} files in this folder."
                         dir.isNotEmpty() -> "This folder is empty. Files added here will sync automatically."
                         dir.isEmpty() && counts?.all == 0UL -> "Nothing here yet. Files appear as they are synced."
@@ -383,6 +401,12 @@ fun BrowserScreen(
 
 /** Only a synced copy (verified on the Ring, nothing pending) may go. */
 private fun Entry.isFreeable() = state == EntryState.SYNCED && !uploadPending && localPath != null
+
+/** "tagged “a” and “b”, not “c”". */
+private fun describe(t: TagFilter): String = listOfNotNull(
+    t.with.takeIf { it.isNotEmpty() }?.joinToString(" and ", "tagged ") { "“$it”" },
+    t.without.takeIf { it.isNotEmpty() }?.joinToString(" or ", "without ") { "“$it”" },
+).joinToString(", ")
 
 private fun files(n: Int) = "$n ${if (n == 1) "file" else "files"}"
 

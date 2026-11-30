@@ -12,7 +12,7 @@ import io.github.hipotures.bring.ffi.StateCounts
  * index) and filled in step by step, so the screen is up at once and the numbers arrive as
  * their queries finish. [foldersReady] / [filesReady] say whether the lists are loaded;
  * [counts] and [queued] are null until read. [files] holds the first [limit] files directly
- * in [dir]; [total] is how many there are. With a [tag], [files] are the files with that tag
+ * in [dir]; [total] is how many there are. With [tagFilter], [files] are the files that match them
  * in [dir] and below, and there are no [folders].
  */
 data class Browse(
@@ -30,13 +30,28 @@ data class Browse(
     val queued: QueuedSummary? = null,
     /** The Ring's tags with their file counts, by name; null until read. */
     val tags: List<FacetCount>? = null,
-    val tag: String? = null,
+    val tagFilter: TagFilter = TagFilter(),
     /** The Ring's Trash instead of [dir]: the files in it, from every folder. */
     val trash: Boolean = false,
     /** Files in the Trash; null until read. */
     val trashCount: Long? = null,
 ) {
     val ready: Boolean get() = foldersReady && filesReady
+}
+
+/** Tags the list is filtered by: files with all of [with] and none of [without]. */
+data class TagFilter(val with: List<String> = emptyList(), val without: List<String> = emptyList()) {
+    val isEmpty: Boolean get() = with.isEmpty() && without.isEmpty()
+
+    /** For rememberSaveable: one tag a line, "+" with it, "-" without it. */
+    fun encode(): String = (with.map { "+$it" } + without.map { "-$it" }).joinToString("\n")
+
+    companion object {
+        fun decode(s: String): TagFilter {
+            val lines = s.lines().filter { it.length > 1 }
+            return TagFilter(lines.filter { it[0] == '+' }.map { it.drop(1) }, lines.filter { it[0] == '-' }.map { it.drop(1) })
+        }
+    }
 }
 
 /**

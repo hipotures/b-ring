@@ -101,7 +101,19 @@ class Prefs(context: Context) {
         TrashAsk.MANY -> n >= trashMin
     }
 
+    private val _tagPick = MutableStateFlow(
+        TagPick.entries.firstOrNull { it.name == sp.getString(TAG_PICK, null) } ?: TagPick.ONE,
+    )
+    /** How tag chips filter the list. */
+    val tagPick: StateFlow<TagPick> = _tagPick.asStateFlow()
+
+    fun setTagPick(v: TagPick) {
+        sp.edit { putString(TAG_PICK, v.name) }
+        _tagPick.value = v
+    }
+
     private companion object {
+        const val TAG_PICK = "tag_pick"
         const val TRASH_ASK = "trash_ask"
         const val TRASH_MIN = "trash_min"
         const val BACKGROUND_ASKED = "background_asked"
@@ -117,6 +129,16 @@ class Prefs(context: Context) {
         const val SOUND_SOURCE = "sound_source"
         const val SOUND_RAW = "sound_raw_processing"
     }
+}
+
+/**
+ * How tag chips filter: [ONE] — a tap shows the files with that tag, a tap on another switches
+ * to it; [COMBINE] — a tap: files with it, again: files without it, again: let it go; several
+ * tags work together.
+ */
+enum class TagPick(val label: String) {
+    ONE("One tag"),
+    COMBINE("Combine tags"),
 }
 
 /** When moving files to the Trash asks first. */

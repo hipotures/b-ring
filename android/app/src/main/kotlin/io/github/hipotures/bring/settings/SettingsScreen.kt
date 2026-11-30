@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import io.github.hipotures.bring.TrashAsk
+import io.github.hipotures.bring.TagPick
 import io.github.hipotures.bring.ui.ConfirmDialog
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -112,6 +113,18 @@ fun AppSettingsScreen(vm: AppViewModel) {
             Segmented(ThemeChoice.entries, theme, vm::setTheme, label = { it.label })
             Text(
                 "System follows the phone's light or dark mode. Coffee is a warm dark theme.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Tm.colors.text2,
+            )
+        }
+
+        Panel(title = "Tag filter") {
+            val tagPick by context.bring.prefs.tagPick.collectAsStateWithLifecycle()
+            Segmented(TagPick.entries, tagPick, context.bring.prefs::setTagPick, label = { it.label })
+            Text(
+                "One tag: a tap shows the files with it; a tap on another tag switches to that one.\n" +
+                    "Combine tags: a tap shows the files with the tag, a second tap the files without it, " +
+                    "a third lets it go; several tags work together.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Tm.colors.text2,
             )

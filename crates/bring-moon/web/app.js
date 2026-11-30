@@ -1026,6 +1026,13 @@ async function tagChange(ringId, path, body, title, after, undoFor = 12000) {
    search leave them out). Whether to ask first is this browser's choice
    (Settings): never, always, or from a number of files (10 unless set). */
 const TRASH_TAG = "Trash";
+
+/* How tag chips filter, this browser's choice (Settings): "one" — a click
+   shows the files with that tag, a click on another switches to it, a
+   second click lets it go; "combine" — a click asks for files with the
+   tag, a second for files without it, a third lets it go, and several tags
+   work together. */
+const tagPick = () => pref("bm-tag-pick", "combine");
 const trashAsk = () => pref("bm-trash-ask", "many");
 const trashMin = () => Math.max(1, parseInt(pref("bm-trash-min", "10"), 10) || 10);
 const askBeforeTrash = (n) => trashAsk() === "always" || (trashAsk() === "many" && n >= trashMin());
@@ -1393,8 +1400,8 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
   }
 
   /* Tag chips: the tags of what is listed (of this folder and below when
-     not searching), most used first. A click asks for files with the tag,
-     a second one for files without it, a third lets it go. */
+     not searching), most used first. A click asks for files with the tag;
+     what the next clicks do is the "Tag filter" setting (tagPick). */
   function renderTags() {
     const box = $("#fv-tags", root);
     if (!showTags()) { box.innerHTML = ""; return; }
@@ -1411,7 +1418,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     const chip = (t) => {
       const on = tagsIn.has(t), off = tagsOut.has(t);
       const none = !on && !off && !counts.has(t);
-      const tip = on ? "Only files without it" : off ? "Let it go" : none ? "No matches with this tag" : "Only files with this tag";
+      const tip = on ? (tagPick() === "one" ? "Let it go" : "Only files without it") : off ? "Let it go" : none ? "No matches with this tag" : "Only files with this tag";
       return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}${none ? " bm-chip--none" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${tip}">${tagDot(t)}${off ? "not " : ""}${esc(t)}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
     };
     const html = shown.length
@@ -1640,7 +1647,11 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         const t = e.target.closest("[data-tag]");
         if (t) {
           const name = t.dataset.tag;
-          if (tagsIn.has(name)) { tagsIn.delete(name); tagsOut.add(name); }
+          if (tagPick() === "one") {
+            const was = tagsIn.has(name) || tagsOut.has(name);
+            tagsIn.clear(); tagsOut.clear();
+            if (!was) tagsIn.add(name);
+          } else if (tagsIn.has(name)) { tagsIn.delete(name); tagsOut.add(name); }
           else if (tagsOut.has(name)) tagsOut.delete(name);
           else tagsIn.add(name);
           load();
@@ -2720,6 +2731,13 @@ function settingsView() {
         <label class="tm-field bm-mt"><span class="tm-label">Dates</span>
           <select class="tm-select" id="date-format">${DATE_FORMATS.map(([id, label]) => `<option value="${id}" ${id === dateFormat ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
         <p class="tm-meta bm-mt">Saved in this browser only.</p></div></section>
+      <section class="tm-panel" aria-labelledby="h-tagpick"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-tagpick">Tag filter</h2></header>
+        <div class="tm-panel__body bm-stack">
+          <fieldset class="tm-segmented" id="tag-pick" aria-labelledby="h-tagpick"><legend class="tm-sr-only">Tag filter</legend>
+            ${[["one", "One tag"], ["combine", "Combine tags"]].map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="tag-pick" value="${id}" ${id === tagPick() ? "checked" : ""}>${label}</label>`).join("")}
+          </fieldset>
+          <p class="tm-meta"><strong>One tag:</strong> a click shows the files with it; a click on another tag switches to that one.<br>
+            <strong>Combine tags:</strong> a click shows the files with the tag, a second click the files without it, a third lets it go; several tags work together. Saved in this browser only.</p></div></section>
       <section class="tm-panel" aria-labelledby="h-trash"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-trash">Trash</h2></header>
         <div class="tm-panel__body bm-stack">
           <span class="tm-label" id="trash-ask-l">Ask before moving files to the Trash</span>
@@ -2755,6 +2773,7 @@ function settingsView() {
         renderChrome();
       });
       $("#debug", root).addEventListener("change", (e) => { setPref("bm-debug", e.target.checked ? "1" : "0"); tellDebug(); });
+      $("#tag-pick", root).addEventListener("change", (e) => setPref("bm-tag-pick", e.target.value));
       $("#trash-ask", root).addEventListener("change", (e) => {
         setPref("bm-trash-ask", e.target.value);
         $("#trash-min-f", root).hidden = e.target.value !== "many";

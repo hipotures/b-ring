@@ -82,6 +82,8 @@ fun TagChip(
     mark: String = "",
     count: Long? = null,
     selected: Boolean = false,
+    /** Picked to leave files with it out: "not name", struck through. */
+    excluded: Boolean = false,
     onClick: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     /** The tag's color mark; off for chips that are not tags ("+ Tag"). */
@@ -103,7 +105,13 @@ fun TagChip(
             )
         }
         if (mark.isNotEmpty()) Text(mark, style = MaterialTheme.typography.bodySmall, color = c.text3)
-        Text(name, style = MaterialTheme.typography.bodySmall, color = c.text, maxLines = 1)
+        Text(
+            if (excluded) "not $name" else name,
+            style = MaterialTheme.typography.bodySmall,
+            color = c.text,
+            maxLines = 1,
+            textDecoration = if (excluded) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
+        )
         if (count != null) {
             Text("  $count", style = Tm.text.numeric, color = c.text2, maxLines = 1)
         }
