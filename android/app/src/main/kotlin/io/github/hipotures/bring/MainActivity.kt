@@ -107,6 +107,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     var dir by rememberSaveable { mutableStateOf("") }
     // The Ring's Trash instead of a folder.
     var inTrash by rememberSaveable { mutableStateOf(false) }
+    var selection by androidx.compose.runtime.remember { mutableStateOf<io.github.hipotures.bring.browser.SelectionActions?>(null) }
     // Real and Demo data are different trees: a folder open in one means nothing in the other.
     val demo by LocalContext.current.bring.prefs.demoMode.collectAsStateWithLifecycle()
     var lastDemo by rememberSaveable { mutableStateOf(demo) }
@@ -184,6 +185,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                             inTrash = false
                         },
                     )
+                    androidx.compose.foundation.layout.Box {
                     RingBar(
                         route = route,
                         sync = sync,
@@ -197,6 +199,10 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         onTrash = if (active.showTrash) ({ inTrash = !inTrash }) else null,
                         trashCount = browse?.trashCount,
                     )
+                    selection?.let {
+                        io.github.hipotures.bring.browser.SelectionActionRow(it, Modifier.matchParentSize())
+                    }
+                    }
                     BrowserScreen(
                         browse = browse,
                         dir = dir,
@@ -237,6 +243,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         onRestore = vm::restoreItems,
                         onRestoreAll = { vm.restoreAll() },
                         trashedFolders = vm::trashedFolders,
+                        onActions = { selection = it },
                     )
                     if (pickingFolder) {
                         FolderPicker(

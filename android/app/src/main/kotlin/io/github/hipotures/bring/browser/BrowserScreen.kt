@@ -76,6 +76,10 @@ import io.github.hipotures.bring.ffi.TagRule
 import io.github.hipotures.bring.itemsCount
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import themechanics.compose.Tm
 import themechanics.compose.TmDimens
 import java.io.File
@@ -142,6 +146,11 @@ fun BrowserScreen(
     onRestoreAll: () -> Unit = {},
     /** The folders in the Trash, whole; null when the Ring cannot say. */
     trashedFolders: suspend () -> List<TagRule>? = { emptyList() },
+    /**
+     * While selecting, the actions for the bar above the list (they cover the Ring bar,
+     * at its height, so the list does not move); null when nothing is picked.
+     */
+    onActions: (SelectionActions?) -> Unit = {},
 ) {
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
     // Files that match these tags in this folder and below, instead of the folder's own list.
@@ -218,7 +227,7 @@ fun BrowserScreen(
     androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides (density == ListDensity.COMPACT)) {
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = if (selecting) 120.dp else TmDimens.space6),
+        contentPadding = PaddingValues(bottom = if (selecting) 64.dp else TmDimens.space6),
     ) {
         item { header() }
         if (!trash) item {
@@ -384,7 +393,7 @@ fun BrowserScreen(
     }
     }
     if (selecting) {
-        SelectionBar(
+        SelectionStatus(
             picked = picked,
             folders = selectedDirs.size,
             onClear = { clearSelection() },
@@ -392,22 +401,34 @@ fun BrowserScreen(
                 selected = rows.filterIsInstance<DirRow.File<Entry>>().map { it.item.id }.toSet()
                 if (trash) selectedDirs = binFolders.orEmpty().map { it.dir }.toSet()
             },
-            onFree = { confirm = true },
-            onTag = { tagging = true },
-            showTags = showTags,
-            showTrash = showTrash,
-            trash = trash,
-            onTrash = { add ->
-                val onRing = picked.filter { it.remoteFileId != null }
-                if (add) {
-                    toTrash(onRing, selectedDirs.toList()) { clearSelection() }
-                } else {
-                    onRestore(onRing, binFolders.orEmpty().filter { it.dir in selectedDirs }) { clearSelection() }
-                }
-            },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
+    val onRingPicked = picked.filter { it.remoteFileId != null }
+    val doAction by rememberUpdatedState { a: SelectionAction ->
+        when (a) {
+            SelectionAction.RESTORE ->
+                onRestore(onRingPicked, binFolders.orEmpty().filter { it.dir in selectedDirs }) { clearSelection() }
+            SelectionAction.TAG -> tagging = true
+            SelectionAction.TRASH -> toTrash(onRingPicked, selectedDirs.toList()) { clearSelection() }
+            SelectionAction.FREE -> confirm = true
+        }
+    }
+    val run = remember { { a: SelectionAction -> doAction(a) } }
+    val some = onRingPicked.size + selectedDirs.size > 0
+    val actions = if (!selecting) null else SelectionActions(
+        buildList {
+            if (trash) add(SelectionAction.RESTORE)
+            else {
+                if (showTags && some) add(SelectionAction.TAG)
+                if (showTrash && some) add(SelectionAction.TRASH)
+                if (selectedDirs.isEmpty() && picked.any { it.isFreeable() }) add(SelectionAction.FREE)
+            }
+        },
+        run,
+    )
+    SideEffect { onActions(actions) }
+    DisposableEffect(Unit) { onDispose { onActions(null) } }
     }
 
     if (tagging) {
@@ -480,68 +501,63 @@ private fun describe(t: TagFilter): String = listOfNotNull(
 
 private fun files(n: Int) = "$n ${if (n == 1) "file" else "files"}"
 
+enum class SelectionAction(val label: String, val danger: Boolean) {
+    RESTORE("Restore", false),
+    TAG("Tags", false),
+    TRASH("Trash", true),
+    FREE("Free", true),
+}
+
+/** What the picked files and folders can have done ([run] stays the same while selecting). */
+data class SelectionActions(val actions: List<SelectionAction>, val run: (SelectionAction) -> Unit)
+
 /**
- * Bottom bar while selecting, on `chrome` with a `line1` rule: count and
- * size, select all, close; the action names how many files it applies to.
+ * The actions for the picked files, spread evenly over the width; drawn over the Ring bar
+ * at its height (see [BrowserScreen]'s onActions).
  */
 @Composable
-private fun SelectionBar(
+fun SelectionActionRow(a: SelectionActions, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .background(Tm.colors.surface)
+            // Taps between the buttons must not reach the Ring bar underneath.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+            .padding(horizontal = TmDimens.regionPad),
+        horizontalArrangement = Arrangement.spacedBy(TmDimens.space2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val wide = Modifier.weight(1f)
+        a.actions.forEach { act -> SharpButton(act.label, onClick = { a.run(act) }, danger = act.danger, modifier = wide) }
+    }
+}
+
+/** One line at the bottom while selecting: clear, how many and how big, select all. */
+@Composable
+private fun SelectionStatus(
     picked: List<Entry>,
-    /** Folders picked: they only go to the Trash (or out of it), whole. */
     folders: Int,
     onClear: () -> Unit,
     onAll: () -> Unit,
-    onFree: () -> Unit,
-    onTag: () -> Unit,
-    showTags: Boolean,
-    showTrash: Boolean,
-    trash: Boolean,
-    onTrash: (add: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Tm.colors
-    val freeable = picked.count { it.isFreeable() }
     Column(modifier.fillMaxWidth().background(c.chrome)) {
         HorizontalDivider(thickness = TmDimens.bw1, color = c.line1)
-        Column(
-            Modifier.padding(horizontal = TmDimens.regionPad, vertical = TmDimens.space2),
-            verticalArrangement = Arrangement.spacedBy(TmDimens.space1),
+        Row(
+            Modifier.padding(start = TmDimens.space1, end = TmDimens.regionPad, top = TmDimens.space1, bottom = TmDimens.space1),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon(Icons.Outlined.Close, "Clear selection", onClear)
-                Text(
-                    if (folders > 0) "${itemsCount(picked.size, folders)} selected" else "${picked.size} selected · ${formatBytes(picked.sumOf { it.size })}",
-                    style = Tm.text.numeric,
-                    color = c.text,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                SharpButton("Select all", onClick = onAll)
-            }
-            val onRing = picked.count { it.remoteFileId != null }
-            // One row of actions, so the list keeps most of the screen; an action that
-            // fits none of the picked files is left out rather than shown disabled.
-            Row(horizontalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
-                val wide = Modifier.weight(1f)
-                if (trash) {
-                    SharpButton("Restore (${picked.size + folders})", onClick = { onTrash(false) }, modifier = wide)
-                    return@Row
-                }
-                if (showTags && onRing + folders > 0) SharpButton("Tag… (${onRing + folders})", onClick = onTag, modifier = wide)
-                if (showTrash && onRing + folders > 0) {
-                    SharpButton("Trash (${onRing + folders})", onClick = { onTrash(true) }, danger = true, modifier = wide)
-                }
-                if (freeable > 0 && folders == 0) {
-                    SharpButton("Free up ($freeable)", onClick = onFree, danger = true, modifier = wide)
-                }
-                if (onRing == 0 && freeable == 0 && folders == 0) {
-                    Text(
-                        "These are only on this phone: they can be tagged or trashed once on the Ring.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.text2,
-                    )
-                }
-            }
+            ActionIcon(Icons.Outlined.Close, "Clear selection", onClear)
+            Text(
+                if (folders > 0) "${itemsCount(picked.size, folders).replace(" and ", " · ")} selected"
+                else "${picked.size} selected · ${formatBytes(picked.sumOf { it.size })}",
+                style = Tm.text.numeric,
+                color = c.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            SharpButton("All", onClick = onAll)
         }
     }
 }
