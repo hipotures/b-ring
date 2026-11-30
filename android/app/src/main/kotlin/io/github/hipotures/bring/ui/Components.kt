@@ -306,6 +306,7 @@ enum class Badge(val label: String, val tone: TmTone) {
     SENDING("Uploading", TmTone.Accent),
     ERROR("Failed", TmTone.Danger),
     HELD("Held", TmTone.Warning),
+    TRASHED("In the Trash", TmTone.Danger),
 }
 
 /**

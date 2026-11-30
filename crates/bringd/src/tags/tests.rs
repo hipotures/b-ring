@@ -243,13 +243,43 @@ fn trash_is_a_tag_kept_out_of_lists() {
     let (idx, _) = store::index_since(&c, 0, 10, 0).unwrap();
     assert_eq!(idx[0].tags[0].kind.as_deref(), Some("trash"));
     assert!(list(&c).unwrap().is_empty(), "the Trash is not a tag to pick");
-    assert!(add_rule(&mut c, "trash", true, &TagMatch::default()).is_err());
+    let by_rule = TagMatch { dir: "DCIM".into(), ..TagMatch::default() };
+    assert!(add_rule(&mut c, "trash", false, &by_rule).is_err(), "no Trash by rule");
     assert!(delete_tag(&mut c, "Trash").is_err());
     // Restore is the same change undone, or the tag taken off.
     undo(&mut c, r.batch.unwrap()).unwrap();
     assert!(of_file(&c, a).unwrap().is_empty());
     apply(&mut c, "holidays", true, &[a]).unwrap();
     assert_eq!(of_file(&c, a).unwrap()[0].kind, None);
+}
+
+#[test]
+fn a_folder_goes_to_the_trash_whole() {
+    let mut c = conn();
+    let a = add(&c, "Old/a.jpg");
+    let b = add(&c, "Old/deep/b.jpg");
+    let x = add(&c, "Other/x.jpg");
+    let trash = t(bring_core::api::TRASH_TAG, TagVia::Folder);
+    let r = add_rule(
+        &mut c,
+        bring_core::api::TRASH_TAG,
+        true,
+        &TagMatch { dir: "Old".into(), ..TagMatch::default() },
+    )
+    .unwrap();
+    assert_eq!(r.changed, 2);
+    assert_eq!(tags(&c, a), [trash.clone()]);
+    assert_eq!(of_file(&c, b).unwrap()[0].kind.as_deref(), Some(bring_core::api::TAG_KIND_TRASH));
+    assert!(tags(&c, x).is_empty());
+    // What comes into it later is in the Trash too.
+    let n = add(&c, "Old/new.jpg");
+    assert_eq!(tags(&c, n), [trash]);
+    assert!(list(&c).unwrap().is_empty(), "still not a tag to pick");
+    // Restoring the folder brings all of it back.
+    delete_rule(&mut c, r.rule.unwrap()).unwrap();
+    for id in [a, b, n] {
+        assert!(tags(&c, id).is_empty());
+    }
 }
 
 #[test]

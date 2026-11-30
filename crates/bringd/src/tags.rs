@@ -229,8 +229,9 @@ pub fn add_rule(
     let via = if folder { "folder" } else { "rule" };
     let tx = conn.transaction()?;
     let tag_id = ensure_tag(&tx, &tag)?;
-    if !is_common(&tx, tag_id)? {
-        return Err(TagError::Invalid(format!("{tag:?} is not given by folders or rules")));
+    // The Trash goes on whole folders (all in them, also what comes later), never by rule.
+    if !is_common(&tx, tag_id)? && !folder {
+        return Err(TagError::Invalid(format!("{tag:?} is not given by rules")));
     }
     let same: Option<i64> = tx
         .query_row(

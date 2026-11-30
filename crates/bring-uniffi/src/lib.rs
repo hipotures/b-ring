@@ -369,7 +369,8 @@ pub struct FileQuery {
     /// Tags the files must not have.
     pub without_tags: Vec<String>,
     /// Only the files in the Trash (otherwise they are left out, while the
-    /// Ring shows a Trash).
+    /// Ring shows a Trash); not the ones a folder in the Trash holds, which
+    /// [`Moon::trashed_folders_for`] lists as their folder.
     pub trash: bool,
     pub sort: FileSort,
     pub offset: u32,
@@ -749,6 +750,10 @@ impl Moon {
 }
 
 /// An entry `e` in its Ring's Trash.
+fn is_trash(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case(bring_core::api::TRASH_TAG)
+}
+
 const IN_TRASH: &str = "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash')";
 
 fn sql_refs(a: &[rusqlite::types::Value]) -> Vec<&dyn rusqlite::ToSql> {
@@ -767,7 +772,11 @@ fn find_condition(
     let mut cond = vec!["e.ring_id = ?".to_owned(), "e.suppressed = 0".to_owned()];
     let mut args = vec![Value::Integer(ring.id)];
     if q.trash {
-        cond.push(IN_TRASH.to_owned());
+        // By hand: a folder's are under its folder.
+        cond.push(
+            "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash' AND x.via <> 'folder')"
+                .to_owned(),
+        );
     } else if ring.show_trash {
         cond.push(format!("NOT {IN_TRASH}"));
     }
@@ -1912,9 +1921,29 @@ impl Moon {
         self.tag_rule_request(&ring_id, &req)
     }
 
-    /// Tagged folders and rules of `ring_id`.
+    /// Tagged folders and rules of `ring_id` (not the folders in its Trash).
     pub fn tag_rules_for(&self, ring_id: String) -> Result<Vec<TagRule>, MoonError> {
-        let s = self.session_for(&ring_id)?;
+        Ok(self.rules(&ring_id)?.into_iter().filter(|r| !is_trash(&r.tag)).collect())
+    }
+
+    /// The folders of `ring_id` in its Trash, whole: all in them and below,
+    /// also what comes later. [`Moon::delete_tag_rule_for`] restores one.
+    pub fn trashed_folders_for(&self, ring_id: String) -> Result<Vec<TagRule>, MoonError> {
+        Ok(self
+            .rules(&ring_id)?
+            .into_iter()
+            .filter(|r| r.folder && is_trash(&r.tag))
+            .collect())
+    }
+
+    /// Puts the folder `dir` of `ring_id` in the Trash, whole; the change's
+    /// `rule` restores it.
+    pub fn trash_folder_for(&self, ring_id: String, dir: String) -> Result<TagChange, MoonError> {
+        self.tag_folder_for(ring_id, dir, bring_core::api::TRASH_TAG.to_owned())
+    }
+
+    fn rules(&self, ring_id: &str) -> Result<Vec<TagRule>, MoonError> {
+        let s = self.session_for(ring_id)?;
         let rules: Vec<bring_core::api::TagRuleInfo> =
             self.rt.block_on(s.json(s.get("/tags/rules")))?;
         Ok(rules
@@ -2526,6 +2555,18 @@ mod browse_tests {
         m.db().execute("UPDATE rings SET show_trash = 0", []).unwrap();
         assert_eq!(m.find_files_for(rid.clone(), q(&[], &[])).unwrap().files.len(), 3);
         assert_eq!(in_t(&m), (3, 3));
+        // A file a folder in the Trash holds is out of folders, but listed as its folder.
+        m.db().execute("UPDATE rings SET show_trash = 1", []).unwrap();
+        m.db()
+            .execute(
+                "INSERT INTO entry_tags (entry_id, tag, via, kind) VALUES (32, 'Trash', 'folder', 'trash')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(names(m.find_files_for(rid.clone(), q(&[], &[])).unwrap()), ["T/a.jpg"]);
+        let trash = m.find_files_for(rid.clone(), FileQuery { trash: true, ..q(&[], &[]) }).unwrap();
+        assert_eq!(names(trash), ["T/b.jpg"]);
+        assert_eq!(in_t(&m), (1, 1));
     }
 
     #[test]

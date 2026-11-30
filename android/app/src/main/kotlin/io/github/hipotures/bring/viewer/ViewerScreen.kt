@@ -28,6 +28,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -400,8 +401,6 @@ private fun InfoBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (local != null) SharpButton("Open with…", onClick = { message = openLocal(context, local, e.mime) })
-            badgesFor(e.state, e.uploadPending, e.lastError, e.suppressed, uploading).forEach { BadgeChip(it) }
         }
         Row(
             Modifier
@@ -419,8 +418,11 @@ private fun InfoBar(
                 color = c.text2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
             )
+            // The state on the size line, so the name above stays whole.
+            Spacer(Modifier.weight(1f, fill = true))
+            badgesFor(e.state, e.uploadPending, e.lastError, e.suppressed, uploading).forEach { BadgeChip(it) }
+            if (e.trashed && showTrash) BadgeChip(io.github.hipotures.bring.ui.Badge.TRASHED)
             if (media) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                     Icon(
@@ -443,8 +445,38 @@ private fun InfoBar(
                     Modifier.padding(horizontal = TmDimens.regionPad, vertical = TmDimens.space3),
                     verticalArrangement = Arrangement.spacedBy(TmDimens.space2),
                 ) {
+                    // What can be done with the file, in one row; below it only facts.
+                    val fileId = e.remoteFileId
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
+                        val wide = Modifier.weight(1f)
+                        if (fileId != null && showTags) SharpButton("Tag…", onClick = { tagging = true }, modifier = wide)
+                        if (fileId != null && showTrash) {
+                            if (e.trashed) {
+                                SharpButton("Restore", onClick = { onTrash(false) }, modifier = wide)
+                            } else {
+                                SharpButton("Trash", danger = true, modifier = wide, onClick = {
+                                    if (context.bring.prefs.asksBeforeTrash(1)) askTrash = true else onTrash(true)
+                                })
+                            }
+                        }
+                        if (local != null) {
+                            SharpButton("Open with…", onClick = { message = openLocal(context, local, e.mime) }, modifier = wide)
+                        } else if (fileId != null && route == RouteStatus.WAN && kind != MediaKind.IMAGE) {
+                            // External players cannot pin the LAN certificate (§3.1).
+                            SharpButton("External player", modifier = wide, onClick = {
+                                scope.launch {
+                                    message = try {
+                                        val url = withContext(Dispatchers.IO) { context.bring.moon.streamUrlFor(e.ringId, fileId) }
+                                        openUrl(context, url, e.mime)
+                                    } catch (ex: Exception) {
+                                        ex.describe()
+                                    }
+                                }
+                            })
+                        }
+                    }
                     KeyValue("On the Ring", e.ringPath, copy = true)
-                    KeyValue("On this device", e.localPath ?: "— (on the Ring only)", copy = e.localPath != null)
+                    KeyValue("On this device", e.localPath ?: "—", copy = e.localPath != null)
                     KeyValue("Size", "${formatBytes(e.size)} (${e.size} B)")
                     KeyValue("Modified", formatMtime(e.mtimeNs))
                     KeyValue("Type", e.mime ?: extensionOf(name).ifEmpty { "?" })
@@ -452,65 +484,36 @@ private fun InfoBar(
                         val label = FileSources.label(s)
                         KeyValue("Source", if (label == s) s else "$label · $s", copy = true)
                     }
-                    if (e.trashed && showTrash) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(TmDimens.space2),
-                        ) {
-                            Text(
-                                "In the Trash.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.text,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SharpButton("Restore", primary = true, onClick = { onTrash(false) })
+                    if (fileId != null && showTags && e.tags.isNotEmpty()) {
+                        Labeled("Tags") {
+                            e.tags.forEach { t -> TagChip(t.name, mark = t.via.mark(), onRemove = { tag(t.name, false) }) }
                         }
-                    }
-                    if (e.remoteFileId != null && showTags) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                            Text(
-                                "Tags",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.text2,
-                                modifier = Modifier.widthIn(min = 104.dp).padding(end = TmDimens.space3, top = TmDimens.space1_5),
-                            )
-                            FlowRow(
-                                Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
-                                verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
-                            ) {
-                                e.tags.forEach { t -> TagChip(t.name, mark = t.via.mark(), onRemove = { tag(t.name, false) }) }
-                                TagChip("+ Tag", onClick = { tagging = true }, dot = false)
-                            }
-                        }
-                    }
-                    if (e.remoteFileId != null && showTrash && !e.trashed) {
-                        SharpButton("Move to Trash", danger = true, onClick = {
-                            if (context.bring.prefs.asksBeforeTrash(1)) askTrash = true else onTrash(true)
-                        })
                     }
                     e.blake3?.let { KeyValue("BLAKE3", it, copy = true) }
                     e.lastError?.let { KeyValue("Error", it) }
                     if (e.suppressed) KeyValue("Note", "Held: removed on the Ring, never uploaded again")
-                    // External players cannot pin the LAN certificate (§3.1).
-                    val fileId = e.remoteFileId
-                    if (fileId != null && route == RouteStatus.WAN && kind != MediaKind.IMAGE) {
-                        SharpButton("External player", onClick = {
-                            scope.launch {
-                                message = try {
-                                    val url = withContext(Dispatchers.IO) { context.bring.moon.streamUrlFor(e.ringId, fileId) }
-                                    openUrl(context, url, e.mime)
-                                } catch (ex: Exception) {
-                                    ex.describe()
-                                }
-                            }
-                        })
-                    }
                 }
             }
         }
         message?.let { Box(Modifier.padding(horizontal = TmDimens.regionPad, vertical = TmDimens.space2)) { ErrorLine(it) } }
+    }
+}
+
+/** A label and chips, lined up like [KeyValue]. */
+@Composable
+private fun Labeled(label: String, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Tm.colors.text2,
+            modifier = Modifier.widthIn(min = 104.dp).padding(end = TmDimens.space3, top = TmDimens.space1_5),
+        )
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+            verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+        ) { content() }
     }
 }
 

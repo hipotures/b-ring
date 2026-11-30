@@ -461,15 +461,15 @@ private fun SelectionBar(
             Row(horizontalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
                 val wide = Modifier.weight(1f)
                 if (trash) {
-                    SharpButton("Restore (${picked.size})", onClick = { onTrash(false) }, primary = true, modifier = wide)
+                    SharpButton("Restore (${picked.size})", onClick = { onTrash(false) }, modifier = wide)
                     return@Row
                 }
-                if (showTags && onRing > 0) SharpButton("Tag ($onRing)…", onClick = onTag, modifier = wide)
+                if (showTags && onRing > 0) SharpButton("Tag… ($onRing)", onClick = onTag, modifier = wide)
                 if (showTrash && onRing > 0) {
                     SharpButton("Trash ($onRing)", onClick = { onTrash(true) }, danger = true, modifier = wide)
                 }
                 if (freeable > 0) {
-                    SharpButton("Free up ($freeable)", onClick = onFree, danger = true, primary = true, modifier = wide)
+                    SharpButton("Free up ($freeable)", onClick = onFree, danger = true, modifier = wide)
                 }
                 if (onRing == 0 && freeable == 0) {
                     Text(
