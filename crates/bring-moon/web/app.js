@@ -42,6 +42,7 @@ const PATHS = {
   info: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 7v4.5M8 4.5v.01",
   x: "M3.5 3.5l9 9M12.5 3.5l-9 9",
   search: "M7 12.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM11 11l3.5 3.5",
+  tag: "M1.5 2.5v5l7 7 6-6-7-7h-5zM5 5.5h.01",
 };
 const icon = (name, cls = "") =>
   `<svg class="tm-icon ${cls}" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="${PATHS[name] || PATHS.ring}"/></svg>`;
@@ -393,10 +394,11 @@ function ringMeta(r) {
 function ringView(ringId) {
   let root;
   let lastHtml = "";
+  let rules = null;
   const update = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
-    const html = ringHtml(r);
+    const html = ringHtml(r, rules);
     if (html === lastHtml) return;
     lastHtml = html;
     replaceKeepingFocus(root, html);
@@ -406,14 +408,41 @@ function ringView(ringId) {
       root = document.createElement("div");
       root.className = "bm-page";
       main.append(root);
-      root.addEventListener("click", (e) => onRingClick(e, ringId));
+      root.addEventListener("click", async (e) => {
+        const del = e.target.closest("[data-del-rule]");
+        if (!del) return onRingClick(e, ringId);
+        const ok = await confirmDialog({
+          title: `Remove the ${del.dataset.what}?`,
+          body: "Files keep the tag only where it was also given by hand.",
+          confirm: "Remove",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const c = await api("DELETE", `/api/rings/${ringId}/tags/rules/${del.dataset.delRule}`);
+          toast({ tone: "success", title: `Removed: ${plural(c.changed, "file", "files")} lost the tag` });
+        } catch (err) { toast({ tone: "danger", title: "Not removed", body: err.message }); }
+        loadRules();
+      });
       update();
+      loadRules();
     },
     update,
   };
+  async function loadRules() {
+    try { rules = await api("GET", `/api/rings/${ringId}/tags/rules`); } catch { rules = null; }
+    if (root?.isConnected) update();
+  }
 }
 
-function ringHtml(r) {
+/* What a tag rule matches, in words. */
+function ruleText(r) {
+  if (r.folder) return `everything in ${r.dir || "the top folder"}`;
+  const kind = r.kind ? `${r.ext ? `.${r.ext} ` : ""}${r.kind === "image" ? "pictures" : `${r.kind}s`}` : "files";
+  return `${kind}${r.name ? ` named *${r.name}*` : ""}${r.dir ? ` in ${r.dir}${r.deep ? " and below" : ""}` : ""}`;
+}
+
+function ringHtml(r, rules = null) {
   const s = state.status;
   const last = r.last_sync;
 
@@ -478,6 +507,17 @@ function ringHtml(r) {
           <dt>Local copies</dt><dd>Always kept</dd>
         </dl>
       </div>
+    </section>
+    <section class="tm-panel bm-span" aria-labelledby="h-tags">
+      <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-tags">Tag rules</h2><span class="tm-panel__meta">${rules ? plural(rules.length, "rule", "rules") : ""}</span></header>
+      <div class="tm-panel__body tm-panel__body--flush">${!rules
+        ? `<p class="tm-meta bm-pad">The Ring's tag rules cannot be read now.</p>`
+        : rules.length
+          ? `<ul class="tm-list">${rules.map((t) => `<li class="tm-row bm-folder">
+            <span class="bm-folder__icon">${icon(t.folder ? "folder" : "tag")}</span>
+            <span class="bm-folder__text"><span class="tm-truncate">${esc(t.tag)}</span><span class="tm-meta tm-truncate">${esc(ruleText(t))} · ${plural(t.files, "file", "files")}</span></span>
+            <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-del-rule="${t.id}" data-what="${t.folder ? "folder tag" : "rule"} ${esc(t.tag)}" aria-label="Remove" data-tm-tip="Remove">${icon("trash")}</button></li>`).join("")}</ul>`
+          : `<p class="tm-meta bm-pad">None. Tag a folder (Folder tags, in a folder) or tag search results with “Also files that match later”.</p>`}</div>
     </section>
     <section class="tm-panel bm-span" aria-labelledby="h-danger">
       <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-danger">Pairing</h2></header>
@@ -760,6 +800,7 @@ function fileMenu(ringId, f, at, actions) {
   m.innerHTML = item("open", "image", "Open")
     + (actions.folder ? item("folder", "folder", "Show in folder") : "")
     + `<a class="tm-menu__item" role="menuitem" href="${contentUrl(ringId, f, true)}" download data-ctx="download">${icon("download", "tm-icon--sm")}Download</a>`
+    + (actions.tag && f.state !== "local" ? item("tag", "tag", "Add tag…") : "")
     + `<div class="tm-menu__sep" role="separator"></div>`
     + item("name", "copy", "Copy name") + item("path", "copy", "Copy path on the Ring");
   m.onclick = (e) => {
@@ -768,6 +809,7 @@ function fileMenu(ringId, f, at, actions) {
     const act = b.dataset.ctx;
     m.hidePopover();
     if (act === "open") actions.open();
+    else if (act === "tag") actions.tag();
     else if (act === "folder") location.hash = showHref(ringId, f);
     else if (act === "name" || act === "path") {
       navigator.clipboard?.writeText(act === "name" ? f.name : f.ring_path)
@@ -788,6 +830,84 @@ function fileMenu(ringId, f, at, actions) {
   m.style.left = `${Math.max(4, Math.min(at.x, innerWidth - w - 4))}px`;
   m.style.top = `${Math.max(4, Math.min(at.y, innerHeight - h - 4))}px`;
   if (at.keyboard) m.querySelector("[data-ctx]").focus();
+}
+
+/* ---------- Tags ------------------------------------------------------ */
+
+const TAG_VIA = {
+  user: "Given by hand",
+  folder: "From a tagged folder",
+  rule: "From a rule",
+  source: "From where the file came from",
+};
+
+/* A tag chip; `remove` adds a × button that carries data-untag. */
+function tagChip(name, via = "user", remove = false) {
+  return `<span class="tm-chip bm-tag" data-name="${esc(name)}" data-via="${via}" data-tm-tip="${esc(TAG_VIA[via] || "")}">${via === "user" ? "" : `<span class="bm-tag__via" aria-hidden="true">${via === "source" ? "↗" : via === "folder" ? "▸" : "≈"}</span>`}${esc(name)}${remove
+    ? `<button type="button" class="bm-tag__x" data-untag="${esc(name)}" aria-label="Take ${esc(name)} off">${icon("x", "tm-icon--sm")}</button>`
+    : ""}</span>`;
+}
+
+async function knownTags(ringId) {
+  try { return (await api("GET", `/api/rings/${ringId}/tags`)).map(([t]) => t); } catch { return []; }
+}
+
+/* Asks for a tag name (with the Ring's tags to pick from); resolves to
+   { tag, rule } or null. `rule`: offer "also files that match later". */
+async function askTag({ ringId, title, body = "", action = "Add", rule = null, names = null }) {
+  const list = names || await knownTags(ringId);
+  return new Promise((resolve) => {
+    const d = dialog(`<form method="dialog">
+      <div class="tm-dialog__head"><h2 class="tm-dialog__title">${esc(title)}</h2>
+        <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
+      <div class="tm-dialog__body">${body ? `<p>${esc(body)}</p>` : ""}<div class="tm-field"><label class="tm-field__label" for="tag-v">Tag</label>
+        <input class="tm-input" id="tag-v" name="v" list="tag-list" required maxlength="120" autocomplete="off" placeholder="holidays, people/Anna">
+        <datalist id="tag-list">${list.map((t) => `<option value="${esc(t)}">`).join("")}</datalist>
+        <span class="tm-field__hint">A “/” groups tags: people/Anna, people/Tom.</span></div>
+        ${rule ? `<label class="bm-switchrow bm-mt"><input type="checkbox" id="tag-rule" ${rule.ok ? "" : "disabled"}><span>Also files that match later${rule.ok ? "" : ` <span class="tm-meta">(${esc(rule.why)})</span>`}</span></label>` : ""}</div>
+      <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Cancel</button><button class="tm-btn tm-btn--primary" value="ok">${esc(action)}</button></div>
+    </form>`);
+    const input = $("#tag-v", d);
+    input.focus();
+    d.addEventListener("close", () => {
+      const v = input.value.trim();
+      resolve(d.returnValue === "ok" && v ? { tag: v, rule: !!$("#tag-rule", d)?.checked } : null);
+    });
+  });
+}
+
+/* Sends a tag change and says what it did, with Undo when it can be. */
+async function tagChange(ringId, path, body, title, after) {
+  let r;
+  try {
+    r = await api("POST", `/api/rings/${ringId}/tags/${path}`, body);
+  } catch (e) {
+    toast({ tone: "danger", title: "Tags not changed", body: e.message });
+    return null;
+  }
+  const left = r.not_on_ring ? `${plural(r.not_on_ring, "file", "files")} left out: not on the Ring yet.` : "";
+  const el = toast({ tone: "success", title: title(r), body: left, timeout: r.batch ? 12000 : 5000 });
+  if (r.batch) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tm-btn tm-btn--outline tm-btn--sm";
+    b.textContent = "Undo";
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        const u = await api("POST", `/api/rings/${ringId}/tags/undo`, { batch: r.batch });
+        el.remove();
+        toast({ tone: "success", title: `Undone: ${plural(u.changed, "file", "files")} as before` });
+        after?.();
+      } catch (e) {
+        toast({ tone: "danger", title: "Cannot undo", body: e.message });
+      }
+    });
+    b.classList.add("bm-mt-sm");
+    el.querySelector(".tm-alert__title")?.parentElement.append(b);
+  }
+  after?.();
+  return r;
 }
 
 const FILTERS = [["all", "Everywhere"], ["local", "Local only"], ["synced", "Synced"], ["remote", "Ring only"]];
@@ -909,7 +1029,20 @@ function filesView(ringId, dir, open = null, show = null) {
   let extSel = null;
   let words = "";
   let typing = 0;
-  const finding = () => !!(kindSel || words);
+  // Tags the files must have, and must not have.
+  const tagsIn = new Set();
+  const tagsOut = new Set();
+  let allTags = false;
+  const finding = () => !!(kindSel || words || tagsIn.size || tagsOut.size);
+  const filterBody = () => ({
+    dir,
+    state: filter === "all" ? null : filter,
+    kind: kindSel || null,
+    ext: kindSel && extSel !== null ? extSel : null,
+    q: words || null,
+    tags: [...tagsIn].join("\n") || null,
+    not: [...tagsOut].join("\n") || null,
+  });
   let loading = false;
   let seq = 0;
   let observer = null;
@@ -927,6 +1060,8 @@ function filesView(ringId, dir, open = null, show = null) {
     if (kindSel) q.set("kind", kindSel);
     if (kindSel && extSel !== null) q.set("ext", extSel);
     if (words) q.set("q", words);
+    if (tagsIn.size) q.set("tags", [...tagsIn].join("\n"));
+    if (tagsOut.size) q.set("not", [...tagsOut].join("\n"));
     if (recentBy !== "added") q.set("recent", recentBy);
     try {
       const d = await api("GET", `/api/rings/${ringId}/browse?${q}`);
@@ -990,6 +1125,7 @@ function filesView(ringId, dir, open = null, show = null) {
         <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
         ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : `<p class="tm-meta-row" id="fv-meta">${ringMeta(r)}</p>`}</div>
       <div class="bm-actions">
+        ${parts.length ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
       <div id="fv-status">${ringAlerts(r, true)}</div>
@@ -1006,6 +1142,7 @@ function filesView(ringId, dir, open = null, show = null) {
       </div>
       <div id="fv-libs"></div>
       <div id="fv-kinds" class="bm-kinds"></div>
+      <div id="fv-tags" class="bm-kinds"></div>
       <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div>`;
   }
 
@@ -1017,6 +1154,7 @@ function filesView(ringId, dir, open = null, show = null) {
       if (o && o.textContent !== text) o.textContent = text;
     }
     renderKinds();
+    renderTags();
     const found = data.found;
     const folders = data.folders.length
       ? `<ul class="tm-list bm-tree">${data.folders.map((f) => `<li><a class="tm-row tm-row--interactive bm-tree__row" href="${filesHref(ringId, f.path)}">
@@ -1043,7 +1181,9 @@ function filesView(ringId, dir, open = null, show = null) {
       : "";
     const fileHead = !files.length ? ""
       : found
-      ? `<div class="bm-section-meta tm-meta">${plural(data.total_files, "match", "matches")} ${dir ? "in this folder and below" : "on this Ring"}</div>`
+      ? `<div class="bm-section-meta tm-meta bm-found-head"><span>${plural(data.total_files, "match", "matches")} ${dir ? "in this folder and below" : "on this Ring"}</span>
+          <span class="bm-found-head__acts"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="tag-all">${icon("tag", "tm-icon--sm")}Tag all…</button>
+          ${data.tags.length ? `<button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-act="untag-all">Remove a tag…</button>` : ""}</span></div>`
       : `<div class="bm-section-meta tm-meta">${plural(data.total_files, "file", "files")} in this folder${data.folders.length ? ` · ${plural(data.folders.length, "folder", "folders")}` : ""}</div>`;
     // The top of a Ring: what reached it last, under the device folders.
     const recent = data.recent?.length
@@ -1077,6 +1217,85 @@ function filesView(ringId, dir, open = null, show = null) {
         .map(([id, label]) => (kindSel === id && exts ? '<span class="bm-chipgroup">' : "") + chip(`data-kind="${id}"`, kindSel === id, label, kinds.get(id) || 0, kindSel === id ? (extSel !== null ? `Every ${label.toLowerCase()} extension` : "Show every type again") : `${label} in this folder and below`) + (kindSel === id && exts ? `${exts}</span>` : "")).join("")}</div>`;
     }
     if (box.innerHTML !== html) box.innerHTML = html;
+  }
+
+  /* Tag chips: the tags of what is listed (of this folder and below when
+     not searching), most used first. A click asks for files with the tag,
+     a second one for files without it, a third lets it go. */
+  function renderTags() {
+    const box = $("#fv-tags", root);
+    const counts = new Map(data.tags);
+    const chosen = [...tagsIn, ...tagsOut];
+    const rest = data.tags.map(([t]) => t).filter((t) => !tagsIn.has(t) && !tagsOut.has(t));
+    const LIMIT = 24;
+    const shown = allTags ? rest : rest.slice(0, LIMIT);
+    const chip = (t) => {
+      const on = tagsIn.has(t), off = tagsOut.has(t);
+      const tip = on ? "Only files without it" : off ? "Let it go" : "Only files with this tag";
+      return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${tip}">${icon("tag", "tm-icon--sm")}${off ? "not " : ""}${esc(t)}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
+    };
+    const html = chosen.length || shown.length
+      ? `<div class="bm-chips" role="group" aria-label="Tags">${chosen.map(chip).join("")}${shown.map(chip).join("")}${rest.length > LIMIT
+        ? `<button type="button" class="tm-chip" data-act="all-tags">${allTags ? "Fewer" : `${num(rest.length - LIMIT)} more`}</button>` : ""}</div>`
+      : "";
+    if (box.innerHTML !== html) box.innerHTML = html;
+  }
+
+  /* Tags of this folder (and those it gets from folders above it). */
+  async function folderTags() {
+    let rules;
+    try { rules = await api("GET", `/api/rings/${ringId}/tags/rules`); } catch (e) { toast({ tone: "danger", title: "Cannot read the Ring's tags", body: e.message }); return; }
+    const own = rules.filter((r) => r.folder && r.dir === dir);
+    const above = rules.filter((r) => r.folder && dir.startsWith(`${r.dir}/`));
+    const d = dialog(`<form method="dialog">
+      <div class="tm-dialog__head"><h2 class="tm-dialog__title">Folder tags</h2>
+        <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
+      <div class="tm-dialog__body"><p>Every file in <span class="tm-mono">${esc(dir)}</span> and below gets these tags, also files that come later.</p>
+        <div class="bm-chips bm-mt" id="ft-own">${own.length ? own.map((r) => `<span class="tm-chip bm-tag">${esc(r.tag)} <span class="tm-meta tm-num">${num(r.files)}</span><button type="button" class="bm-tag__x" data-rule="${r.id}" aria-label="Remove ${esc(r.tag)} from this folder">${icon("x", "tm-icon--sm")}</button></span>`).join("") : '<span class="tm-meta">None yet.</span>'}</div>
+        ${above.length ? `<p class="tm-meta bm-mt">From folders above: ${above.map((r) => `${esc(r.tag)} (${esc(r.dir)})`).join(", ")}</p>` : ""}</div>
+      <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel" formnovalidate>Close</button><button class="tm-btn tm-btn--primary" type="button" data-act="ft-add">${icon("plus", "tm-icon--sm")}Add a tag</button></div>
+    </form>`);
+    d.addEventListener("click", async (e) => {
+      if (e.target.closest('[data-act="ft-add"]')) {
+        d.close();
+        const a = await askTag({ ringId, title: "Tag this folder", body: `Every file in ${dir} and below, now and later.` });
+        if (a) await tagChange(ringId, "folder", { dir, tag: a.tag }, (r) => `${a.tag}: ${plural(r.changed, "file", "files")} tagged`, () => load());
+      }
+    });
+    d.querySelectorAll("[data-rule]").forEach((b) => b.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      d.close();
+      try {
+        const r = await api("DELETE", `/api/rings/${ringId}/tags/rules/${b.dataset.rule}`);
+        toast({ tone: "success", title: `Folder tag removed from ${plural(r.changed, "file", "files")}` });
+        load();
+      } catch (err) { toast({ tone: "danger", title: "Not removed", body: err.message }); }
+    }));
+  }
+
+  /* Every match, not just the loaded ones, gets (or loses) a tag. */
+  async function tagAll(add) {
+    const n = plural(data.total_files, "file", "files");
+    const why = filter !== "all" ? "not with “where the files are” set"
+      : tagsIn.size || tagsOut.size ? "not with tags picked"
+      : words.split(/\s+/).filter(Boolean).length > 1 ? "only with one word of the name"
+      : "";
+    const a = await askTag({
+      ringId,
+      title: add ? `Tag all ${n}` : `Remove a tag from ${n}`,
+      action: add ? "Tag" : "Remove",
+      names: add ? null : data.tags.map(([t]) => t),
+      rule: add ? { ok: !why, why } : null,
+    });
+    if (!a) return;
+    await tagChange(ringId, "found", { ...filterBody(), tag: a.tag, add, rule: add && a.rule },
+      (r) => a.rule ? `Rule added: ${plural(r.changed, "file", "files")} tagged ${a.tag}` : `${a.tag}: ${plural(r.changed, "file", "files")} ${add ? "tagged" : "untagged"}`,
+      () => load());
+  }
+
+  async function tagOne(f) {
+    const a = await askTag({ ringId, title: `Tag ${f.name}` });
+    if (a) await tagChange(ringId, "files", { ids: [f.id], tag: a.tag, add: true }, () => `Tagged ${a.tag}`, () => load());
   }
 
   function tile(f, i) {
@@ -1198,6 +1417,7 @@ function filesView(ringId, dir, open = null, show = null) {
         fileMenu(ringId, rec ? data.recent[i] : files[i], kb ? { x: r.left + 8, y: r.top + 24, keyboard: true } : { x: e.clientX, y: e.clientY }, {
           open: () => (rec ? openRecent(i) : openAt(i)),
           folder: rec || data.found,
+          tag: () => tagOne(rec ? data.recent[i] : files[i]),
         });
       });
       root.addEventListener("input", (e) => {
@@ -1217,6 +1437,15 @@ function filesView(ringId, dir, open = null, show = null) {
         }
       });
       root.addEventListener("click", (e) => {
+        const t = e.target.closest("[data-tag]");
+        if (t) {
+          const name = t.dataset.tag;
+          if (tagsIn.has(name)) { tagsIn.delete(name); tagsOut.add(name); }
+          else if (tagsOut.has(name)) tagsOut.delete(name);
+          else tagsIn.add(name);
+          load();
+          return;
+        }
         const c = e.target.closest("[data-kind], [data-ext]");
         if (c) {
           if (c.dataset.kind !== undefined) {
@@ -1229,8 +1458,12 @@ function filesView(ringId, dir, open = null, show = null) {
         }
         const b = e.target.closest("[data-i], [data-r], [data-act]");
         if (!b) return;
+        if (b.dataset.act === "all-tags") { allTags = !allTags; renderTags(); return; }
+        if (b.dataset.act === "tag-all") return tagAll(true);
+        if (b.dataset.act === "untag-all") return tagAll(false);
+        if (b.dataset.act === "folder-tags") return folderTags();
         if (b.dataset.act === "clear") {
-          kindSel = ""; extSel = null; words = "";
+          kindSel = ""; extSel = null; words = ""; tagsIn.clear(); tagsOut.clear();
           const box = $("#fv-q", root); if (box) box.value = "";
           load();
         } else if (b.dataset.act === "add-folder") { const r = ringById(ringId); if (r) addFolder(r); }
@@ -1863,6 +2096,8 @@ function viewer(ringId, files, start, more) {
       ${f.added ? `<dt>Added to the Ring</dt><dd>${esc(fmtDate(f.added, true))}</dd>` : ""}
       <dt>Type</dt><dd>${esc(f.mime || "unknown")}</dd>
       ${f.source ? `<dt>Source</dt><dd class="tm-wrap-anywhere">${sourceHtml(f.source)}</dd>` : ""}
+      ${f.state !== "local" ? `<dt>Tags</dt><dd><div class="bm-chips">${(f.tags || []).map(([t, via]) => tagChip(t, via, true)).join("")}
+        <button type="button" class="tm-chip" data-act="vw-tag">${icon("plus", "tm-icon--sm")}Tag</button></div></dd>` : ""}
       <dt>State</dt><dd>${status(STATE_MARK[f.state], STATE_LABEL[f.state], true)}</dd>
       ${f.last_error ? `<dt>Last error</dt><dd class="tm-text-danger">${esc(f.last_error)}</dd>` : ""}
       ${debugOn() ? `<dt>On this computer</dt><dd class="tm-wrap-anywhere">${f.local_path ? copyable(tilde(f.local_path), f.local_path) : '<span class="tm-muted">no copy</span>'}</dd>
@@ -1930,7 +2165,9 @@ function viewer(ringId, files, start, more) {
     const lines = [];
     for (const el of $("#vw-info", d).querySelectorAll("h2, dt")) {
       if (el.tagName === "H2") { lines.push((lines.length ? "\n" : "") + `[${el.textContent.trim()}]`); continue; }
-      lines.push(`${el.textContent.trim()}: ${el.nextElementSibling.textContent.trim().replace(/\s+/g, " ")}`);
+      const dd = el.nextElementSibling;
+      const v = dd.querySelector(".bm-tag") ? [...dd.querySelectorAll(".bm-tag")].map((t) => t.dataset.name).join(", ") : dd.textContent.trim().replace(/\s+/g, " ");
+      if (v) lines.push(`${el.textContent.trim()}: ${v}`);
     }
     return lines.join("\n");
   }
@@ -1947,7 +2184,23 @@ function viewer(ringId, files, start, more) {
     if (label && done) label.textContent = done;
     setTimeout(() => { el.classList.remove("is-copied"); if (label && done) label.textContent = before; }, 1200);
   }
-  $("#vw-info", d).addEventListener("click", (e) => {
+  /* A tag on or off the file shown; the list is reloaded behind it. */
+  async function tagShown(tag, add) {
+    const f = files[i];
+    const r = await tagChange(ringId, "files", { ids: [f.id], tag, add }, () => (add ? `Tagged ${tag}` : `${tag} taken off`));
+    if (!r) return;
+    const rest = (f.tags || []).filter(([t]) => t.toLowerCase() !== tag.toLowerCase());
+    f.tags = add ? [...rest, [tag, "user"]].sort((a, b) => a[0].localeCompare(b[0])) : rest;
+    if (files[i] === f) renderInfo(f);
+  }
+  $("#vw-info", d).addEventListener("click", async (e) => {
+    const x = e.target.closest("[data-untag]");
+    if (x) return tagShown(x.dataset.untag, false);
+    if (e.target.closest('[data-act="vw-tag"]')) {
+      const a = await askTag({ ringId, title: `Tag ${files[i].name}` });
+      if (a) tagShown(a.tag, true);
+      return;
+    }
     const all = e.target.closest(".bm-copyall");
     if (all) return copy(detailsText(), all, "Copied");
     const v = e.target.closest(".bm-copyval");

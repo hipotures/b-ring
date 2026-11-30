@@ -253,6 +253,14 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-kinds { display: flex; flex-direction: column; gap: var(--tm-space-2); margin-block: var(--tm-space-2) var(--tm-space-3); }
 .bm-kinds:empty { display: none; }
 .bm-chips { display: flex; flex-wrap: wrap; gap: var(--tm-space-1-5); }
+/* Tags: a picked "not" chip is struck through; the via mark is small. */
+.bm-chip--not { text-decoration: line-through; text-decoration-thickness: 1px; }
+.bm-tag { display: inline-flex; align-items: center; gap: var(--tm-space-1); }
+.bm-tag__via { color: var(--tm-text-3); font-size: var(--tm-text-xs); }
+.bm-tag__x { display: inline-flex; padding: 0; margin-right: calc(-1 * var(--tm-space-1)); border: 0; background: none; color: var(--tm-text-3); cursor: pointer; }
+.bm-tag__x:hover, .bm-tag__x:focus-visible { color: var(--tm-text); }
+.bm-found-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tm-space-2); }
+.bm-found-head__acts { display: inline-flex; gap: var(--tm-space-1-5); }
 .bm-tile__dir { display: block; margin-top: calc(-1 * var(--tm-space-1-5)); padding: 0 var(--tm-space-2) var(--tm-space-1-5); font-size: var(--tm-text-xs); text-align: left; }
 
 /* Details: one font and size for every value. */
@@ -291,3 +299,6 @@ html, .tm-main { scrollbar-gutter: stable; }
 /* A library's folder: full (its files stay where they are), where a synced
    folder is an outline (its files leave the source). */
 .tm-icon.bm-folder--full { fill: currentColor; }
+/* The tag chips sit close under the type chips. */
+#fv-kinds:not(:empty) + #fv-tags { margin-top: calc(-1 * var(--tm-space-2)); }
+.bm-mt-sm { margin-top: var(--tm-space-1-5); }

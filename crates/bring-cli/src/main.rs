@@ -636,7 +636,11 @@ fn tag(mut conn: Conn, cmd: TagCmd) -> Result<(), String> {
             for m in &missing {
                 eprintln!("not on the Ring: {m}");
             }
-            print!("{} files changed.", change.changed);
+            print!(
+                "{} {} changed.",
+                change.changed,
+                if change.changed == 1 { "file" } else { "files" }
+            );
             if let Some(r) = change.rule {
                 print!(" Rule {r}.");
             }
