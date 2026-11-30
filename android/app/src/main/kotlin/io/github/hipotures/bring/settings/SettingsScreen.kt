@@ -107,6 +107,9 @@ fun AppSettingsScreen(vm: AppViewModel) {
             .padding(TmDimens.panelPad),
         verticalArrangement = Arrangement.spacedBy(TmDimens.gapPanel),
     ) {
+        val pairing by vm.pairing.collectAsStateWithLifecycle()
+        (pairing as? AppViewModel.Pairing.Paired)?.let { RingsPanel(it.rings, demoMode) }
+
         PermissionsPanel(storage)
 
         Panel(title = "Appearance") {

@@ -208,6 +208,12 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
   are still given while hidden, and files keep the Trash tag while the Trash
   is off (they then show in their folders).
 
+- **Devices and versions**: `GET /devices` lists a Ring's paired devices (not
+  revoked ones) for any of them, and `GET /health` gives its bringd version.
+  Each Moon shows its Rings with both (Settings → Rings) and says when a Ring
+  is older than itself (`ring_overview_for`): Rings need not know each other,
+  each device knows its Rings and each Ring its devices.
+
 ### 2.2 Moon (Android, same `bring-core::db` module)
 
 ```sql

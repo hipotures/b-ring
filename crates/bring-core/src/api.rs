@@ -385,6 +385,24 @@ pub struct DeviceResponse {
     pub slug: String,
 }
 
+/// One device of a Ring, in `GET /devices`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingDevice {
+    pub name: String,
+    pub slug: String,
+    /// Unix seconds.
+    pub paired_at: i64,
+    pub last_seen_at: Option<i64>,
+    /// The device asking.
+    pub you: bool,
+}
+
+/// Response of `GET /devices`: the Ring's paired devices (not revoked ones).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingDevicesResponse {
+    pub devices: Vec<RingDevice>,
+}
+
 // ---------------------------------------------------------------------------
 // Uploads
 // ---------------------------------------------------------------------------

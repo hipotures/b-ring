@@ -111,6 +111,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/forget", post(forget_ring))
         .route("/api/rings/{ring}/rename", post(rename_ring))
         .route("/api/rings/{ring}/settings", post(ring_settings))
+        .route("/api/rings/{ring}/overview", get(ring_overview))
         .route("/api/rings/{ring}/device-name", post(rename_device))
         .route("/api/activity", get(activity))
         .route("/api/rings/{ring}/browse", get(files::browse))
@@ -783,6 +784,59 @@ async fn ring_settings(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Where a Ring is and how it is: does it answer, its bringd version (older
+/// than this Moon?), its devices.
+#[derive(Serialize)]
+struct OverviewDto {
+    reachable: bool,
+    version: Option<String>,
+    outdated: bool,
+    moon_version: &'static str,
+    files_on_ring: u64,
+    devices: Vec<OverviewDevice>,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OverviewDevice {
+    name: String,
+    slug: String,
+    paired_at: i64,
+    last_seen_at: Option<i64>,
+    you: bool,
+}
+
+async fn ring_overview(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+) -> Result<Json<OverviewDto>, ApiError> {
+    let app = web.app.clone();
+    let o = blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        Ok(app.moon.ring_overview_for(r.ring_id)?)
+    })
+    .await?;
+    Ok(Json(OverviewDto {
+        reachable: o.reachable,
+        version: o.version,
+        outdated: o.outdated,
+        moon_version: bring_core::VERSION,
+        files_on_ring: o.files_on_ring,
+        devices: o
+            .devices
+            .into_iter()
+            .map(|d| OverviewDevice {
+                name: d.name,
+                slug: d.slug,
+                paired_at: d.paired_at,
+                last_seen_at: d.last_seen_at,
+                you: d.you,
+            })
+            .collect(),
+        error: o.error,
+    }))
 }
 
 /// This device's name on the Ring (renames its folder there too).

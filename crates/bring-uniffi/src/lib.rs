@@ -52,6 +52,50 @@ pub fn is_valid_pairing_code(code: String) -> bool {
     bring_core::pairing::BootstrapPayload::from_text(&code).is_ok()
 }
 
+/// A paired Ring as the Rings overview shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RingOverview {
+    pub ring: RingInfo,
+    /// It answered just now.
+    pub reachable: bool,
+    /// Its `bringd` version, when it answered.
+    pub version: Option<String>,
+    /// Older than this device's engine: some things may be missing (update it).
+    pub outdated: bool,
+    /// Files of the Ring in this device's index.
+    pub files_on_ring: u64,
+    /// The Ring's devices (empty when it is unreachable or too old to tell).
+    pub devices: Vec<RingDeviceInfo>,
+    /// Why it could not be asked.
+    pub error: Option<String>,
+}
+
+/// One device of a Ring.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RingDeviceInfo {
+    pub name: String,
+    pub slug: String,
+    /// Unix seconds.
+    pub paired_at: i64,
+    pub last_seen_at: Option<i64>,
+    /// This device.
+    pub you: bool,
+}
+
+/// `a` is an older version than `b` ("0.1.217+8cb0314" < "0.1.224"); the
+/// build after `+` does not count.
+pub fn version_older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split('+')
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map(|p| p.parse().unwrap_or(0))
+            .collect()
+    };
+    parts(a) < parts(b)
+}
+
 pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -839,6 +883,66 @@ impl Moon {
             .iter()
             .map(RingInfo::from)
             .collect())
+    }
+
+    /// Where a Ring is and how it is: asks it (a few seconds at most) for its
+    /// version and its devices. A Ring that cannot be reached still gives
+    /// what this device knows of it, with the error.
+    pub fn ring_overview_for(&self, ring_id: String) -> Result<RingOverview, MoonError> {
+        let ring = self.ring_row(&ring_id)?;
+        let files: i64 = self.db().query_row(
+            "SELECT count(*) FROM entries WHERE ring_id = ?1 AND suppressed = 0 AND remote_file_id IS NOT NULL",
+            [ring.id],
+            |r| r.get(0),
+        )?;
+        let mut o = RingOverview {
+            ring: RingInfo::from(&ring),
+            reachable: false,
+            version: None,
+            outdated: false,
+            files_on_ring: files.max(0) as u64,
+            devices: Vec::new(),
+            error: None,
+        };
+        let s = match self.session_for(&ring_id) {
+            Ok(s) => s,
+            Err(e) => {
+                o.error = Some(e.to_string());
+                return Ok(o);
+            }
+        };
+        let t = Duration::from_secs(5);
+        match self
+            .rt
+            .block_on(s.json::<HealthResponse>(s.get("/health").timeout(t)))
+        {
+            Ok(h) => {
+                o.reachable = true;
+                o.outdated = version_older(&h.version, bring_core::VERSION);
+                o.version = Some(h.version);
+            }
+            Err(e) => {
+                o.error = Some(e.to_string());
+                return Ok(o);
+            }
+        }
+        // An older Ring has no list of devices.
+        if let Ok(d) = self.rt.block_on(
+            s.json::<bring_core::api::RingDevicesResponse>(s.get("/devices").timeout(t)),
+        ) {
+            o.devices = d
+                .devices
+                .into_iter()
+                .map(|d| RingDeviceInfo {
+                    name: d.name,
+                    slug: d.slug,
+                    paired_at: d.paired_at,
+                    last_seen_at: d.last_seen_at,
+                    you: d.you,
+                })
+                .collect();
+        }
+        Ok(o)
     }
 
     /// The first paired Ring, if any (convenience for single-Ring callers).
@@ -2116,6 +2220,14 @@ mod default_folder_tests {
             default_ring_folder("fake-moon", "/tmp/phone/DCIM").unwrap(),
             "fake-moon/DCIM"
         );
+    }
+
+    #[test]
+    fn versions_compare_without_the_build() {
+        assert!(version_older("0.1.217+8cb0314", "0.1.224+6b8e917"));
+        assert!(version_older("0.1.9", "0.1.10"));
+        assert!(!version_older("0.1.224+aaaaaaa", "0.1.224+bbbbbbb"));
+        assert!(!version_older("0.2.0", "0.1.300"));
     }
 }
 

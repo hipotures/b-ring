@@ -1,7 +1,7 @@
 //! Authenticated device self-management (`/api/v1/device`).
 
 use axum::{Extension, Json, extract::State};
-use bring_core::api::{DeviceResponse, RenameDeviceRequest};
+use bring_core::api::{DeviceResponse, RenameDeviceRequest, RingDevice, RingDevicesResponse};
 use tracing::{info, warn};
 
 use super::auth::AuthDevice;
@@ -62,4 +62,25 @@ pub async fn rename(
         name: updated.name,
         slug: updated.slug,
     }))
+}
+
+/// `GET /api/v1/devices` — the Ring's paired devices, so each of them can show
+/// where the Ring is used.
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(dev): Extension<AuthDevice>,
+) -> Result<Json<RingDevicesResponse>, ApiError> {
+    let all = state.db.call(|c| devices::list(c)).await?;
+    let devices = all
+        .into_iter()
+        .filter(|d| d.revoked_at.is_none())
+        .map(|d| RingDevice {
+            you: d.id == dev.id,
+            name: d.name,
+            slug: d.slug,
+            paired_at: d.created_at,
+            last_seen_at: d.last_seen_at,
+        })
+        .collect();
+    Ok(Json(RingDevicesResponse { devices }))
 }

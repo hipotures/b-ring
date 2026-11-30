@@ -60,6 +60,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/pair/{id}/result", get(pair::result));
     let device = Router::new()
         .route("/api/v1/device", patch(device::rename))
+        .route("/api/v1/devices", get(device::list))
         .route("/api/v1/index", get(index::index))
         .route("/api/v1/index/wait", get(index::wait))
         .route("/api/v1/libraries", get(index::libraries))

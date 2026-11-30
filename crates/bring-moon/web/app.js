@@ -2724,6 +2724,10 @@ function settingsView() {
       root.className = "bm-page bm-narrow";
       root.innerHTML = `
       <header class="tm-page-head"><div class="tm-page-head__text"><div class="tm-eyebrow">Daemon</div><h1 class="tm-page-title">Settings</h1></div></header>
+      <section class="tm-panel" aria-labelledby="h-rings"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-rings">Rings</h2>
+          <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" id="rings-check">Check again</button></header>
+        <div class="tm-panel__body bm-stack"><p class="tm-meta">The Rings this computer is paired with: where they are, whether they answer, their version and their devices.</p>
+          <div class="bm-stack" id="rings-list"></div></div></section>
       <section class="tm-panel" aria-labelledby="h-look"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-look">Appearance</h2></header>
         <div class="tm-panel__body"><fieldset class="tm-segmented" id="theme" aria-label="Theme"><legend class="tm-sr-only">Theme</legend>
           ${themes.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="theme" value="${id}" ${id === cur ? "checked" : ""}>${label}</label>`).join("")}
@@ -2773,6 +2777,32 @@ function settingsView() {
         renderChrome();
       });
       $("#debug", root).addEventListener("change", (e) => { setPref("bm-debug", e.target.checked ? "1" : "0"); tellDebug(); });
+      // Each Ring is asked for itself; one that does not answer holds up nothing.
+      const ringCard = (r, o) => {
+        const badge = !o ? '<span class="tm-badge tm-badge--pending">Asking…</span>'
+          : !o.reachable ? '<span class="tm-badge tm-badge--danger">Not reachable</span>'
+          : o.outdated ? '<span class="tm-badge tm-badge--warning">Update bringd</span>'
+          : '<span class="tm-badge tm-badge--success">Up to date</span>';
+        return `<div class="tm-group"><div class="tm-group__head">${esc(r.name)}</div><div class="bm-ring-ov bm-stack">
+          <div>${badge}${o?.version ? ` <span class="tm-mono tm-meta">bringd ${esc(o.version)}</span>` : ""}</div>
+          <dl class="bm-kv"><dt>LAN</dt><dd class="tm-mono">${esc(r.lan_url)}</dd>${r.wan_url ? `<dt>WAN</dt><dd class="tm-mono">${esc(r.wan_url)}</dd>` : ""}
+            <dt>This computer</dt><dd>${esc(r.device_slug)}${o ? ` · ${num(o.files_on_ring)} files on the Ring` : ""}</dd>
+            ${o?.devices?.length ? `<dt>Devices</dt><dd><span>${o.devices.map((d) => `${esc(d.name)}${d.you ? " (this computer)" : ""} <span class="tm-meta">· ${d.last_seen_at ? `seen ${ago(d.last_seen_at)}` : "never seen"}</span>`).join("<br>")}</span></dd>` : ""}</dl>
+          ${o?.outdated ? `<p class="tm-meta">Older than this Moon (${esc(o.moon_version)}): new things, like the Trash, may be missing. On the Ring's computer run <span class="tm-mono">./dist/update-ring.sh --pull</span>.</p>` : ""}
+          ${o?.error ? `<p class="tm-meta bm-libs__err">${esc(o.error)}</p>` : ""}</div></div>`;
+      };
+      const checkRings = () => {
+        const list = $("#rings-list", root);
+        const rings = state.status?.rings || [];
+        list.innerHTML = rings.length ? rings.map((r) => `<div data-ov="${esc(r.ring_id)}">${ringCard(r, null)}</div>`).join("") : '<p class="tm-meta">No Rings yet.</p>';
+        for (const r of rings) {
+          api("GET", `/api/rings/${r.ring_id}/overview`)
+            .catch((e) => ({ reachable: false, error: e.message, devices: [] }))
+            .then((o) => { const el = list.querySelector(`[data-ov="${CSS.escape(r.ring_id)}"]`); if (el) el.innerHTML = ringCard(r, o); });
+        }
+      };
+      checkRings();
+      $("#rings-check", root).addEventListener("click", checkRings);
       $("#tag-pick", root).addEventListener("change", (e) => setPref("bm-tag-pick", e.target.value));
       $("#trash-ask", root).addEventListener("change", (e) => {
         setPref("bm-trash-ask", e.target.value);
