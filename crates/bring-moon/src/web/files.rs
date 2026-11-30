@@ -194,7 +194,7 @@ pub(super) struct BrowseDto {
 }
 
 /// How many "recently added" files the top of a Ring shows.
-const RECENT: u32 = 10;
+const RECENT: u32 = 9;
 
 fn parse_sort(s: Option<&str>) -> Result<FileSort, ApiError> {
     Ok(match s.unwrap_or("newest") {
