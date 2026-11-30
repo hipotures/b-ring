@@ -260,7 +260,7 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-tag__via { color: var(--tm-text-3); font-size: var(--tm-text-xs); }
 .bm-tag__x { display: inline-flex; padding: 0; margin-right: calc(-1 * var(--tm-space-1)); border: 0; background: none; color: var(--tm-text-3); cursor: pointer; }
 .bm-tag__x:hover, .bm-tag__x:focus-visible { color: var(--tm-text); }
-.bm-found-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tm-space-2); }
+.bm-found-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tm-space-2); margin-bottom: var(--tm-space-2); }
 .bm-found-head__acts { display: inline-flex; gap: var(--tm-space-1-5); }
 .bm-tile__dir { display: block; margin-top: calc(-1 * var(--tm-space-1-5)); padding: 0 var(--tm-space-2) var(--tm-space-1-5); font-size: var(--tm-text-xs); text-align: left; }
 
