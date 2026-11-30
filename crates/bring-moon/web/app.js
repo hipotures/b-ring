@@ -234,8 +234,44 @@ async function refresh() {
     renderChrome();
     view?.update?.();
   }
+  hiddenTick();
   return true;
 }
+
+/* ---------- Hidden files ---------------------------------------------- */
+
+const hiddenMinutes = () => Math.max(1, parseInt(pref("bm-hidden-min", "10"), 10) || 10);
+const hiddenShown = () => (state.status?.hidden_until || 0) > Date.now();
+let hiddenWas = false, hiddenTimer = null;
+
+/* Shows hidden files for the minutes set in Settings, or hides them now; the page reloads its view. */
+async function setHidden(on) {
+  const until = on ? Date.now() + hiddenMinutes() * 60000 : 0;
+  try { await api("POST", "/api/hidden", { until }); } catch (e) { toast({ tone: "danger", title: "Not changed", body: e.message }); return; }
+  if (state.status) state.status.hidden_until = until;
+  hiddenTick();
+}
+
+/* The top bar's countdown while hidden files show; at its end (or a change) the view reloads. */
+function hiddenTick() {
+  clearTimeout(hiddenTimer);
+  const b = $("#top-hidden");
+  const left = (state.status?.hidden_until || 0) - Date.now();
+  const shown = left > 0;
+  if (b) {
+    b.hidden = !shown;
+    if (shown) {
+      const sec = Math.ceil(left / 1000);
+      b.textContent = `Hidden ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+    }
+  }
+  if (shown !== hiddenWas) {
+    hiddenWas = shown;
+    if (state.status && view) route();
+  }
+  if (shown) hiddenTimer = setTimeout(hiddenTick, 1000 - (Date.now() % 1000) || 1000);
+}
+$("#top-hidden")?.addEventListener("click", () => setHidden(false));
 
 function schedule() {
   clearTimeout(pollTimer);
@@ -914,7 +950,9 @@ async function knownTags(ringId) {
 /* Asks for a tag name (with the Ring's tags to pick from); resolves to
    { tag, rule } or null. `rule`: offer "also files that match later". */
 async function askTag({ ringId, title, body = "", action = "Add", rule = null, names = null }) {
-  const list = names || await knownTags(ringId);
+  const known = (names || await knownTags(ringId)).filter((t) => t.toLowerCase() !== HIDDEN_TAG.toLowerCase());
+  // Hidden is picked only while hidden files show (they would vanish unseen).
+  const list = hiddenShown() ? [HIDDEN_TAG, ...known] : known;
   return new Promise((resolve) => {
     const d = dialog(`<form method="dialog">
       <div class="tm-dialog__head"><h2 class="tm-dialog__title">${esc(title)}</h2>
@@ -928,7 +966,11 @@ async function askTag({ ringId, title, body = "", action = "Add", rule = null, n
     </form>`);
     const input = $("#tag-v", d);
     // "Trash" is the Ring's Trash, not a tag to give by name.
-    input.addEventListener("input", () => input.setCustomValidity(input.value.trim().toLowerCase() === TRASH_TAG.toLowerCase() ? "That is the Ring's Trash: use Move to Trash." : ""));
+    input.addEventListener("input", () => {
+      const v = input.value.trim().toLowerCase();
+      input.setCustomValidity(v === TRASH_TAG.toLowerCase() ? "That is the Ring's Trash: use Move to Trash."
+        : v === HIDDEN_TAG.toLowerCase() && !hiddenShown() ? "Show hidden files in Settings first." : "");
+    });
     tagSuggest(input, list);
     input.focus();
     d.addEventListener("close", () => {
@@ -1031,6 +1073,7 @@ async function tagChange(ringId, path, body, title, after, undoFor = 12000) {
    search leave them out). Whether to ask first is this browser's choice
    (Settings): never, always, or from a number of files (10 unless set). */
 const TRASH_TAG = "Trash";
+const HIDDEN_TAG = "Hidden";
 
 /* How tag chips filter, this browser's choice (Settings): "one" — a click
    shows the files with that tag, a click on another switches to it, a
@@ -2779,6 +2822,13 @@ function settingsView() {
             ${[["show", "Show"], ["hide", "Hide"]].map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="tag-groups" value="${id}" ${(id === "show") === tagGroups() ? "checked" : ""}>${label}</label>`).join("")}
           </fieldset>
           <p class="tm-meta">A “/” puts a tag in a group: people/Anna is Anna in the group people. Hide shows only Anna on the chips (the whole name is in the tip). Saved in this browser only.</p></div></section>
+      <section class="tm-panel" aria-labelledby="h-hidden"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-hidden">Hidden files</h2></header>
+        <div class="tm-panel__body bm-stack">
+          <fieldset class="tm-segmented" id="hidden-show" aria-labelledby="h-hidden"><legend class="tm-sr-only">Hidden files</legend>
+            ${[["hide", "Hide"], ["show", "Show"]].map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="hidden-show" value="${id}" ${(id === "show") === hiddenShown() ? "checked" : ""}>${label}</label>`).join("")}
+          </fieldset>
+          <label class="tm-field"><span class="tm-label">Auto-hide after (minutes)</span>
+            <input class="tm-input bm-num-input" type="number" id="hidden-min" min="1" max="1440" value="${hiddenMinutes()}"></label></div></section>
       <section class="tm-panel" aria-labelledby="h-trash"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-trash">Trash</h2></header>
         <div class="tm-panel__body bm-stack">
           <span class="tm-label" id="trash-ask-l">Ask before moving files to the Trash</span>
@@ -2842,6 +2892,12 @@ function settingsView() {
       $("#rings-check", root).addEventListener("click", checkRings);
       $("#tag-pick", root).addEventListener("change", (e) => setPref("bm-tag-pick", e.target.value));
       $("#tag-groups", root).addEventListener("change", (e) => setPref("bm-tag-groups", e.target.value));
+      $("#hidden-show", root).addEventListener("change", (e) => setHidden(e.target.value === "show"));
+      $("#hidden-min", root).addEventListener("change", (e) => {
+        const n = Math.max(1, Math.min(1440, parseInt(e.target.value, 10) || 10));
+        e.target.value = n;
+        setPref("bm-hidden-min", String(n));
+      });
       $("#trash-ask", root).addEventListener("change", (e) => {
         setPref("bm-trash-ask", e.target.value);
         $("#trash-min-f", root).hidden = e.target.value !== "many";

@@ -132,7 +132,26 @@ class Prefs(context: Context) {
         _tagGroups.value = show
     }
 
+    /** Minutes hidden files show once shown in Settings. */
+    var hiddenMinutes: Int
+        get() = sp.getInt(HIDDEN_MINUTES, 10)
+        set(v) = sp.edit { putInt(HIDDEN_MINUTES, v.coerceAtLeast(1)) }
+
+    private val _hiddenUntil = MutableStateFlow(sp.getLong(HIDDEN_UNTIL, 0L))
+    /** Until when (unix ms) hidden files show, on every Ring; 0 or past: hidden. */
+    val hiddenUntil: StateFlow<Long> = _hiddenUntil.asStateFlow()
+
+    fun setHiddenUntil(v: Long) {
+        sp.edit { putLong(HIDDEN_UNTIL, v) }
+        _hiddenUntil.value = v
+    }
+
+    /** Whether hidden files show now. */
+    fun hiddenShown(): Boolean = hiddenUntil.value > System.currentTimeMillis()
+
     private companion object {
+        const val HIDDEN_MINUTES = "hidden_minutes"
+        const val HIDDEN_UNTIL = "hidden_until"
         const val TAG_GROUPS = "tag_groups"
         const val TAG_PICK = "tag_pick"
         const val DENSITY = "list_density"

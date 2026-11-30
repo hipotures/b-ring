@@ -108,6 +108,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/folders", get(folders).post(add_folder))
         .route("/api/folders/{id}", delete(remove_folder))
         .route("/api/sync", post(sync_now))
+        .route("/api/hidden", post(set_hidden))
         .route("/api/rings/{ring}/forget", post(forget_ring))
         .route("/api/rings/{ring}/rename", post(rename_ring))
         .route("/api/rings/{ring}/settings", post(ring_settings))
@@ -515,6 +516,8 @@ struct StatusDto {
     syncing: Option<String>,
     current: Option<Transfer>,
     rings: Vec<RingDto>,
+    /// Until when (unix ms) hidden files show; 0 when hidden.
+    hidden_until: i64,
 }
 
 fn ring_dto(
@@ -567,6 +570,7 @@ async fn status(State(web): State<Arc<Web>>) -> ApiResult<StatusDto> {
             syncing: act.syncing,
             current: act.current,
             rings,
+            hidden_until: app.moon.hidden_shown_until(),
         }))
     })
     .await
@@ -705,6 +709,18 @@ async fn remove_folder(
     blocking(move || Ok(app.moon.remove_watched_folder(id)?)).await?;
     web.wake();
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct HiddenReq {
+    /// Unix ms; 0 hides hidden files now.
+    until: i64,
+}
+
+/// Shows hidden files (on every Ring) until `until`, or hides them.
+async fn set_hidden(State(web): State<Arc<Web>>, Json(req): Json<HiddenReq>) -> StatusCode {
+    web.app.moon.set_hidden_shown_until(req.until);
+    StatusCode::NO_CONTENT
 }
 
 async fn sync_now(State(web): State<Arc<Web>>) -> StatusCode {

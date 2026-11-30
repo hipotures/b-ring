@@ -302,7 +302,9 @@ pub fn index_since(
     let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
                 f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at,
-                (SELECT group_concat(t.name || char(31) || ft.via || char(31) || t.color || char(31) || t.kind, char(30))
+                (SELECT group_concat(t.name || char(31) || ft.via || char(31) || t.color || char(31)
+                          || CASE WHEN t.id IS (SELECT value FROM meta WHERE key = 'hidden_tag') THEN 'hidden' ELSE t.kind END,
+                        char(30))
                  FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
                  WHERE ft.file_id = f.id AND ft.via <> 'off')
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id

@@ -153,6 +153,30 @@ fun AppSettingsScreen(vm: AppViewModel) {
             )
         }
 
+        Panel(title = "Hidden files") {
+            val prefs = context.bring.prefs
+            val until by prefs.hiddenUntil.collectAsStateWithLifecycle()
+            var minutes by remember { mutableStateOf(prefs.hiddenMinutes.toString()) }
+            Segmented(
+                listOf(false, true),
+                until > System.currentTimeMillis(),
+                { vm.showHidden(it) },
+                label = { if (it) "Show" else "Hide" },
+            )
+            OutlinedTextField(
+                value = minutes,
+                onValueChange = { v ->
+                    minutes = v.filter(Char::isDigit).take(4)
+                    minutes.toIntOrNull()?.takeIf { it > 0 }?.let { prefs.hiddenMinutes = it }
+                },
+                label = { Text("Auto-hide after (minutes)") },
+                singleLine = true,
+                colors = tmFieldColors(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(240.dp),
+            )
+        }
+
         Panel(title = "Trash") {
             val prefs = context.bring.prefs
             var ask by remember { mutableStateOf(prefs.trashAsk) }

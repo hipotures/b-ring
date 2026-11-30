@@ -51,6 +51,7 @@ class BringApp : Application(), SingletonImageLoader.Factory {
     val moon: Moon by lazy {
         Moon.open(File(filesDir, "moon.db").path).also { m ->
             prefs.offloadThresholdBytes?.let(m::setOffloadThreshold)
+            m.setHiddenShownUntil(prefs.hiddenUntil.value)
             m.setSourceLookup(FileSources.Lookup(contentResolver))
             val rings = runCatching { m.rings() }.getOrDefault(emptyList())
             if (rings.size == 1) {

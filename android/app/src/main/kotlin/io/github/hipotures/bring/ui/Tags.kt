@@ -36,6 +36,9 @@ import themechanics.compose.Tm
 import themechanics.compose.TmDimens
 import themechanics.compose.tmHardShadow
 
+/** The tag that hides files (bring_core::api::HIDDEN_TAG). */
+const val HIDDEN_TAG = "Hidden"
+
 /** Longest tag name the Ring takes. */
 const val TAG_MAX_LEN = 120
 
@@ -151,12 +154,18 @@ fun TagDialog(
 ) {
     var value by remember { mutableStateOf("") }
     val typed = value.trim()
+    // "Hidden" hides files: picked only while hidden files show (they would vanish unseen).
+    val hiddenUntil by androidx.compose.ui.platform.LocalContext.current.bring.prefs.hiddenUntil.collectAsState()
+    val hiddenShown = hiddenUntil > System.currentTimeMillis()
+    val hiddenTyped = typed.equals(HIDDEN_TAG, ignoreCase = true)
     // "Trash" is the Ring's Trash, not a tag.
-    val reserved = typed.equals("trash", ignoreCase = true)
+    val reserved = typed.equals("trash", ignoreCase = true) || (hiddenTyped && !hiddenShown)
     val ok = typed.isNotEmpty() && typed.length <= TAG_MAX_LEN && !reserved &&
         typed.split('/').none { it.isBlank() }
-    val matches = remember(known, typed) {
-        known.filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) }
+    val matches = remember(known, typed, hiddenShown) {
+        (if (hiddenShown) listOf(HIDDEN_TAG) else emptyList())
+            .plus(known.filter { !it.equals(HIDDEN_TAG, ignoreCase = true) })
+            .filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) }
             .filter { !it.equals(typed, ignoreCase = true) }
             .take(12)
     }
@@ -188,7 +197,7 @@ fun TagDialog(
                 )
                 if (reserved) {
                     Text(
-                        "“Trash” is the Ring's Trash; pick another name.",
+                        if (hiddenTyped) "Show hidden files in Settings first." else "“Trash” is the Ring's Trash; pick another name.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Tm.colors.danger,
                     )

@@ -23,6 +23,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0006_tags.sql"),
     include_str!("ring/0007_tag_colors.sql"),
     include_str!("ring/0008_trash_and_switches.sql"),
+    include_str!("ring/0009_hidden.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),

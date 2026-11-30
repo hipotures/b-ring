@@ -260,6 +260,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Shows hidden files for the minutes set in Settings, or ([on] false) hides them now;
+     * on every Ring, and the lists reload.
+     */
+    fun showHidden(on: Boolean) {
+        val until = if (on) System.currentTimeMillis() + bring.prefs.hiddenMinutes * 60_000L else 0L
+        bring.prefs.setHiddenUntil(until)
+        viewModelScope.launch(Dispatchers.IO) {
+            bring.moon.setHiddenShownUntil(until)
+            bring.demoMoon()?.setHiddenShownUntil(until)
+            reloadBrowse()
+        }
+    }
+
     init {
         refresh()
         app.getSystemService(ConnectivityManager::class.java)

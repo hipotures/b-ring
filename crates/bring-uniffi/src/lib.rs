@@ -96,6 +96,13 @@ pub fn version_older(a: &str, b: &str) -> bool {
     parts(a) < parts(b)
 }
 
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -514,9 +521,16 @@ pub struct Moon {
     work: Mutex<()>,
     cancel: AtomicBool,
     sources: Mutex<Option<Arc<dyn SourceLookup>>>,
+    /// Until when (unix ms) hidden files show; 0, or a time gone by, hides them.
+    hidden_until: std::sync::atomic::AtomicI64,
 }
 
 impl Moon {
+    /// Whether hidden files are left out now (they show only until `hidden_until`).
+    fn hides_hidden(&self) -> bool {
+        now_ms() >= self.hidden_until.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().expect("db lock poisoned")
     }
@@ -615,12 +629,13 @@ impl Moon {
         let mut stmt = db.prepare(&format!(
             "SELECT {cols}, r.ring_id, o.entry_id IS NOT NULL, o.last_error,
                     (SELECT group_concat(t.tag || char(31) || t.via, char(30))
-                     FROM entry_tags t WHERE t.entry_id = e.id AND t.kind IS NULL),
+                     FROM entry_tags t WHERE t.entry_id = e.id AND (t.kind IS NULL OR (t.kind = 'hidden' AND NOT {hide}))),
                     EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.kind = 'trash')
              FROM entries e
              JOIN rings r ON r.id = e.ring_id
              LEFT JOIN outbox o ON o.entry_id = e.id
-             WHERE {cond} {tail}"
+             WHERE {cond} {tail}",
+            hide = self.hides_hidden(),
         ))?;
         let rows = stmt.query_map(args, |r| {
             let e = store::entry_from_row(r)?;
@@ -670,7 +685,7 @@ impl Moon {
             });
         }
         let s = self.session_for(ring_id)?;
-        if tag.eq_ignore_ascii_case(bring_core::api::TRASH_TAG) {
+        if is_trash(&tag) || is_hidden(&tag) {
             // An older Ring has no Trash and would make "Trash" an ordinary tag.
             // send() inside the runtime: reqwest starts its timeout timer right away.
             let r = self.rt.block_on(async {
@@ -697,7 +712,8 @@ impl Moon {
                 let mut stmt = tx.prepare_cached(if add {
                     "INSERT INTO entry_tags (entry_id, tag, via, color, kind)
                      SELECT id, ?3, 'user', (SELECT max(color) FROM entry_tags WHERE tag = ?3),
-                            CASE WHEN ?3 = 'Trash' COLLATE NOCASE THEN 'trash' END
+                            CASE WHEN ?3 = 'Trash' COLLATE NOCASE THEN 'trash'
+                                 WHEN ?3 = 'Hidden' COLLATE NOCASE THEN 'hidden' END
                      FROM entries WHERE ring_id = ?1 AND remote_file_id = ?2
                      ON CONFLICT (entry_id, tag) DO UPDATE SET via = 'user'"
                 } else {
@@ -756,6 +772,24 @@ fn is_trash(tag: &str) -> bool {
 
 const IN_TRASH: &str = "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash')";
 
+/// An entry `e` that is hidden.
+const IS_HIDDEN: &str = "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'hidden')";
+
+fn is_hidden(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case(bring_core::api::HIDDEN_TAG)
+}
+
+/// The tag kinds whose entries folders leave out: the Trash when the Ring shows it (its
+/// files are listed there), Hidden while hidden files are hidden.
+fn kinds_out(show_trash: bool, hide: bool) -> Option<&'static str> {
+    match (show_trash, hide) {
+        (true, true) => Some("'trash', 'hidden'"),
+        (true, false) => Some("'trash'"),
+        (false, true) => Some("'hidden'"),
+        (false, false) => None,
+    }
+}
+
 fn sql_refs(a: &[rusqlite::types::Value]) -> Vec<&dyn rusqlite::ToSql> {
     a.iter().map(|v| v as &dyn rusqlite::ToSql).collect()
 }
@@ -767,9 +801,13 @@ fn find_condition(
     q: &FileQuery,
     with_kind: bool,
     with_ext: bool,
+    hide: bool,
 ) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let mut cond = vec!["e.ring_id = ?".to_owned(), "e.suppressed = 0".to_owned()];
+    if hide {
+        cond.push(format!("NOT {IS_HIDDEN}"));
+    }
     let mut args = vec![Value::Integer(ring.id)];
     if q.trash {
         // By hand: a folder's are under its folder.
@@ -841,19 +879,22 @@ fn find_condition(
 /// `dir_stats` as a table to select from, without the files in the Trash when the Ring shows
 /// it (its folders hide them, so their totals must too): those come back negated and add up
 /// to nothing. The Trash is small, the totals stay one read of the per-folder table.
-fn live_dir_stats(show_trash: bool) -> &'static str {
-    if !show_trash {
-        return "dir_stats";
-    }
-    "(SELECT ring_id, dir, n_local, n_synced, n_remote, b_local, b_synced, b_remote FROM dir_stats
-      UNION ALL
-      SELECT e.ring_id, e.dir,
-             -(e.state = 'local-only'), -(e.state = 'synced'), -(e.state = 'remote-only'),
-             -(CASE WHEN e.state = 'local-only'  THEN e.size ELSE 0 END),
-             -(CASE WHEN e.state = 'synced'      THEN e.size ELSE 0 END),
-             -(CASE WHEN e.state = 'remote-only' THEN e.size ELSE 0 END)
-      FROM entry_tags x JOIN entries e ON e.id = x.entry_id
-      WHERE x.kind = 'trash' AND e.suppressed = 0)"
+fn live_dir_stats(show_trash: bool, hide: bool) -> String {
+    let Some(kinds) = kinds_out(show_trash, hide) else {
+        return "dir_stats".to_owned();
+    };
+    // Each left-out entry once, though it may be in the Trash and hidden.
+    format!(
+        "(SELECT ring_id, dir, n_local, n_synced, n_remote, b_local, b_synced, b_remote FROM dir_stats
+          UNION ALL
+          SELECT e.ring_id, e.dir,
+                 -(e.state = 'local-only'), -(e.state = 'synced'), -(e.state = 'remote-only'),
+                 -(CASE WHEN e.state = 'local-only'  THEN e.size ELSE 0 END),
+                 -(CASE WHEN e.state = 'synced'      THEN e.size ELSE 0 END),
+                 -(CASE WHEN e.state = 'remote-only' THEN e.size ELSE 0 END)
+          FROM entries e
+          WHERE e.suppressed = 0 AND e.id IN (SELECT entry_id FROM entry_tags WHERE kind IN ({kinds})))"
+    )
 }
 
 /// The `dir_stats` columns that count and size the files in `state` (all states when `None`).
@@ -903,6 +944,7 @@ impl Moon {
             policy: Mutex::default(),
             work: Mutex::default(),
             cancel: AtomicBool::new(false),
+            hidden_until: std::sync::atomic::AtomicI64::new(0),
             sources: Mutex::new(None),
         }))
     }
@@ -1555,7 +1597,7 @@ impl Moon {
         };
         let (prefix, upper) = dir_bounds(&dir);
         let (count, bytes) = state_columns(state);
-        let stats = live_dir_stats(ring.show_trash);
+        let stats = live_dir_stats(ring.show_trash, self.hides_hidden());
         let db = self.db();
         let mut stmt = db.prepare(&format!(
             "SELECT seg, SUM(c), SUM(b) FROM (
@@ -1616,18 +1658,19 @@ impl Moon {
             params![ring.id, prefix],
             |r| r.get(0),
         )?;
-        let hide = if ring.show_trash {
-            // The folder's totals count the files in the Trash too.
-            let trashed: i64 = self.db().query_row(
+        let hide = if let Some(kinds) = kinds_out(ring.show_trash, self.hides_hidden()) {
+            // The folder's totals count the files in the Trash and the hidden ones too.
+            let out = format!("EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind IN ({kinds}))");
+            let left_out: i64 = self.db().query_row(
                 &format!(
                     "SELECT count(*) FROM entries e WHERE e.ring_id = ?1 AND e.dir = ?2
-                       AND e.suppressed = 0 AND (?3 IS NULL OR e.state = ?3) AND {IN_TRASH}"
+                       AND e.suppressed = 0 AND (?3 IS NULL OR e.state = ?3) AND {out}"
                 ),
                 params![ring.id, prefix, state_sql],
                 |r| r.get(0),
             )?;
-            total -= trashed;
-            format!(" AND NOT {IN_TRASH}")
+            total -= left_out;
+            format!(" AND NOT {out}")
         } else {
             String::new()
         };
@@ -1674,7 +1717,7 @@ impl Moon {
             Ok(rows.collect::<Result<_, _>>()?)
         };
 
-        let (mut cond, args) = find_condition(&ring, &q, true, true);
+        let (mut cond, args) = find_condition(&ring, &q, true, true, self.hides_hidden());
         if q.sort == FileSort::Added {
             // Files of external libraries (0): they never "reached" the
             // Ring, and millions of them would push out what did.
@@ -1705,20 +1748,20 @@ impl Moon {
             sql_refs(&page_args).as_slice(),
         )?;
 
-        let (c, a) = find_condition(&ring, &q, false, false);
+        let (c, a) = find_condition(&ring, &q, false, false, self.hides_hidden());
         let kinds = facet("kind", &c, &a)?;
         let exts = if q.kind.is_some() {
-            let (c, a) = find_condition(&ring, &q, true, false);
+            let (c, a) = find_condition(&ring, &q, true, false, self.hides_hidden());
             facet("ext", &c, &a)?
         } else {
             Vec::new()
         };
         let tags = {
-            let (c, a) = find_condition(&ring, &q, true, true);
+            let (c, a) = find_condition(&ring, &q, true, true, self.hides_hidden());
             let db = self.db();
             let mut stmt = db.prepare(&format!(
                 "SELECT t.tag, count(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
-                 WHERE {c} AND t.kind IS NULL GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 100"
+                 WHERE {c} AND (t.kind IS NULL OR t.kind = 'hidden') GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 100"
             ))?;
             let rows = stmt.query_map(sql_refs(&a).as_slice(), |r| {
                 Ok(FacetCount {
@@ -1737,15 +1780,28 @@ impl Moon {
         })
     }
 
+    /// Shows hidden files (on every Ring) until `until_ms` (unix ms); 0 hides them now.
+    pub fn set_hidden_shown_until(&self, until_ms: i64) {
+        self.hidden_until.store(until_ms, Ordering::Relaxed);
+    }
+
+    /// Until when hidden files show (unix ms); 0 when they are hidden.
+    pub fn hidden_shown_until(&self) -> i64 {
+        if self.hides_hidden() { 0 } else { self.hidden_until.load(Ordering::Relaxed) }
+    }
+
     /// How many files of `ring_id` are in its Trash.
     pub fn trash_count_for(&self, ring_id: String) -> Result<u64, MoonError> {
         let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
             return Ok(0);
         };
         let n: i64 = self.db().query_row(
-            "SELECT count(*) FROM entry_tags x JOIN entries e ON e.id = x.entry_id
-             WHERE x.kind = 'trash' AND e.ring_id = ?1 AND e.suppressed = 0",
-            [ring.id],
+            &format!(
+                "SELECT count(*) FROM entry_tags x JOIN entries e ON e.id = x.entry_id
+                 WHERE x.kind = 'trash' AND e.ring_id = ?1 AND e.suppressed = 0
+                   AND NOT (?2 AND {IS_HIDDEN})"
+            ),
+            params![ring.id, self.hides_hidden()],
             |r| r.get(0),
         )?;
         Ok(n.max(0) as u64)
@@ -1773,13 +1829,15 @@ impl Moon {
             return Ok(Vec::new());
         };
         let db = self.db();
-        let mut stmt = db.prepare(
+        // Hidden is a tag to pick only while hidden files show.
+        let mut stmt = db.prepare(&format!(
             "SELECT t.tag, count(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
-             WHERE e.ring_id = ?1 AND e.suppressed = 0 AND t.kind IS NULL
+             WHERE e.ring_id = ?1 AND e.suppressed = 0 AND (t.kind IS NULL OR (t.kind = 'hidden' AND NOT ?3))
                AND NOT (?2 AND EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash'))
-             GROUP BY t.tag ORDER BY t.tag COLLATE NOCASE",
-        )?;
-        let rows = stmt.query_map(params![ring.id, ring.show_trash], |r| {
+               AND NOT (?3 AND {IS_HIDDEN})
+             GROUP BY t.tag ORDER BY t.tag COLLATE NOCASE"
+        ))?;
+        let rows = stmt.query_map(params![ring.id, ring.show_trash, self.hides_hidden()], |r| {
             Ok(FacetCount {
                 value: r.get(0)?,
                 files: r.get::<_, i64>(1)?.max(0) as u64,
@@ -1853,7 +1911,7 @@ impl Moon {
         add: bool,
     ) -> Result<TagChange, MoonError> {
         let ring = self.ring_row(&ring_id)?;
-        let (cond, args) = find_condition(&ring, &q, true, true);
+        let (cond, args) = find_condition(&ring, &q, true, true, self.hides_hidden());
         let (file_ids, local) = {
             let db = self.db();
             let mut stmt = db.prepare(&format!("SELECT e.remote_file_id FROM entries e WHERE {cond}"))?;
@@ -1923,7 +1981,12 @@ impl Moon {
 
     /// Tagged folders and rules of `ring_id` (not the folders in its Trash).
     pub fn tag_rules_for(&self, ring_id: String) -> Result<Vec<TagRule>, MoonError> {
-        Ok(self.rules(&ring_id)?.into_iter().filter(|r| !is_trash(&r.tag)).collect())
+        let hide = self.hides_hidden();
+        Ok(self
+            .rules(&ring_id)?
+            .into_iter()
+            .filter(|r| !is_trash(&r.tag) && !(hide && is_hidden(&r.tag)))
+            .collect())
     }
 
     /// The folders of `ring_id` in its Trash, whole: all in them and below,
@@ -2008,7 +2071,7 @@ impl Moon {
             &format!(
                 "SELECT COALESCE(SUM(n_local), 0), COALESCE(SUM(n_synced), 0), COALESCE(SUM(n_remote), 0)
                  FROM {} WHERE ring_id = ?1 AND (?3 IS NULL OR (dir >= ?2 AND dir < ?3))",
-                live_dir_stats(ring.show_trash)
+                live_dir_stats(ring.show_trash, self.hides_hidden())
             ),
             params![ring.id, prefix, upper],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -2567,6 +2630,23 @@ mod browse_tests {
         let trash = m.find_files_for(rid.clone(), FileQuery { trash: true, ..q(&[], &[]) }).unwrap();
         assert_eq!(names(trash), ["T/b.jpg"]);
         assert_eq!(in_t(&m), (1, 1));
+        // A hidden file is out of everything until hidden files show for a while.
+        let a_id: i64 = m.db().query_row("SELECT id FROM entries WHERE ring_path = 'T/a.jpg'", [], |r| r.get(0)).unwrap();
+        m.db()
+            .execute("INSERT INTO entry_tags (entry_id, tag, via, kind) VALUES (?1, 'Hidden', 'user', 'hidden')", [a_id])
+            .unwrap();
+        assert!(m.find_files_for(rid.clone(), q(&[], &[])).unwrap().files.is_empty());
+        assert_eq!(in_t(&m), (0, 0));
+        assert!(m.tags_for(rid.clone()).unwrap().iter().all(|t| t.value != "Hidden"));
+        m.set_hidden_shown_until(now_ms() + 60_000);
+        let shown = m.find_files_for(rid.clone(), q(&[], &[])).unwrap();
+        assert_eq!(names(shown.clone()), ["T/a.jpg"]);
+        assert!(shown.files[0].tags.iter().any(|t| t.name == "Hidden"));
+        assert!(m.tags_for(rid.clone()).unwrap().iter().any(|t| t.value == "Hidden"));
+        assert_eq!(in_t(&m), (1, 1));
+        m.set_hidden_shown_until(now_ms() - 1);
+        assert_eq!(m.hidden_shown_until(), 0);
+        assert_eq!(in_t(&m), (0, 0));
     }
 
     #[test]

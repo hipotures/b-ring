@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -107,7 +108,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     var dir by rememberSaveable { mutableStateOf("") }
     // The Ring's Trash instead of a folder.
     var inTrash by rememberSaveable { mutableStateOf(false) }
-    var selection by androidx.compose.runtime.remember { mutableStateOf<io.github.hipotures.bring.browser.SelectionActions?>(null) }
+    var selection by remember { mutableStateOf<io.github.hipotures.bring.browser.SelectionActions?>(null) }
     // Real and Demo data are different trees: a folder open in one means nothing in the other.
     val demo by LocalContext.current.bring.prefs.demoMode.collectAsStateWithLifecycle()
     var lastDemo by rememberSaveable { mutableStateOf(demo) }
@@ -123,6 +124,23 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     val route by vm.route.collectAsStateWithLifecycle()
     val routes by vm.routes.collectAsStateWithLifecycle()
     val sync by vm.sync.collectAsStateWithLifecycle()
+    // While hidden files show: the time left, ticking; at its end they hide again.
+    val hiddenUntil by LocalContext.current.bring.prefs.hiddenUntil.collectAsStateWithLifecycle()
+    var hiddenNow by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hiddenUntil) {
+        while (hiddenUntil > 0) {
+            hiddenNow = System.currentTimeMillis()
+            if (hiddenNow >= hiddenUntil) {
+                vm.showHidden(false)
+                break
+            }
+            kotlinx.coroutines.delay(1_000 - hiddenNow % 1_000)
+        }
+    }
+    val hiddenLeft = (hiddenUntil - hiddenNow).takeIf { hiddenUntil > 0 && it > 0 }?.let { ms ->
+        val sec = (ms + 999) / 1_000
+        "%d:%02d".format(sec / 60, sec % 60)
+    }
     val storage by vm.storageGranted.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
     val browse by vm.browse.collectAsStateWithLifecycle()
@@ -174,6 +192,8 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         showAppIcon = true,
                         onAddRing = { screen = Screen.ADD_RING },
                         onSettings = { screen = Screen.SETTINGS },
+                        hiddenLeft = hiddenLeft,
+                        onHideNow = { vm.showHidden(false) },
                     )
                     RingSwitcher(
                         rings = p.rings,

@@ -289,6 +289,9 @@ fun TopStrip(
     lastChecked: Long = 0L,
     queued: Int = 0,
     multiRing: Boolean = false,
+    /** Time left while hidden files show ("9:41"); a tap hides them now. */
+    hiddenLeft: String? = null,
+    onHideNow: () -> Unit = {},
 ) {
     val c = Tm.colors
     Column(Modifier.fillMaxWidth().background(c.chrome)) {
@@ -319,6 +322,18 @@ fun TopStrip(
                 ),
             )
             if (route != null) RoutePlate(route)
+            if (hiddenLeft != null) {
+                Text(
+                    "Hidden $hiddenLeft",
+                    style = Tm.text.numeric,
+                    color = c.text,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .border(TmDimens.bw1, c.line1)
+                        .clickable(onClick = onHideNow)
+                        .padding(horizontal = TmDimens.space2, vertical = TmDimens.space1),
+                )
+            }
             if (onSync != null) ActionIcon(Icons.Outlined.Refresh, "Sync now", onSync, enabled = !sync.running)
             if (onAddRing != null) ActionIcon(Icons.Outlined.Add, "Add Ring", onAddRing)
             if (onSettings != null) ActionIcon(Icons.Outlined.Settings, "Settings", onSettings)

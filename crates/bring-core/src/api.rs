@@ -124,7 +124,8 @@ pub struct FileTag {
     /// Ring; none from a Ring older than tag colors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
-    /// `None` for a common tag; [`TAG_KIND_TRASH`] for the Ring's Trash.
+    /// `None` for a common tag; [`TAG_KIND_TRASH`] for the Ring's Trash,
+    /// [`TAG_KIND_HIDDEN`] for Hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
 }
@@ -135,6 +136,13 @@ pub const TAG_KIND_TRASH: &str = "trash";
 /// The name of the Trash tag: `POST /tags/files` with it puts files in the
 /// Trash (and takes them out), undone like any tag change.
 pub const TRASH_TAG: &str = "Trash";
+
+/// [`FileTag::kind`] of the tag that hides files until a device shows them.
+pub const TAG_KIND_HIDDEN: &str = "hidden";
+
+/// The name of the Hidden tag: given and taken off like the Trash, by hand
+/// (`POST /tags/files`) or on whole folders, never by rule.
+pub const HIDDEN_TAG: &str = "Hidden";
 
 /// What a Ring's devices show, `GET /settings` (and with every index page).
 /// Only what they show: tags are still given while they are off, and files

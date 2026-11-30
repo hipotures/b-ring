@@ -197,11 +197,22 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
   `trash`; the one `trash` tag, named `Trash`, puts a file in the Ring's Trash.
   The file stays where it is. Putting it there and restoring it are ordinary
   `POST /tags/files` changes (with their batch for Undo). Lists of tags, rules
-  and colors take only common tags; the Trash takes no folder or rule and
+  and colors take only common tags; the Trash goes on files by hand or on
+  whole folders (a folder rule: what comes in later too), never by rule, and
   cannot be deleted. The index sends `kind: "trash"` on that tag; Moons keep it
   in `entry_tags.kind` and leave such files out of folders, search and tag
-  counts (`FileQuery.trash` lists only them) while the Ring shows a Trash.
-  Folder totals (`dir_stats`) still count them.
+  counts (`FileQuery.trash` lists only them; a trashed folder is listed as
+  one item) while the Ring shows a Trash. `dir_stats` still counts them; the
+  Moon subtracts them at read time.
+- **Hidden** (`ring/0009_hidden.sql`): a common tag named `Hidden`, marked by
+  `meta.hidden_tag` (the `kind` CHECK cannot grow without rebuilding `tags`,
+  whose foreign keys would empty `file_tags`). The index sends it with
+  `kind: "hidden"`; like the Trash it goes on files by hand or on whole
+  folders, never by rule, and is no tag to pick. A Moon leaves hidden files
+  out of everything (folders, totals, search, recent, tags, the Trash) unless
+  hidden files show: `Moon::set_hidden_shown_until(unix ms)`, set from the
+  app's or the page's Settings for a number of minutes, on every Ring; while
+  they show, `Hidden` is an ordinary chip (✕ shows a file again).
 - **Switches**: `meta.show_tags` / `meta.show_trash` (1 by default), `GET/PUT
   /settings`, also sent as `IndexResponse.settings` and kept in the Moon's
   `rings.show_tags` / `show_trash`. They change only what devices show: tags

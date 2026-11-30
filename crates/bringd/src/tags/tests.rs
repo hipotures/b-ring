@@ -204,7 +204,7 @@ fn migration_gives_existing_files_source_tags() {
     )
     .unwrap();
     db::migrate(&mut c, Role::Ring).unwrap();
-    assert_eq!(latest, 8);
+    assert_eq!(latest, 9);
     assert_eq!(tags(&c, 1), [t("source/Screenshot", TagVia::Source)]);
     assert!(seq(&c, 1) >= 3, "re-sent above every old seq");
     assert_eq!(seq(&c, 2), 2);
@@ -251,6 +251,31 @@ fn trash_is_a_tag_kept_out_of_lists() {
     assert!(of_file(&c, a).unwrap().is_empty());
     apply(&mut c, "holidays", true, &[a]).unwrap();
     assert_eq!(of_file(&c, a).unwrap()[0].kind, None);
+}
+
+#[test]
+fn hidden_is_sent_as_hidden_and_listed_nowhere() {
+    let mut c = conn();
+    let a = add(&c, "Private/a.jpg");
+    let b = add(&c, "Other/b.jpg");
+    let hidden = |c: &Connection, id| of_file(c, id).unwrap().into_iter().map(|t| (t.name, t.kind)).collect::<Vec<_>>();
+    apply(&mut c, "hidden", true, &[b]).unwrap();
+    assert_eq!(hidden(&c, b), [("Hidden".to_string(), Some("hidden".to_string()))]);
+    let (idx, _) = store::index_since(&c, 0, 100, 0).unwrap();
+    let sent = idx.iter().find(|e| e.id == b).unwrap();
+    assert_eq!(sent.tags.iter().map(|t| t.kind.as_deref()).collect::<Vec<_>>(), [Some("hidden")]);
+    // A whole folder, also what comes in later; never by rule.
+    add_rule(&mut c, "Hidden", true, &TagMatch { dir: "Private".into(), ..TagMatch::default() }).unwrap();
+    let n = add(&c, "Private/new.jpg");
+    for id in [a, n] {
+        assert_eq!(hidden(&c, id), [("Hidden".to_string(), Some("hidden".to_string()))]);
+    }
+    assert!(add_rule(&mut c, "Hidden", false, &TagMatch { ext: Some("jpg".into()), ..TagMatch::default() }).is_err());
+    assert!(list(&c).unwrap().is_empty(), "not a tag to pick");
+    assert!(delete_tag(&mut c, "Hidden").is_err());
+    // Shown again: off by hand.
+    apply(&mut c, "Hidden", false, &[b]).unwrap();
+    assert!(hidden(&c, b).is_empty());
 }
 
 #[test]
@@ -327,7 +352,7 @@ fn migration_makes_an_old_trash_tag_the_trash() {
     .unwrap();
     db::migrate(&mut c, Role::Ring).unwrap();
     let (n, name, kind): (i64, String, String) = c
-        .query_row("SELECT count(*), max(name), max(kind) FROM tags", [], |r| {
+        .query_row("SELECT count(*), max(name), max(kind) FROM tags WHERE kind = 'trash'", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .unwrap();

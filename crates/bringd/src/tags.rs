@@ -7,7 +7,7 @@
 //! gives every file it changed a new seq, so the Moons fetch it again with
 //! its tags.
 
-use bring_core::api::{
+use bring_core::api::{TAG_KIND_HIDDEN, 
     FileTag, TAG_FILES_MAX, TagChangeResponse, TagInfo, TagMatch, TagRuleInfo, TagVia, clean_tag,
 };
 use bring_core::db::DbError;
@@ -50,8 +50,15 @@ fn ensure_tag(conn: &Connection, name: &str) -> Result<i64, TagError> {
 }
 
 /// A tag people give files (not the Trash).
+/// The id of the Hidden tag (a common tag marked in `meta`, see ring/0009_hidden.sql).
+const HIDDEN_ID: &str = "(SELECT value FROM meta WHERE key = 'hidden_tag')";
+
 fn is_common(conn: &Connection, tag_id: i64) -> Result<bool, TagError> {
-    Ok(conn.query_row("SELECT kind = 'common' FROM tags WHERE id = ?1", [tag_id], |r| r.get(0))?)
+    Ok(conn.query_row(
+        &format!("SELECT kind = 'common' AND id IS NOT {HIDDEN_ID} FROM tags WHERE id = ?1"),
+        [tag_id],
+        |r| r.get(0),
+    )?)
 }
 
 fn tag_id(conn: &Connection, name: &str) -> Result<Option<i64>, TagError> {
@@ -104,14 +111,15 @@ const RULE_MATCH: &str = "f.deleted = 0
 
 /// Every tag with live files, and every tag a rule gives, with its count.
 pub fn list(conn: &Connection) -> Result<Vec<TagInfo>, TagError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT t.name,
                 (SELECT count(*) FROM file_tags ft JOIN files f ON f.id = ft.file_id
                  WHERE ft.tag_id = t.id AND ft.via <> 'off' AND f.deleted = 0) AS n
          FROM tags t
-         WHERE t.kind = 'common' AND (n > 0 OR EXISTS (SELECT 1 FROM tag_rules r WHERE r.tag_id = t.id))
-         ORDER BY t.name COLLATE NOCASE",
-    )?;
+         WHERE t.kind = 'common' AND t.id IS NOT {HIDDEN_ID}
+           AND (n > 0 OR EXISTS (SELECT 1 FROM tag_rules r WHERE r.tag_id = t.id))
+         ORDER BY t.name COLLATE NOCASE"
+    ))?;
     let rows = stmt.query_map([], |r| {
         Ok(TagInfo {
             name: r.get(0)?,
@@ -153,10 +161,12 @@ pub fn rules(conn: &Connection) -> Result<Vec<TagRuleInfo>, TagError> {
 
 /// Tags of one file, as sent in the index (`off` left out).
 pub fn of_file(conn: &Connection, file_id: i64) -> Result<Vec<FileTag>, DbError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT t.name, ft.via, t.color, t.kind FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
-         WHERE ft.file_id = ?1 AND ft.via <> 'off' ORDER BY t.name COLLATE NOCASE",
-    )?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT t.name, ft.via, t.color,
+                CASE WHEN t.id IS {HIDDEN_ID} THEN '{TAG_KIND_HIDDEN}' ELSE t.kind END
+         FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
+         WHERE ft.file_id = ?1 AND ft.via <> 'off' ORDER BY t.name COLLATE NOCASE"
+    ))?;
     let rows = stmt.query_map([file_id], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -230,7 +240,7 @@ pub fn add_rule(
     let via = if folder { "folder" } else { "rule" };
     let tx = conn.transaction()?;
     let tag_id = ensure_tag(&tx, &tag)?;
-    // The Trash goes on whole folders (all in them, also what comes later), never by rule.
+    // The Trash and Hidden go on whole folders (all in them, also what comes later), never by rule.
     if !is_common(&tx, tag_id)? && !folder {
         return Err(TagError::Invalid(format!("{tag:?} is not given by rules")));
     }
