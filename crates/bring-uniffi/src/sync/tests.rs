@@ -542,3 +542,33 @@ fn renaming_the_device_moves_only_its_own_folder() {
     ];
     assert_eq!(paths, want.map(|(r, p)| (r, p.to_owned())));
 }
+
+#[test]
+fn index_entries_bring_their_tags() {
+    let c = db();
+    let mut e = remote(1, "DCIM/a.jpg", b"one", false);
+    e.tags = vec![bring_core::api::FileTag {
+        name: "beach".into(),
+        via: bring_core::api::TagVia::Folder,
+    }];
+    apply_index_entry(&c, RING_1, &e).unwrap();
+    let tags = |c: &Connection| -> Vec<(String, String)> {
+        let mut st = c.prepare("SELECT tag, via FROM entry_tags ORDER BY tag").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(tags(&c), [("beach".to_owned(), "folder".to_owned())]);
+    e.tags.clear();
+    e.seq += 1;
+    apply_index_entry(&c, RING_1, &e).unwrap();
+    assert!(tags(&c).is_empty(), "the Ring's tags replace ours");
+    e.tags = vec![bring_core::api::FileTag {
+        name: "x".into(),
+        via: bring_core::api::TagVia::User,
+    }];
+    apply_index_entry(&c, RING_1, &e).unwrap();
+    apply_index_entry(&c, RING_1, &remote(1, "DCIM/a.jpg", b"", true)).unwrap();
+    assert!(tags(&c).is_empty(), "gone with the entry");
+}

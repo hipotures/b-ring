@@ -20,7 +20,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bring_uniffi::{
-    Entry, EntryState, FacetCount, FileQuery, FileSort, FolderSummary, StateCounts,
+    Entry, EntryState, FacetCount, FileQuery, FileSort, FolderSummary, StateCounts, TagVia,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -58,6 +58,62 @@ pub(super) struct BrowseQuery {
     /// Order of the list at the top of a Ring: `added` (default, when the
     /// files reached the Ring) or `newest` (the files' own dates).
     recent: Option<String>,
+    /// Tags the files must have, one per line.
+    tags: Option<String>,
+    /// Tags the files must not have, one per line.
+    not: Option<String>,
+}
+
+/// What the page filters by (also the body of the tag-all requests).
+#[derive(Deserialize, Default, Clone)]
+pub(super) struct Filter {
+    #[serde(default)]
+    pub dir: String,
+    pub state: Option<String>,
+    pub kind: Option<String>,
+    pub ext: Option<String>,
+    pub q: Option<String>,
+    pub tags: Option<String>,
+    pub not: Option<String>,
+}
+
+fn lines(s: Option<&str>) -> Vec<String> {
+    s.unwrap_or("")
+        .lines()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Filter {
+    /// The engine query, and whether it searches (the whole subtree)
+    /// rather than lists one folder.
+    pub fn query(&self, sort: FileSort, offset: u32, limit: u32) -> Result<(FileQuery, bool), ApiError> {
+        let state = parse_state(self.state.as_deref())?;
+        let kind = self.kind.clone().filter(|k| !k.is_empty() && k != "all");
+        let ext = self.ext.clone().filter(|_| kind.is_some());
+        let name = self.q.clone().filter(|s| !s.trim().is_empty());
+        let tags = lines(self.tags.as_deref());
+        let without_tags = lines(self.not.as_deref());
+        let found = kind.is_some() || name.is_some() || !tags.is_empty() || !without_tags.is_empty();
+        Ok((
+            FileQuery {
+                dir: self.dir.trim_matches('/').to_owned(),
+                deep: found,
+                state,
+                kind,
+                ext,
+                name,
+                tags,
+                without_tags,
+                sort,
+                offset,
+                limit,
+            },
+            found,
+        ))
+    }
 }
 
 #[derive(Serialize)]
@@ -79,6 +135,8 @@ pub(super) struct FileDto {
     source: Option<String>,
     /// When it reached the Ring (Unix seconds), if known.
     added: Option<i64>,
+    /// `[name, via]`: via is `user`, `folder`, `rule` or `source`.
+    tags: Vec<(String, &'static str)>,
 }
 
 #[derive(Serialize)]
@@ -123,6 +181,9 @@ pub(super) struct BrowseDto {
     kinds: Vec<(String, u64)>,
     /// Per extension within the type asked for: `[ext, count]`.
     exts: Vec<(String, u64)>,
+    /// Tags of the matches (of the subtree when not searching), most used
+    /// first: `[tag, count]`.
+    tags: Vec<(String, u64)>,
     /// A type, extension or name was asked for: `files` are matches from the
     /// whole subtree and there are no `folders`.
     found: bool,
@@ -152,7 +213,7 @@ fn parse_sort(s: Option<&str>) -> Result<FileSort, ApiError> {
     })
 }
 
-fn pairs(v: Vec<FacetCount>) -> Vec<(String, u64)> {
+pub(super) fn pairs(v: Vec<FacetCount>) -> Vec<(String, u64)> {
     v.into_iter().map(|c| (c.value, c.files)).collect()
 }
 
@@ -164,7 +225,7 @@ fn state_name(s: EntryState) -> &'static str {
     }
 }
 
-fn parse_state(s: Option<&str>) -> Result<Option<EntryState>, ApiError> {
+pub(super) fn parse_state(s: Option<&str>) -> Result<Option<EntryState>, ApiError> {
     Ok(match s {
         None | Some("" | "all") => None,
         Some("local") => Some(EntryState::LocalOnly),
@@ -199,6 +260,19 @@ impl From<Entry> for FileDto {
             last_error: e.last_error,
             source: e.source,
             added: e.added_at,
+            tags: e
+                .tags
+                .into_iter()
+                .map(|t| {
+                    let via = match t.via {
+                        TagVia::User => "user",
+                        TagVia::Folder => "folder",
+                        TagVia::Rule => "rule",
+                        TagVia::Source => "source",
+                    };
+                    (t.name, via)
+                })
+                .collect(),
             ring_path: e.ring_path,
         }
     }
@@ -225,30 +299,24 @@ pub(super) async fn browse(
     let app = web.app.clone();
     blocking(move || {
         let r = app.pick_ring(Some(&ring))?;
-        let state = parse_state(q.state.as_deref())?;
         let sort = parse_sort(q.sort.as_deref())?;
-        let dir = q.dir.trim_matches('/').to_owned();
         let limit = q.limit.unwrap_or(200).clamp(1, MAX_PAGE);
-        let kind = q.kind.filter(|k| !k.is_empty() && k != "all");
-        let ext = q.ext.filter(|_| kind.is_some());
-        let name = q.q.filter(|s| !s.trim().is_empty());
-        let found = kind.is_some() || name.is_some();
-        let query = FileQuery {
-            dir: dir.clone(),
-            deep: found,
-            state,
-            kind,
-            ext,
-            name,
-            sort,
-            offset: q.offset,
-            limit,
+        let filter = Filter {
+            dir: q.dir.clone(),
+            state: q.state.clone(),
+            kind: q.kind.clone(),
+            ext: q.ext.clone(),
+            q: q.q.clone(),
+            tags: q.tags.clone(),
+            not: q.not.clone(),
         };
+        let (query, found) = filter.query(sort, q.offset, limit)?;
+        let (state, dir) = (query.state, query.dir.clone());
         let page = app.moon.find_files_for(r.ring_id.clone(), query.clone())?;
-        // The type counts are always for the whole subtree (the chips search
-        // it); a plain folder page only lists its own files.
-        let (kinds, exts) = if found {
-            (page.kinds, page.exts)
+        // The type and tag counts are always for the whole subtree (the
+        // chips search it); a plain folder page only lists its own files.
+        let (kinds, exts, tags) = if found {
+            (page.kinds, page.exts, page.tags)
         } else {
             let deep = app.moon.find_files_for(
                 r.ring_id.clone(),
@@ -258,7 +326,7 @@ pub(super) async fn browse(
                     ..query.clone()
                 },
             )?;
-            (deep.kinds, deep.exts)
+            (deep.kinds, deep.exts, deep.tags)
         };
         let folders = if found {
             Vec::new()
@@ -302,6 +370,7 @@ pub(super) async fn browse(
             counts: counts.into(),
             kinds: pairs(kinds),
             exts: pairs(exts),
+            tags: pairs(tags),
             found,
             recent,
         }))

@@ -149,6 +149,98 @@ pub struct Entry {
     pub source: Option<String>,
     /// When the file reached the Ring (Unix seconds), if the Ring said.
     pub added_at: Option<i64>,
+    /// Its tags, as the Ring sent them last.
+    pub tags: Vec<EntryTag>,
+}
+
+/// Where a file's tag came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TagVia {
+    /// Given by hand.
+    User,
+    /// From a tagged folder the file is in.
+    Folder,
+    /// From a rule the file matches.
+    Rule,
+    /// From where the file came from (`source/…`).
+    Source,
+}
+
+impl TagVia {
+    fn parse(s: &str) -> Self {
+        match s {
+            "folder" => Self::Folder,
+            "rule" => Self::Rule,
+            "source" => Self::Source,
+            _ => Self::User,
+        }
+    }
+}
+
+/// One tag of an entry.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EntryTag {
+    pub name: String,
+    pub via: TagVia,
+}
+
+/// A tagged folder or a rule of a Ring.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TagRule {
+    pub id: i64,
+    pub tag: String,
+    /// A tagged folder (`dir` and below); else a rule.
+    pub folder: bool,
+    pub dir: String,
+    pub deep: bool,
+    pub kind: Option<String>,
+    pub ext: Option<String>,
+    pub name: Option<String>,
+    /// Files it tags now.
+    pub files: u64,
+}
+
+/// What a tag change did on the Ring.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TagChange {
+    /// Files whose tags changed.
+    pub changed: u64,
+    /// Pass to [`Moon::undo_tags_for`]; `None` when there is nothing to undo.
+    pub batch: Option<i64>,
+    /// The rule a folder tag or rule became.
+    pub rule: Option<i64>,
+    /// Files asked for that are only on this device: they get tags once
+    /// they are on the Ring.
+    pub not_on_ring: u64,
+}
+
+impl TagChange {
+    fn from_api(r: bring_core::api::TagChangeResponse, not_on_ring: u64) -> Self {
+        Self {
+            changed: r.changed,
+            batch: r.batch,
+            rule: r.rule,
+            not_on_ring,
+        }
+    }
+}
+
+/// Tags packed as `tag \x1f via`, joined by `\x1e` (see `query_entries_tail`).
+fn unpack_tags(packed: Option<String>) -> Vec<EntryTag> {
+    let mut tags: Vec<EntryTag> = packed
+        .as_deref()
+        .unwrap_or("")
+        .split('\x1e')
+        .filter_map(|t| {
+            let (name, via) = t.split_once('\x1f')?;
+            Some(EntryTag {
+                name: name.to_owned(),
+                via: TagVia::parse(via),
+            })
+        })
+        .collect();
+    tags.sort_by_cached_key(|t| t.name.to_lowercase());
+    tags
 }
 
 /// A subfolder in a folder listing, with the totals of everything beneath it.
@@ -213,6 +305,10 @@ pub struct FileQuery {
     pub ext: Option<String>,
     /// Words that must all appear in the file name (case-insensitive).
     pub name: Option<String>,
+    /// Tags the files must all have (any case).
+    pub tags: Vec<String>,
+    /// Tags the files must not have.
+    pub without_tags: Vec<String>,
     pub sort: FileSort,
     pub offset: u32,
     pub limit: u32,
@@ -235,6 +331,8 @@ pub struct FoundFiles {
     pub kinds: Vec<FacetCount>,
     /// Matches per extension within the type asked for (empty when none was).
     pub exts: Vec<FacetCount>,
+    /// The tags of the matches, most used first (at most 100).
+    pub tags: Vec<FacetCount>,
 }
 
 /// File counts under a folder (subfolders included) per state.
@@ -452,7 +550,9 @@ impl Moon {
             .collect::<Vec<_>>()
             .join(", ");
         let mut stmt = db.prepare(&format!(
-            "SELECT {cols}, r.ring_id, o.entry_id IS NOT NULL, o.last_error
+            "SELECT {cols}, r.ring_id, o.entry_id IS NOT NULL, o.last_error,
+                    (SELECT group_concat(t.tag || char(31) || t.via, char(30))
+                     FROM entry_tags t WHERE t.entry_id = e.id)
              FROM entries e
              JOIN rings r ON r.id = e.ring_id
              LEFT JOIN outbox o ON o.entry_id = e.id
@@ -478,9 +578,82 @@ impl Moon {
                 last_error: r.get(17)?,
                 source: e.source,
                 added_at: e.added_at,
+                tags: unpack_tags(r.get(18)?),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// `POST /tags/files`, then the same change here at once (the index
+    /// brings the Ring's view of it right after).
+    fn tag_files(
+        &self,
+        ring_id: &str,
+        file_ids: Vec<i64>,
+        tag: String,
+        add: bool,
+        not_on_ring: u64,
+    ) -> Result<TagChange, MoonError> {
+        let tag = bring_core::api::clean_tag(&tag)
+            .ok_or_else(|| MoonError::invalid(format!("not a usable tag name: {tag:?}")))?;
+        if file_ids.is_empty() {
+            return Ok(TagChange {
+                changed: 0,
+                batch: None,
+                rule: None,
+                not_on_ring,
+            });
+        }
+        let s = self.session_for(ring_id)?;
+        let req = bring_core::api::TagFilesRequest {
+            tag: tag.clone(),
+            add,
+            file_ids,
+        };
+        let r: bring_core::api::TagChangeResponse = self.rt.block_on(
+            s.json(s.post("/tags/files").json(&req).timeout(Duration::from_secs(300))),
+        )?;
+        {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(if add {
+                    "INSERT INTO entry_tags (entry_id, tag, via)
+                     SELECT id, ?3, 'user' FROM entries WHERE ring_id = ?1 AND remote_file_id = ?2
+                     ON CONFLICT (entry_id, tag) DO UPDATE SET via = 'user'"
+                } else {
+                    "DELETE FROM entry_tags WHERE tag = ?3 AND entry_id IN
+                       (SELECT id FROM entries WHERE ring_id = ?1 AND remote_file_id = ?2)"
+                })?;
+                for f in &req.file_ids {
+                    stmt.execute(params![s.ring.id, f, tag])?;
+                }
+            }
+            tx.commit()?;
+        }
+        self.after_tag_change(&s);
+        Ok(TagChange::from_api(r, not_on_ring))
+    }
+
+    fn tag_rule_request(
+        &self,
+        ring_id: &str,
+        req: &bring_core::api::TagRuleRequest,
+    ) -> Result<TagChange, MoonError> {
+        let s = self.session_for(ring_id)?;
+        let r: bring_core::api::TagChangeResponse =
+            self.rt.block_on(s.json(s.post("/tags/rules").json(req)))?;
+        self.after_tag_change(&s);
+        Ok(TagChange::from_api(r, 0))
+    }
+
+    /// Fetches the Ring's changes now, unless a sync is running (it will).
+    fn after_tag_change(&self, s: &Session) {
+        let Ok(_w) = self.work.try_lock() else {
+            return;
+        };
+        // Best effort: the next sync fetches it anyway.
+        let _ = self.rt.block_on(self.sync_index_inner(s));
     }
 
     fn probe_ring(&self, ring: &store::RingRow, timeout: Duration) -> Result<bool, MoonError> {
@@ -558,6 +731,14 @@ fn find_condition(
     if !phrases.is_empty() {
         cond.push("e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)".into());
         args.push(Value::Text(phrases.join(" ")));
+    }
+    for t in q.tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        cond.push("e.id IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".into());
+        args.push(Value::Text(t.to_owned()));
+    }
+    for t in q.without_tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        cond.push("e.id NOT IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".into());
+        args.push(Value::Text(t.to_owned()));
     }
     (cond.join(" AND "), args)
 }
@@ -1281,6 +1462,7 @@ impl Moon {
                 total: 0,
                 kinds: Vec::new(),
                 exts: Vec::new(),
+                tags: Vec::new(),
             });
         };
         let facet = |column: &str,
@@ -1340,12 +1522,214 @@ impl Moon {
         } else {
             Vec::new()
         };
+        let tags = {
+            let (c, a) = find_condition(ring.id, &q, true, true);
+            let db = self.db();
+            let mut stmt = db.prepare(&format!(
+                "SELECT t.tag, count(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
+                 WHERE {c} GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 100"
+            ))?;
+            let rows = stmt.query_map(sql_refs(&a).as_slice(), |r| {
+                Ok(FacetCount {
+                    value: r.get(0)?,
+                    files: r.get::<_, i64>(1)?.max(0) as u64,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
         Ok(FoundFiles {
             files,
             total: total.max(0) as u64,
             kinds,
             exts,
+            tags,
         })
+    }
+
+    /// Every tag of `ring_id` with its count of files, by name.
+    pub fn tags_for(&self, ring_id: String) -> Result<Vec<FacetCount>, MoonError> {
+        let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
+            return Ok(Vec::new());
+        };
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT t.tag, count(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
+             WHERE e.ring_id = ?1 AND e.suppressed = 0
+             GROUP BY t.tag ORDER BY t.tag COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([ring.id], |r| {
+            Ok(FacetCount {
+                value: r.get(0)?,
+                files: r.get::<_, i64>(1)?.max(0) as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Gives `tag` to these entries of `ring_id` (or takes it off), as one
+    /// change [`Moon::undo_tags_for`] can take back. Entries only on this
+    /// device are skipped (counted in `not_on_ring`).
+    pub fn tag_entries_for(
+        &self,
+        ring_id: String,
+        entry_ids: Vec<i64>,
+        tag: String,
+        add: bool,
+    ) -> Result<TagChange, MoonError> {
+        let ring = self.ring_row(&ring_id)?;
+        let mut file_ids = Vec::with_capacity(entry_ids.len());
+        let mut local = 0;
+        {
+            let db = self.db();
+            let mut stmt = db.prepare_cached(
+                "SELECT remote_file_id FROM entries WHERE id = ?1 AND ring_id = ?2",
+            )?;
+            for id in &entry_ids {
+                match stmt
+                    .query_row(params![id, ring.id], |r| r.get::<_, Option<i64>>(0))
+                    .map(Some)
+                    .or_else(|e| match e {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        e => Err(e),
+                    })?
+                {
+                    Some(Some(f)) => file_ids.push(f),
+                    Some(None) => local += 1,
+                    None => {}
+                }
+            }
+        }
+        self.tag_files(&ring_id, file_ids, tag, add, local)
+    }
+
+    /// Gives `tag` to every file `q` finds (all of them, not one page), or
+    /// takes it off them, as one change that can be undone.
+    pub fn tag_found_for(
+        &self,
+        ring_id: String,
+        q: FileQuery,
+        tag: String,
+        add: bool,
+    ) -> Result<TagChange, MoonError> {
+        let ring = self.ring_row(&ring_id)?;
+        let (cond, args) = find_condition(ring.id, &q, true, true);
+        let (file_ids, local) = {
+            let db = self.db();
+            let mut stmt = db.prepare(&format!("SELECT e.remote_file_id FROM entries e WHERE {cond}"))?;
+            let mut ids = Vec::new();
+            let mut local = 0u64;
+            for f in stmt.query_map(sql_refs(&args).as_slice(), |r| r.get::<_, Option<i64>>(0))? {
+                match f? {
+                    Some(f) => ids.push(f),
+                    None => local += 1,
+                }
+            }
+            (ids, local)
+        };
+        self.tag_files(&ring_id, file_ids, tag, add, local)
+    }
+
+    /// Tags a Ring folder: every file in it and below, now and later.
+    pub fn tag_folder_for(
+        &self,
+        ring_id: String,
+        dir: String,
+        tag: String,
+    ) -> Result<TagChange, MoonError> {
+        let req = bring_core::api::TagRuleRequest {
+            tag,
+            folder: true,
+            matches: bring_core::api::TagMatch {
+                dir,
+                deep: true,
+                ..Default::default()
+            },
+        };
+        self.tag_rule_request(&ring_id, &req)
+    }
+
+    /// Turns what `q` looks for into a rule: every file that matches, now
+    /// and later, gets `tag`. Only the folder, type, extension and one piece
+    /// of the name can make a rule.
+    pub fn tag_rule_for(
+        &self,
+        ring_id: String,
+        q: FileQuery,
+        tag: String,
+    ) -> Result<TagChange, MoonError> {
+        if q.state.is_some() || !q.tags.is_empty() || !q.without_tags.is_empty() {
+            return Err(MoonError::invalid(
+                "a rule can look only at the folder, the type, the extension and the name",
+            ));
+        }
+        let name = q.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        if name.is_some_and(|n| n.split_whitespace().count() > 1) {
+            return Err(MoonError::invalid("a rule can look for one word of the name"));
+        }
+        let req = bring_core::api::TagRuleRequest {
+            tag,
+            folder: false,
+            matches: bring_core::api::TagMatch {
+                dir: q.dir,
+                deep: q.deep,
+                kind: q.kind,
+                ext: q.ext,
+                name: name.map(str::to_owned),
+            },
+        };
+        self.tag_rule_request(&ring_id, &req)
+    }
+
+    /// Tagged folders and rules of `ring_id`.
+    pub fn tag_rules_for(&self, ring_id: String) -> Result<Vec<TagRule>, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        let rules: Vec<bring_core::api::TagRuleInfo> =
+            self.rt.block_on(s.json(s.get("/tags/rules")))?;
+        Ok(rules
+            .into_iter()
+            .map(|r| TagRule {
+                id: r.id,
+                tag: r.tag,
+                folder: r.via == bring_core::api::TagVia::Folder,
+                dir: r.matches.dir,
+                deep: r.matches.deep,
+                kind: r.matches.kind,
+                ext: r.matches.ext,
+                name: r.matches.name,
+                files: r.files,
+            })
+            .collect())
+    }
+
+    /// Removes a tagged folder or a rule.
+    pub fn delete_tag_rule_for(&self, ring_id: String, id: i64) -> Result<TagChange, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        let r: bring_core::api::TagChangeResponse = self
+            .rt
+            .block_on(s.json(s.http_delete(&format!("/tags/rules/{id}"))))?;
+        self.after_tag_change(&s);
+        Ok(TagChange::from_api(r, 0))
+    }
+
+    /// Takes back a change made by [`Moon::tag_entries_for`] or
+    /// [`Moon::tag_found_for`].
+    pub fn undo_tags_for(&self, ring_id: String, batch: i64) -> Result<TagChange, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        let r: bring_core::api::TagChangeResponse = self
+            .rt
+            .block_on(s.json(s.post(&format!("/tags/batches/{batch}/undo"))))?;
+        self.after_tag_change(&s);
+        Ok(TagChange::from_api(r, 0))
+    }
+
+    /// Deletes a tag: off every file of `ring_id`, with its folders and rules.
+    pub fn delete_tag_for(&self, ring_id: String, tag: String) -> Result<TagChange, MoonError> {
+        let s = self.session_for(&ring_id)?;
+        let req = bring_core::api::TagDeleteRequest { tag };
+        let r: bring_core::api::TagChangeResponse =
+            self.rt.block_on(s.json(s.post("/tags/delete").json(&req)))?;
+        self.after_tag_change(&s);
+        Ok(TagChange::from_api(r, 0))
     }
 
     /// File counts per state under `dir` of `ring_id`, subfolders included.
@@ -1751,6 +2135,8 @@ mod browse_tests {
             kind: None,
             ext: None,
             name: None,
+            tags: Vec::new(),
+            without_tags: Vec::new(),
             sort: FileSort::Newest,
             offset: 0,
             limit: 50,
@@ -1817,6 +2203,54 @@ mod browse_tests {
             paths(&m.find_files_for(rid, s).unwrap()),
             ["DCIM/a.jpg", "DCIM/b.jpg", "DCIM/clip.mov"]
         );
+    }
+
+    #[test]
+    fn find_filters_by_tags_and_entries_carry_them() {
+        let (_d, m, rid) = moon_with_files();
+        {
+            let db = m.db();
+            db.execute_batch(
+                "INSERT INTO entries (id, ring_id, ring_path, size, mtime_ns, state)
+                 VALUES (30, 1, 'T/a.jpg', 1, 3, 'synced'),
+                        (31, 1, 'T/b.jpg', 1, 2, 'synced'),
+                        (32, 1, 'T/c.jpg', 1, 1, 'synced');
+                 INSERT INTO entry_tags (entry_id, tag, via) VALUES
+                   (30, 'beach', 'user'), (30, 'people/Anna', 'folder'),
+                   (31, 'beach', 'rule'), (32, 'people/Anna', 'user');",
+            )
+            .unwrap();
+        }
+        let q = |tags: &[&str], without: &[&str]| FileQuery {
+            dir: "T".into(),
+            deep: true,
+            state: None,
+            kind: None,
+            ext: None,
+            name: None,
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            without_tags: without.iter().map(|t| (*t).to_owned()).collect(),
+            sort: FileSort::Newest,
+            offset: 0,
+            limit: 50,
+        };
+        let names = |r: FoundFiles| r.files.into_iter().map(|e| e.ring_path).collect::<Vec<_>>();
+        assert_eq!(names(m.find_files_for(rid.clone(), q(&["BEACH"], &[])).unwrap()), ["T/a.jpg", "T/b.jpg"]);
+        assert_eq!(names(m.find_files_for(rid.clone(), q(&["beach", "people/anna"], &[])).unwrap()), ["T/a.jpg"]);
+        assert_eq!(names(m.find_files_for(rid.clone(), q(&[], &["beach"])).unwrap()), ["T/c.jpg"]);
+        let all = m.find_files_for(rid.clone(), q(&[], &[])).unwrap();
+        assert_eq!(
+            all.tags.iter().map(|c| (c.value.as_str(), c.files)).collect::<Vec<_>>(),
+            [("beach", 2), ("people/Anna", 2)]
+        );
+        assert_eq!(
+            all.files[0].tags,
+            [
+                EntryTag { name: "beach".into(), via: TagVia::User },
+                EntryTag { name: "people/Anna".into(), via: TagVia::Folder },
+            ]
+        );
+        assert_eq!(m.tags_for(rid).unwrap().len(), 2);
     }
 
     #[test]

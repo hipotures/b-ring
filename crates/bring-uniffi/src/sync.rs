@@ -540,6 +540,24 @@ pub(crate) fn xattr_source(_path: &Path) -> Option<String> {
     None
 }
 
+/// Replaces an entry's tags with the ones its Ring sent.
+fn set_entry_tags(
+    c: &Connection,
+    entry_id: i64,
+    tags: &[bring_core::api::FileTag],
+) -> Result<(), MoonError> {
+    c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [entry_id])?;
+    if !tags.is_empty() {
+        let mut ins = c.prepare_cached(
+            "INSERT OR REPLACE INTO entry_tags (entry_id, tag, via) VALUES (?1, ?2, ?3)",
+        )?;
+        for t in tags {
+            ins.execute(params![entry_id, t.name, t.via.as_str()])?;
+        }
+    }
+    Ok(())
+}
+
 /// Applies one index entry from a Ring. True when it brings a file this
 /// device did not know (or new content for a remote-only one).
 pub(crate) fn apply_index_entry(
@@ -566,6 +584,7 @@ pub(crate) fn apply_index_entry(
                      WHERE id = ?1",
                     [r.id],
                 )?;
+                c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [r.id])?;
             }
             FileState::LocalOnly => {}
         }
@@ -586,6 +605,7 @@ pub(crate) fn apply_index_entry(
                     e.source, e.added_at
                 ],
             )?;
+            set_entry_tags(c, c.last_insert_rowid(), &e.tags)?;
         }
         Some(r) => match r.state {
             FileState::RemoteOnly => {
@@ -599,6 +619,7 @@ pub(crate) fn apply_index_entry(
                         e.added_at
                     ],
                 )?;
+                set_entry_tags(c, r.id, &e.tags)?;
             }
             FileState::Synced if e.blake3.is_none() || e.blake3 == r.blake3 => {
                 c.execute(
@@ -608,6 +629,7 @@ pub(crate) fn apply_index_entry(
                      WHERE id = ?4",
                     params![e.id, e.mime, e.thumb, r.id, e.source, e.added_at],
                 )?;
+                set_entry_tags(c, r.id, &e.tags)?;
             }
             // The desktop replaced the version we have: same as a Ring-side
             // delete of our version (§5.1). Ours stays local, not re-uploaded.
@@ -618,6 +640,7 @@ pub(crate) fn apply_index_entry(
                      WHERE id = ?1",
                     [r.id],
                 )?;
+                c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [r.id])?;
             }
             // A pending upload owns this path; its ACK resolves the clash
             // (conflict name + cursor rewind).

@@ -33,6 +33,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0008_added.sql"),
     include_str!("moon/0009_added_at.sql"),
     include_str!("moon/0010_ring_mounts.sql"),
+    include_str!("moon/0011_tags.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -202,6 +203,7 @@ mod tests {
                 "entries_fts_data",
                 "entries_fts_docsize",
                 "entries_fts_idx",
+                "entry_tags",
                 "outbox",
                 "ring_mounts",
                 "rings",

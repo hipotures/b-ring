@@ -35,6 +35,7 @@ use crate::dirs;
 
 mod files;
 mod media;
+mod tags;
 
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -119,6 +120,17 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/files/{id}/zoom/{level}/{x}/{y}", get(files::zoom_tile))
         .route("/api/rings/{ring}/zoom", delete(files::zoom_close))
         .route("/api/rings/{ring}/libraries", get(files::libraries))
+        .route("/api/rings/{ring}/tags", get(tags::list))
+        .route("/api/rings/{ring}/tags/rules", get(tags::rules))
+        .route("/api/rings/{ring}/tags/rules/{id}", delete(tags::delete_rule))
+        .route(
+            "/api/rings/{ring}/tags/files",
+            post(tags::files).layer(axum::extract::DefaultBodyLimit::max(16 << 20)),
+        )
+        .route("/api/rings/{ring}/tags/found", post(tags::found))
+        .route("/api/rings/{ring}/tags/folder", post(tags::folder))
+        .route("/api/rings/{ring}/tags/undo", post(tags::undo))
+        .route("/api/rings/{ring}/tags/delete", post(tags::delete))
         .route("/api/rings/{ring}/files/{id}/content", get(files::content))
         .route("/api/rings/{ring}/files/{id}/media", get(media::media))
         .route("/api/rings/{ring}/files/{id}/timing", get(timing))
