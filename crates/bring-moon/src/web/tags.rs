@@ -186,6 +186,25 @@ pub(super) async fn delete_rule(
     .await
 }
 
+/// The folders in the Ring's Trash, whole.
+pub(super) async fn trashed_folders(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+) -> ApiResult<Vec<RuleDto>> {
+    let app = web.app.clone();
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        Ok(Json(
+            app.moon
+                .trashed_folders_for(r.ring_id)?
+                .into_iter()
+                .map(RuleDto::from)
+                .collect(),
+        ))
+    })
+    .await
+}
+
 #[derive(Deserialize)]
 pub(super) struct UndoReq {
     batch: i64,

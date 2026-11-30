@@ -124,6 +124,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/libraries", get(files::libraries))
         .route("/api/rings/{ring}/tags", get(tags::list))
         .route("/api/rings/{ring}/tags/rules", get(tags::rules))
+        .route("/api/rings/{ring}/trash/folders", get(tags::trashed_folders))
         .route("/api/rings/{ring}/tags/rules/{id}", delete(tags::delete_rule))
         .route(
             "/api/rings/{ring}/tags/files",

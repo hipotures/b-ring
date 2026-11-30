@@ -627,7 +627,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Something just done that can be undone for a few seconds (the Trash). */
-    data class UndoOffer(val text: String, val ringId: String, val batch: Long?)
+    /** [batch] undoes the files' change; [back] what folders did (they are rules, not batches). */
+    data class UndoOffer(val text: String, val ringId: String, val batch: Long?, val back: (() -> Unit)? = null)
 
     private val _undo = MutableStateFlow<UndoOffer?>(null)
     val undo: StateFlow<UndoOffer?> = _undo.asStateFlow()
@@ -663,15 +664,61 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 sort = FileSort.NEWEST, offset = 0u, limit = n.toUInt(),
             )).files
             val r = bring.moon.tagEntriesFor(id, all.map { it.id }, TRASH_TAG, false)
-            UndoOffer("Restored ${r.changed} ${if (r.changed == 1uL) "file" else "files"}", id, r.batch)
+            val folders = runCatching { bring.moon.trashedFoldersFor(id) }.getOrDefault(emptyList())
+            folders.forEach { bring.moon.deleteTagRuleFor(id, it.id) }
+            UndoOffer("Restored ${itemsCount(all.size, folders.size)}", id, r.batch,
+                back = { folders.forEach { bring.moon.trashFolderFor(id, it.dir) } }.takeIf { folders.isNotEmpty() })
         }
     }
 
     fun undo(offer: UndoOffer) {
         _undo.compareAndSet(offer, null)
-        val batch = offer.batch ?: return
-        tagCall { bring.moon.undoTagsFor(offer.ringId, batch); "Undone" }
+        if (offer.batch == null && offer.back == null) return
+        tagCall {
+            offer.batch?.let { bring.moon.undoTagsFor(offer.ringId, it) }
+            offer.back?.invoke()
+            "Undone"
+        }
     }
+
+    /**
+     * Files and whole folders ([dirs], Ring paths) into the Trash: a folder with all in it,
+     * also what comes into it later. One Undo for both.
+     */
+    fun trashItems(files: List<Entry>, dirs: List<String>, then: () -> Unit = {}) {
+        if (isDemo() || (files.isEmpty() && dirs.isEmpty())) return
+        val id = activeRingId() ?: return
+        trashCall(id, then) {
+            val batch = files.takeIf { it.isNotEmpty() }
+                ?.let { bring.moon.tagEntriesFor(id, it.map { e -> e.id }, TRASH_TAG, true).batch }
+            val rules = dirs.mapNotNull { bring.moon.trashFolderFor(id, it).rule }
+            UndoOffer("Moved to the Trash: ${items(files.size, dirs.size, files.singleOrNull()?.ringPath ?: dirs.singleOrNull())}", id, batch,
+                back = { rules.forEach { bring.moon.deleteTagRuleFor(id, it) } }.takeIf { rules.isNotEmpty() })
+        }
+    }
+
+    /** Files and folders ([folders], from [trashedFolders]) out of the Trash. */
+    fun restoreItems(files: List<Entry>, folders: List<TagRule>, then: () -> Unit = {}) {
+        if (isDemo() || (files.isEmpty() && folders.isEmpty())) return
+        val id = activeRingId() ?: return
+        trashCall(id, then) {
+            val batch = files.takeIf { it.isNotEmpty() }
+                ?.let { bring.moon.tagEntriesFor(id, it.map { e -> e.id }, TRASH_TAG, false).batch }
+            folders.forEach { bring.moon.deleteTagRuleFor(id, it.id) }
+            UndoOffer("Restored: ${items(files.size, folders.size, files.singleOrNull()?.ringPath ?: folders.singleOrNull()?.dir)}", id, batch,
+                back = { folders.forEach { bring.moon.trashFolderFor(id, it.dir) } }.takeIf { folders.isNotEmpty() })
+        }
+    }
+
+    /** The active Ring's folders in the Trash; null when the Ring cannot say (offline). */
+    suspend fun trashedFolders(): List<TagRule>? = withContext(Dispatchers.IO) {
+        val id = activeRingId() ?: return@withContext null
+        if (isDemo()) return@withContext emptyList()
+        runCatching { bring.moon.trashedFoldersFor(id) }.getOrNull()
+    }
+
+    private fun items(files: Int, folders: Int, only: String?): String =
+        if (files + folders == 1 && only != null) only.substringAfterLast('/') else itemsCount(files, folders)
 
     private fun trashCall(ringId: String, then: () -> Unit, call: () -> UndoOffer) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -852,3 +899,9 @@ private const val TAG = "bring"
 
 /** The Ring's one Trash tag (its kind makes it the Trash). */
 const val TRASH_TAG = "Trash"
+
+/** "3 files", "1 folder and 2 files". */
+fun itemsCount(files: Int, folders: Int): String = listOfNotNull(
+    folders.takeIf { it > 0 }?.let { "$it ${if (it == 1) "folder" else "folders"}" },
+    files.takeIf { it > 0 || folders == 0 }?.let { "$it ${if (it == 1) "file" else "files"}" },
+).joinToString(" and ")

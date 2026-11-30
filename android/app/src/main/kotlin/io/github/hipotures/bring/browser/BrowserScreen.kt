@@ -73,6 +73,7 @@ import io.github.hipotures.bring.ui.TagDialog
 import io.github.hipotures.bring.ui.TagGlyph
 import themechanics.compose.tmHardShadow
 import io.github.hipotures.bring.ffi.TagRule
+import io.github.hipotures.bring.itemsCount
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.produceState
 import themechanics.compose.Tm
@@ -132,9 +133,13 @@ fun BrowserScreen(
     /** The Ring's Trash instead of [dir]. */
     trash: Boolean = false,
     onTrashView: (Boolean) -> Unit = {},
-    /** Files into the Trash (true) or out of it; the callback runs when it is done. */
-    onTrash: (files: List<Entry>, add: Boolean, done: () -> Unit) -> Unit = { _, _, _ -> },
+    /** Files and whole folders (Ring paths) into the Trash; the callback runs when it is done. */
+    onTrash: (files: List<Entry>, dirs: List<String>, done: () -> Unit) -> Unit = { _, _, _ -> },
+    /** Files and folders out of the Trash. */
+    onRestore: (files: List<Entry>, folders: List<TagRule>, done: () -> Unit) -> Unit = { _, _, _ -> },
     onRestoreAll: () -> Unit = {},
+    /** The folders in the Trash, whole; null when the Ring cannot say. */
+    trashedFolders: suspend () -> List<TagRule>? = { emptyList() },
 ) {
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
     // Files that match these tags in this folder and below, instead of the folder's own list.
@@ -157,10 +162,14 @@ fun BrowserScreen(
     val state = if (trash) null else filter.state
     var limit by rememberSaveable(dir, filter, tagsSaved, trash) { mutableIntStateOf(PAGE) }
     LaunchedEffect(dir, state, limit, tags, trash) { onShow(dir, state, limit, tags, trash) }
-    var trashing by remember { mutableStateOf<List<Entry>?>(null) }
-    fun toTrash(files: List<Entry>, then: () -> Unit) {
-        if (files.isEmpty()) return
-        if (prefs.asksBeforeTrash(files.size)) trashing = files else onTrash(files, true, then)
+    var trashing by remember { mutableStateOf<Pair<List<Entry>, List<String>>?>(null) }
+    fun toTrash(files: List<Entry>, dirs: List<String>, then: () -> Unit) {
+        if (files.isEmpty() && dirs.isEmpty()) return
+        if (prefs.asksBeforeTrash(files.size + dirs.size)) trashing = files to dirs else onTrash(files, dirs, then)
+    }
+    // In the Trash: its folders, whole, above its files (reloaded with them).
+    val binFolders by produceState<List<TagRule>?>(emptyList(), trash, browse) {
+        value = if (trash) trashedFolders() else emptyList()
     }
     val allTags = browse?.tags.orEmpty()
     var tagging by remember { mutableStateOf(false) }
@@ -183,15 +192,23 @@ fun BrowserScreen(
                 browse.files.map { DirRow.File(it, it.ringPath.substringAfterLast('/')) }
         }
     }
-    // Long-press starts selecting; a tap then toggles instead of opening.
+    // Long-press starts selecting (files and folders); a tap then toggles instead of opening.
     var selected by remember(dir, trash) { mutableStateOf(emptySet<Long>()) }
+    var selectedDirs by remember(dir, trash) { mutableStateOf(emptySet<String>()) }
     val picked = remember(files, selected) { files.filter { it.id in selected } }
-    val selecting = picked.isNotEmpty()
+    val selecting = picked.isNotEmpty() || selectedDirs.isNotEmpty()
     var confirm by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
-    BackHandler(enabled = selecting) { selected = emptySet() }
+    fun clearSelection() {
+        selected = emptySet()
+        selectedDirs = emptySet()
+    }
+    BackHandler(enabled = selecting) { clearSelection() }
     fun toggle(e: Entry) {
         selected = if (e.id in selected) selected - e.id else selected + e.id
+    }
+    fun toggleDir(path: String) {
+        selectedDirs = if (path in selectedDirs) selectedDirs - path else selectedDirs + path
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -258,7 +275,7 @@ fun BrowserScreen(
         item {
             if (trash) {
                 TrashBar(
-                    count = browse?.total?.takeIf { ready },
+                    count = browse?.total?.takeIf { ready }?.let { it.toLong() + (binFolders?.size ?: 0) },
                     onBack = { onTrashView(false) },
                     onRestoreAll = onRestoreAll,
                 )
@@ -281,12 +298,37 @@ fun BrowserScreen(
                 RowDivider()
             }
         }
-        if (rows.isEmpty()) {
+        if (trash) {
+            if (binFolders == null) {
+                item {
+                    Text(
+                        "Folders in the Trash: the Ring is not reachable.",
+                        style = Tm.text.numeric,
+                        color = Tm.colors.text2,
+                        modifier = Modifier.padding(horizontal = TmDimens.regionPad, vertical = TmDimens.space2),
+                    )
+                    RowDivider()
+                }
+            }
+            items(binFolders.orEmpty(), key = { "t:${it.id}" }) { r ->
+                FolderRow(
+                    DirRow.Folder(r.dir.substringAfterLast('/'), r.dir, r.files.toInt(), 0L, false),
+                    location = parentOf(r.dir).ifEmpty { ringName },
+                    selected = r.dir in selectedDirs,
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        toggleDir(r.dir)
+                    },
+                ) { toggleDir(r.dir) }
+                RowDivider()
+            }
+        }
+        if (rows.isEmpty() && !(trash && !binFolders.isNullOrEmpty())) {
             item {
                 Text(
                     when {
                         !ready -> "Loading…"
-                        trash -> "The Trash is empty."
+                        trash && binFolders.isNullOrEmpty() -> "The Trash is empty."
                         !tags.isEmpty -> "No files ${describe(tags)} here or below."
                         filter.state != null -> "No ${filter.label.lowercase()} files in this folder."
                         dir.isNotEmpty() -> "This folder is empty. Files added here will sync automatically."
@@ -306,7 +348,15 @@ fun BrowserScreen(
             }
         }) { row ->
             when (row) {
-                is DirRow.Folder -> FolderRow(row) { onDir(row.path) }
+                is DirRow.Folder -> FolderRow(
+                    row,
+                    selected = row.path in selectedDirs,
+                    // A folder goes to the Trash whole; only one the Ring holds.
+                    onLongClick = if (showTrash && row.files > 0) ({
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        toggleDir(row.path)
+                    }) else null,
+                ) { if (selecting) { if (showTrash && row.files > 0) toggleDir(row.path) } else onDir(row.path) }
                 is DirRow.File -> FileRow(
                     row.item,
                     row.name,
@@ -333,8 +383,12 @@ fun BrowserScreen(
     if (selecting) {
         SelectionBar(
             picked = picked,
-            onClear = { selected = emptySet() },
-            onAll = { selected = rows.filterIsInstance<DirRow.File<Entry>>().map { it.item.id }.toSet() },
+            folders = selectedDirs.size,
+            onClear = { clearSelection() },
+            onAll = {
+                selected = rows.filterIsInstance<DirRow.File<Entry>>().map { it.item.id }.toSet()
+                if (trash) selectedDirs = binFolders.orEmpty().map { it.dir }.toSet()
+            },
             onFree = { confirm = true },
             onTag = { tagging = true },
             showTags = showTags,
@@ -342,7 +396,11 @@ fun BrowserScreen(
             trash = trash,
             onTrash = { add ->
                 val onRing = picked.filter { it.remoteFileId != null }
-                if (add) toTrash(onRing) { selected = emptySet() } else onTrash(onRing, false) { selected = emptySet() }
+                if (add) {
+                    toTrash(onRing, selectedDirs.toList()) { clearSelection() }
+                } else {
+                    onRestore(onRing, binFolders.orEmpty().filter { it.dir in selectedDirs }) { clearSelection() }
+                }
             },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -355,7 +413,7 @@ fun BrowserScreen(
             known = allTags.map { it.value },
             onTag = { t ->
                 tagging = false
-                onTagFiles(picked, t, true) { selected = emptySet() }
+                onTagFiles(picked, t, true) { clearSelection() }
             },
             onDismiss = { tagging = false },
         )
@@ -377,14 +435,14 @@ fun BrowserScreen(
         )
     }
 
-    trashing?.let { list ->
+    trashing?.let { (list, dirs) ->
         ConfirmDialog(
-            title = "Move ${files(list.size)} to the Trash?",
+            title = "Move ${itemsCount(list.size, dirs.size)} to the Trash?",
             text = null,
             action = "Move to Trash",
             onConfirm = {
                 trashing = null
-                onTrash(list, true) { selected = emptySet() }
+                onTrash(list, dirs) { clearSelection() }
             },
             onDismiss = { trashing = null },
         )
@@ -401,7 +459,7 @@ fun BrowserScreen(
             onConfirm = {
                 confirm = false
                 onFreeLocal(synced)
-                selected = emptySet()
+                clearSelection()
             },
             onDismiss = { confirm = false },
         )
@@ -426,6 +484,8 @@ private fun files(n: Int) = "$n ${if (n == 1) "file" else "files"}"
 @Composable
 private fun SelectionBar(
     picked: List<Entry>,
+    /** Folders picked: they only go to the Trash (or out of it), whole. */
+    folders: Int,
     onClear: () -> Unit,
     onAll: () -> Unit,
     onFree: () -> Unit,
@@ -447,7 +507,7 @@ private fun SelectionBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ActionIcon(Icons.Outlined.Close, "Clear selection", onClear)
                 Text(
-                    "${picked.size} selected · ${formatBytes(picked.sumOf { it.size })}",
+                    if (folders > 0) "${itemsCount(picked.size, folders)} selected" else "${picked.size} selected · ${formatBytes(picked.sumOf { it.size })}",
                     style = Tm.text.numeric,
                     color = c.text,
                     maxLines = 1,
@@ -461,17 +521,17 @@ private fun SelectionBar(
             Row(horizontalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
                 val wide = Modifier.weight(1f)
                 if (trash) {
-                    SharpButton("Restore (${picked.size})", onClick = { onTrash(false) }, modifier = wide)
+                    SharpButton("Restore (${picked.size + folders})", onClick = { onTrash(false) }, modifier = wide)
                     return@Row
                 }
-                if (showTags && onRing > 0) SharpButton("Tag… ($onRing)", onClick = onTag, modifier = wide)
-                if (showTrash && onRing > 0) {
-                    SharpButton("Trash ($onRing)", onClick = { onTrash(true) }, danger = true, modifier = wide)
+                if (showTags && onRing > 0 && folders == 0) SharpButton("Tag… ($onRing)", onClick = onTag, modifier = wide)
+                if (showTrash && onRing + folders > 0) {
+                    SharpButton("Trash (${onRing + folders})", onClick = { onTrash(true) }, danger = true, modifier = wide)
                 }
-                if (freeable > 0) {
+                if (freeable > 0 && folders == 0) {
                     SharpButton("Free up ($freeable)", onClick = onFree, danger = true, modifier = wide)
                 }
-                if (onRing == 0 && freeable == 0) {
+                if (onRing == 0 && freeable == 0 && folders == 0) {
                     Text(
                         "These are only on this phone: they can be tagged or trashed once on the Ring.",
                         style = MaterialTheme.typography.bodySmall,
@@ -593,11 +653,20 @@ private fun RecordRow(
 }
 
 @Composable
-private fun FolderRow(row: DirRow.Folder, onClick: () -> Unit) {
+private fun FolderRow(
+    row: DirRow.Folder,
+    /** Where it is, shown in the Trash. */
+    location: String? = null,
+    selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     RecordRow(
         onClick,
+        onLongClick = onLongClick,
+        selected = selected,
         leading = {
-            MediaSquare {
+            MediaSquare(selected) {
                 Icon(
                     if (row.library) FullFolderGlyph else FolderGlyph,
                     null,
@@ -610,13 +679,20 @@ private fun FolderRow(row: DirRow.Folder, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TmDimens.space0_5)) {
                 Name(row.name)
+                if (location != null) {
+                    Text("in $location", style = Tm.text.code, color = Tm.colors.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Text(
-                    if (row.files == 0) "0 files" else "${files(row.files)} · ${formatBytes(row.bytes)}",
+                    when {
+                        location != null -> files(row.files)
+                        row.files == 0 -> "0 files"
+                        else -> "${files(row.files)} · ${formatBytes(row.bytes)}"
+                    },
                     style = Tm.text.numeric,
                     color = Tm.colors.text2,
                 )
             }
-            Icon(
+            if (location == null) Icon(
                 Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                 null,
                 Modifier.size(TmDimens.iconLg),

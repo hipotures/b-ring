@@ -232,8 +232,10 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         showTrash = active.showTrash,
                         trash = inTrash,
                         onTrashView = { inTrash = it },
-                        onTrash = vm::trashFiles,
+                        onTrash = vm::trashItems,
+                        onRestore = vm::restoreItems,
                         onRestoreAll = { vm.restoreAll() },
+                        trashedFolders = vm::trashedFolders,
                     )
                     if (pickingFolder) {
                         FolderPicker(

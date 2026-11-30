@@ -1159,6 +1159,7 @@ const STATE_MARK = { local: "pending", synced: "complete", remote: "none" };
 
 /* A folder of a Ring, or (`inTrash`) the files in its Trash, from all of it. */
 function filesView(ringId, dir, open = null, show = null, inTrash = false) {
+  let binFolders = [];
   let root;
   let data = null;
   let files = [];
@@ -1218,7 +1219,10 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     if (recentBy !== "added") q.set("recent", recentBy);
     if (inTrash) q.set("trash", "true");
     try {
+      // The Trash: its folders, whole, above its files (null: the Ring cannot say).
+      const bin = inTrash && !more ? api("GET", `/api/rings/${ringId}/trash/folders`).catch(() => null) : null;
       const d = await api("GET", `/api/rings/${ringId}/browse?${q}`);
+      if (bin) binFolders = await bin;
       if (my !== seq) return;
       data = d;
       learnTagColors(d.tag_colors);
@@ -1353,9 +1357,19 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         ? `<ul class="bm-tiles">${files.map((f, i) => tile(f, i)).join("")}</ul>`
         : `<ul class="tm-list bm-filelist">${files.map((f, i) => fileRow(f, i)).join("")}</ul>`;
     }
-    const empty = inTrash && !files.length && !kindSel && !words && !tagsIn.size && !tagsOut.size
+    const bin = !inTrash ? ""
+      : binFolders === null
+      ? `<p class="tm-meta bm-section-meta">Folders in the Trash: the Ring is not reachable.</p>`
+      : binFolders.length
+      ? `<ul class="tm-list bm-tree">${binFolders.map((f) => `<li><div class="tm-row bm-tree__row">
+          ${icon("folder")}<span class="tm-truncate bm-tree__name">${esc(f.dir.split("/").pop())}</span>
+          <span class="tm-meta tm-truncate">in ${esc(f.dir.includes("/") ? f.dir.slice(0, f.dir.lastIndexOf("/")) : r?.name || "")} · ${plural(f.files, "file", "files")}</span>
+          <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="restore-folder" data-rule="${f.id}" data-dir="${esc(f.dir)}">Restore</button></div></li>`).join("")}</ul>`
+      : "";
+    const empty = inTrash && !files.length && !binFolders?.length && !kindSel && !words && !tagsIn.size && !tagsOut.size
       ? `<div class="tm-state"><div class="tm-state__icon">${icon("trash")}</div><h2 class="tm-state__title">The Trash is empty</h2>
           <p class="tm-state__body">Files moved to the Trash show up here, with the folder each is in.</p></div>`
+      : inTrash && binFolders?.length && !files.length ? ""
       : !data.folders.length && !files.length && found
       ? `<div class="tm-state"><div class="tm-state__icon">${icon("search")}</div><h2 class="tm-state__title">No matching files</h2>
           <p class="tm-state__body">Nothing ${dir ? "in this folder or below it" : "on this Ring"} matches${words ? ` “${esc(words)}”` : ""}${kindSel ? ` among ${esc(kindLabel(kindSel).toLowerCase())}` : ""}.</p>
@@ -1384,7 +1398,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
           </fieldset></div>
           <div class="tm-panel"><div class="tm-panel__body tm-panel__body--flush"><ul class="tm-list bm-recentlist">${data.recent.map(recentRow).join("")}</ul></div></div></section>`
       : "";
-    $("#fv-body", root).innerHTML = `${folders ? `<section class="tm-panel" aria-label="Folders"><div class="tm-panel__body tm-panel__body--flush">${folders}</div></section>` : ""}${recent}${fileHead}${list}${more}${empty}`;
+    $("#fv-body", root).innerHTML = `${bin ? `<section class="tm-panel" aria-label="Folders in the Trash"><div class="tm-panel__body tm-panel__body--flush">${bin}</div></section>` : ""}${folders ? `<section class="tm-panel" aria-label="Folders"><div class="tm-panel__body tm-panel__body--flush">${folders}</div></section>` : ""}${recent}${fileHead}${list}${more}${empty}`;
     watchMore();
   }
 
@@ -1686,6 +1700,13 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         if (b.dataset.act === "folder-tags") return folderTags();
         if (b.dataset.act === "trash-all") return trashAll(true);
         if (b.dataset.act === "restore-all") return trashAll(false);
+        if (b.dataset.act === "restore-folder") {
+          b.disabled = true;
+          return api("DELETE", `/api/rings/${ringId}/tags/rules/${b.dataset.rule}`)
+            .then(() => toast({ tone: "success", title: `Restored: ${b.dataset.dir.split("/").pop()}` }))
+            .catch((err) => toast({ tone: "danger", title: "Not restored", body: err.message }))
+            .finally(() => load());
+        }
         if (b.dataset.act === "clear") {
           kindSel = ""; extSel = null; words = ""; tagsIn.clear(); tagsOut.clear();
           const box = $("#fv-q", root); if (box) box.value = "";
