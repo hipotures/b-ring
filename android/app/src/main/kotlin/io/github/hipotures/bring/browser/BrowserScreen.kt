@@ -124,6 +124,8 @@ fun BrowserScreen(
     onTagFiles: (files: List<Entry>, tag: String, add: Boolean, done: () -> Unit) -> Unit = { _, _, _, _ -> },
     /** Tag a Ring folder (it and everything below, also later). */
     onTagFolder: (dir: String, tag: String) -> Unit = { _, _ -> },
+    /** Files and whole folders (also what comes into them later) get a tag. */
+    onTagItems: (files: List<Entry>, dirs: List<String>, tag: String, done: () -> Unit) -> Unit = { _, _, _, _ -> },
     /** The folder tags of a folder and of the folders above it. */
     folderTags: suspend (dir: String) -> List<TagRule> = { emptyList() },
     onDeleteFolderTag: (TagRule) -> Unit = {},
@@ -352,12 +354,12 @@ fun BrowserScreen(
                 is DirRow.Folder -> FolderRow(
                     row,
                     selected = row.path in selectedDirs,
-                    // A folder goes to the Trash whole; only one the Ring holds.
-                    onLongClick = if (showTrash && row.files > 0) ({
+                    // A folder is tagged or trashed whole (a rule); only one the Ring holds.
+                    onLongClick = if ((showTrash || showTags) && row.files > 0) ({
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         toggleDir(row.path)
                     }) else null,
-                ) { if (selecting) { if (showTrash && row.files > 0) toggleDir(row.path) } else onDir(row.path) }
+                ) { if (selecting) { if ((showTrash || showTags) && row.files > 0) toggleDir(row.path) } else onDir(row.path) }
                 is DirRow.File -> FileRow(
                     row.item,
                     row.name,
@@ -410,11 +412,11 @@ fun BrowserScreen(
 
     if (tagging) {
         TagDialog(
-            title = "Tag ${files(picked.size)}",
+            title = "Tag ${itemsCount(picked.count { it.remoteFileId != null }, selectedDirs.size)}",
             known = allTags.map { it.value },
             onTag = { t ->
                 tagging = false
-                onTagFiles(picked, t, true) { clearSelection() }
+                onTagItems(picked.filter { it.remoteFileId != null }, selectedDirs.toList(), t) { clearSelection() }
             },
             onDismiss = { tagging = false },
         )
@@ -525,7 +527,7 @@ private fun SelectionBar(
                     SharpButton("Restore (${picked.size + folders})", onClick = { onTrash(false) }, modifier = wide)
                     return@Row
                 }
-                if (showTags && onRing > 0 && folders == 0) SharpButton("Tag… ($onRing)", onClick = onTag, modifier = wide)
+                if (showTags && onRing + folders > 0) SharpButton("Tag… (${onRing + folders})", onClick = onTag, modifier = wide)
                 if (showTrash && onRing + folders > 0) {
                     SharpButton("Trash (${onRing + folders})", onClick = { onTrash(true) }, danger = true, modifier = wide)
                 }

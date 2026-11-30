@@ -626,6 +626,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Files and whole folders ([dirs], Ring paths) get [tag]; a folder's later files get it too. */
+    fun tagItems(files: List<Entry>, dirs: List<String>, tag: String, then: () -> Unit = {}) {
+        if (isDemo() || (files.isEmpty() && dirs.isEmpty())) return
+        val id = activeRingId() ?: return
+        tagCall(then) {
+            val n = files.takeIf { it.isNotEmpty() }
+                ?.let { bring.moon.tagEntriesFor(id, it.map { e -> e.id }, tag, true).changed.toInt() } ?: 0
+            dirs.forEach { bring.moon.tagFolderFor(id, it, tag) }
+            "Tagged “$tag”: ${itemsCount(n, dirs.size)}"
+        }
+    }
+
     /** Something just done that can be undone for a few seconds (the Trash). */
     /** [batch] undoes the files' change; [back] what folders did (they are rules, not batches). */
     data class UndoOffer(val text: String, val ringId: String, val batch: Long?, val back: (() -> Unit)? = null)
