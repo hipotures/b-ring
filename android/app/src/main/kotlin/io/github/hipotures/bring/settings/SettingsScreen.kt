@@ -347,6 +347,8 @@ fun RingSettingsScreen(
             }
         }
 
+        RingJobsPanel(ring.ringId)
+
         Panel(title = "Watched folders") {
             if (multiRing) {
                 Text(
