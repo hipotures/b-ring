@@ -126,8 +126,8 @@ fun AppSettingsScreen(vm: AppViewModel) {
             val density by context.bring.prefs.density.collectAsStateWithLifecycle()
             Segmented(ListDensity.entries, density, context.bring.prefs::setDensity, label = { it.label })
             Text(
-                "Compact shows more files at once: smaller thumbnails, and a file's state as its mark only " +
-                    "(● on the Ring, ✓ synced, ■ only here).",
+                "Compact shows more files at once: smaller thumbnails, less space between rows. " +
+                    "A file's state is its mark: ● only on the Ring, ✓ synced, ■ only here.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Tm.colors.text2,
             )

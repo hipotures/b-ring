@@ -61,7 +61,6 @@ import io.github.hipotures.bring.media.MediaKind
 import io.github.hipotures.bring.media.RingThumb
 import io.github.hipotures.bring.media.extensionOf
 import io.github.hipotures.bring.media.kindOf
-import io.github.hipotures.bring.ui.BadgeChip
 import io.github.hipotures.bring.ui.FileIcons
 import io.github.hipotures.bring.ui.NewFolderGlyph
 import io.github.hipotures.bring.ui.FolderGlyph
@@ -289,9 +288,6 @@ fun BrowserScreen(
                         trash -> "The Trash is empty. Files moved here stay where they are, hidden from their folders, until they are restored."
                         !tags.isEmpty -> "No files ${describe(tags)} here or below."
                         filter.state != null -> "No ${filter.label.lowercase()} files in this folder."
-                        // Counted but not listed: what is here is in the Trash.
-                        dir.isNotEmpty() && (counts?.all ?: 0UL) > 0UL ->
-                            "No files left here: the ones in this folder are in the Trash."
                         dir.isNotEmpty() -> "This folder is empty. Files added here will sync automatically."
                         dir.isEmpty() && counts?.all == 0UL -> "Nothing here yet. Files appear as they are synced."
                         else -> "No files match."
@@ -671,12 +667,10 @@ private fun FileRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        // The state shares the line with size and date: marks first when compact,
-        // the labelled badges at the end otherwise.
+        // The state as its mark before size and date: a labelled badge left no room for the date.
         val badges = badgesFor(entry.state, entry.uploadPending, entry.lastError, entry.suppressed, uploading)
-        val compact = LocalCompact.current
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TmDimens.space1)) {
-            if (compact) badges.forEach { BadgeMark(it) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5)) {
+            badges.forEach { BadgeMark(it) }
             Text(
                 "${formatBytes(entry.size)} · ${formatMtime(entry.mtimeNs)}",
                 style = Tm.text.numeric,
@@ -685,7 +679,6 @@ private fun FileRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (!compact) badges.forEach { BadgeChip(it) }
         }
     }
 }

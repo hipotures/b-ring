@@ -829,6 +829,24 @@ fn find_condition(
     (cond.join(" AND "), args)
 }
 
+/// `dir_stats` as a table to select from, without the files in the Trash when the Ring shows
+/// it (its folders hide them, so their totals must too): those come back negated and add up
+/// to nothing. The Trash is small, the totals stay one read of the per-folder table.
+fn live_dir_stats(show_trash: bool) -> &'static str {
+    if !show_trash {
+        return "dir_stats";
+    }
+    "(SELECT ring_id, dir, n_local, n_synced, n_remote, b_local, b_synced, b_remote FROM dir_stats
+      UNION ALL
+      SELECT e.ring_id, e.dir,
+             -(e.state = 'local-only'), -(e.state = 'synced'), -(e.state = 'remote-only'),
+             -(CASE WHEN e.state = 'local-only'  THEN e.size ELSE 0 END),
+             -(CASE WHEN e.state = 'synced'      THEN e.size ELSE 0 END),
+             -(CASE WHEN e.state = 'remote-only' THEN e.size ELSE 0 END)
+      FROM entry_tags x JOIN entries e ON e.id = x.entry_id
+      WHERE x.kind = 'trash' AND e.suppressed = 0)"
+}
+
 /// The `dir_stats` columns that count and size the files in `state` (all states when `None`).
 fn state_columns(state: Option<EntryState>) -> (&'static str, &'static str) {
     match state {
@@ -1528,13 +1546,14 @@ impl Moon {
         };
         let (prefix, upper) = dir_bounds(&dir);
         let (count, bytes) = state_columns(state);
+        let stats = live_dir_stats(ring.show_trash);
         let db = self.db();
         let mut stmt = db.prepare(&format!(
             "SELECT seg, SUM(c), SUM(b) FROM (
                SELECT substr(rest, 1, instr(rest, '/') - 1) AS seg, {count} AS c, {bytes} AS b
                FROM (SELECT substr(dir, ?2) AS rest, n_local, n_synced, n_remote,
                             b_local, b_synced, b_remote
-                     FROM dir_stats
+                     FROM {stats}
                      WHERE ring_id = ?1 AND dir > ?3 AND (?4 IS NULL OR dir < ?4)))
              GROUP BY seg HAVING SUM(c) > 0 ORDER BY seg COLLATE NOCASE"
         ))?;
@@ -1957,8 +1976,11 @@ impl Moon {
         };
         let (prefix, upper) = dir_bounds(&dir);
         let (l, s, r): (i64, i64, i64) = self.db().query_row(
-            "SELECT COALESCE(SUM(n_local), 0), COALESCE(SUM(n_synced), 0), COALESCE(SUM(n_remote), 0)
-             FROM dir_stats WHERE ring_id = ?1 AND (?3 IS NULL OR (dir >= ?2 AND dir < ?3))",
+            &format!(
+                "SELECT COALESCE(SUM(n_local), 0), COALESCE(SUM(n_synced), 0), COALESCE(SUM(n_remote), 0)
+                 FROM {} WHERE ring_id = ?1 AND (?3 IS NULL OR (dir >= ?2 AND dir < ?3))",
+                live_dir_stats(ring.show_trash)
+            ),
             params![ring.id, prefix, upper],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
@@ -2493,9 +2515,17 @@ mod browse_tests {
         let page = m.files_for(rid.clone(), "T".into(), None, 0, 50).unwrap();
         assert_eq!((page.files.len(), page.total_files), (2, 2));
         assert_eq!(m.tags_for(rid.clone()).unwrap().iter().map(|t| t.files).sum::<u64>(), 3);
+        // Folder totals and state counts leave it out too.
+        let in_t = |m: &Moon| {
+            let f = m.folders_for(rid.clone(), String::new(), None).unwrap();
+            let t = f.iter().find(|f| f.name == "T").map_or(0, |f| f.files);
+            (t, m.dir_counts_for(rid.clone(), "T".into()).unwrap().all)
+        };
+        assert_eq!(in_t(&m), (2, 2));
         // A Ring without a Trash shows them where they are.
         m.db().execute("UPDATE rings SET show_trash = 0", []).unwrap();
         assert_eq!(m.find_files_for(rid.clone(), q(&[], &[])).unwrap().files.len(), 3);
+        assert_eq!(in_t(&m), (3, 3));
     }
 
     #[test]
