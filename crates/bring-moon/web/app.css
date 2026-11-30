@@ -309,3 +309,6 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-switches { display: flex; flex-direction: column; align-items: flex-start; gap: var(--tm-space-3); }
 .bm-num-input { width: 8rem; }
 .bm-ring-ov { padding: var(--tm-space-3); }
+/* An icon button with a count in its corner (the Trash). */
+.bm-iconcount { position: relative; }
+.bm-iconcount .tm-badge--count { position: absolute; top: -8px; right: -8px; pointer-events: none; }

@@ -1295,7 +1295,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
         ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : `<p class="tm-meta-row" id="fv-meta">${ringMeta(r)}</p>`}</div>
       <div class="bm-actions">
-        ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--sm" href="${trashHref(ringId)}" data-tm-tip="Files moved to the Trash">${icon("trash", "tm-icon--sm")}Trash<span class="tm-num tm-meta" id="fv-trash-n"></span></a>` : ""}
+        ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--icon bm-iconcount" href="${trashHref(ringId)}" id="fv-trash" aria-label="Trash of ${esc(r.name)}" data-tm-tip="Trash">${icon("trash")}<span class="tm-badge tm-badge--count" id="fv-trash-n" hidden></span></a>` : ""}
         ${parts.length && r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
@@ -1327,7 +1327,13 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     renderKinds();
     renderTags();
     const tn = $("#fv-trash-n", root);
-    if (tn) tn.textContent = data.trash_count ? ` ${num(data.trash_count)}` : "";
+    if (tn) {
+      tn.textContent = data.trash_count ? num(data.trash_count) : "";
+      tn.hidden = !data.trash_count;
+      const tip = data.trash_count ? `Trash: ${plural(data.trash_count, "file", "files")}` : "Trash (empty)";
+      $("#fv-trash", root).dataset.tmTip = tip;
+      $("#fv-trash", root).setAttribute("aria-label", tip);
+    }
     const found = data.found;
     const folders = data.folders.length
       ? `<ul class="tm-list bm-tree">${data.folders.map((f) => `<li><a class="tm-row tm-row--interactive bm-tree__row" href="${filesHref(ringId, f.path)}">
