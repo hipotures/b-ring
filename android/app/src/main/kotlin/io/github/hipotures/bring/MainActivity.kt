@@ -213,6 +213,10 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         onAddFolder = {
                             if (storage) pickingFolder = true else screen = Screen.SETTINGS
                         },
+                        onTagFiles = vm::tagFiles,
+                        onTagFolder = vm::tagFolder,
+                        folderTags = vm::folderTags,
+                        onDeleteFolderTag = vm::deleteTagRule,
                     )
                     if (pickingFolder) {
                         FolderPicker(

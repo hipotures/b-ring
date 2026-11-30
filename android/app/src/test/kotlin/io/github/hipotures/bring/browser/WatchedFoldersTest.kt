@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class WatchedFoldersTest {
-    private val dcim = FolderSummary("DCIM", "DCIM", 3UL, 30UL)
+    private val dcim = FolderSummary("DCIM", "DCIM", 3UL, 30UL, false)
 
     @Test fun addsEmptyWatchedFoldersInNameOrder() {
         val out = withWatchedFolders(listOf(dcim), "", listOf("Download", "DCIM/quest", "alpha/x/y"))

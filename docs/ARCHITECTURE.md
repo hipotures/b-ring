@@ -186,6 +186,13 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
 - Changes that touch many files (a rule, a batch, an undo, deleting a tag)
   give those files new seqs above all handed out so far: the Moons fetch the
   rows again, with `IndexEntry.tags = [{name, via}]` (no `off`).
+- **Moons** keep a copy in `entry_tags(entry_id, tag, via)` (`moon/0011_tags.sql`,
+  replaced with every index row; the migration fetches the index once more
+  from the start). `find_files_for` filters by `tags` (all of them) and
+  `without_tags`, and counts the matches' tags. Tag changes go to the Ring
+  (`tag_*_for` calls), are written to `entry_tags` at once, and are then
+  confirmed by an index sync. "Tag all" sends the remote ids of every
+  match, not of one page; files not on the Ring yet are left out and counted.
 
 ### 2.2 Moon (Android, same `bring-core::db` module)
 

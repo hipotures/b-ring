@@ -144,6 +144,7 @@ object DemoData {
                 lastError = null,
                 source = null,
                 addedAt = null,
+                tags = emptyList(),
             )
         }
 

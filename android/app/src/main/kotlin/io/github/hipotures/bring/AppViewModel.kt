@@ -15,6 +15,9 @@ import androidx.work.WorkManager
 import coil3.SingletonImageLoader
 import io.github.hipotures.bring.browser.Browse
 import io.github.hipotures.bring.ffi.Entry
+import io.github.hipotures.bring.ffi.FileQuery
+import io.github.hipotures.bring.ffi.FileSort
+import io.github.hipotures.bring.ffi.TagRule
 import io.github.hipotures.bring.ffi.EntryState
 import io.github.hipotures.bring.ffi.RingInfo
 import io.github.hipotures.bring.ffi.VerifyReport
@@ -105,14 +108,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The folder the browser asked for, read from the index (not the whole index). */
     val browse: StateFlow<Browse?> = _browse.asStateFlow()
 
-    private data class Want(val dir: String, val state: EntryState?, val limit: Int)
+    private data class Want(val dir: String, val state: EntryState?, val limit: Int, val tag: String? = null)
 
     @Volatile private var want = Want("", null, 200)
     private var browseJob: Job? = null
 
-    /** The browser wants [dir] (a Ring path, "" for the root) filtered by [state], with [limit] files. */
-    fun showDir(dir: String, state: EntryState?, limit: Int) {
-        want = Want(dir, state, limit)
+    /**
+     * The browser wants [dir] (a Ring path, "" for the root) filtered by [state], with [limit]
+     * files; with a [tag], the files with it in [dir] and below.
+     */
+    fun showDir(dir: String, state: EntryState?, limit: Int, tag: String?) {
+        want = Want(dir, state, limit, tag)
         reloadBrowse(withQueue = false)
     }
 
@@ -130,12 +136,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         browseJob = viewModelScope.launch(Dispatchers.IO) {
             val prev = _browse.value?.takeIf { it.ringId == id }
             val sameDir = prev != null && prev.dir == w.dir
-            val same = sameDir && prev!!.state == w.state && prev.ready
+            val same = sameDir && prev!!.state == w.state && prev.tag == w.tag && prev.ready
             // Anything else starts empty (but keeps what does not depend on the filter).
             var cur = if (same) prev!!.copy(limit = w.limit) else Browse(
                 id, w.dir, w.state, w.limit,
+                tag = w.tag,
                 counts = prev?.counts?.takeIf { sameDir },
                 queued = prev?.queued,
+                tags = prev?.tags,
             )
             fun publish(b: Browse, step: String) {
                 ensureActive()
@@ -153,15 +161,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val keep = same && !withQueue
             if (!keep || !cur.foldersReady) {
-                publish(cur.copy(folders = moon.foldersFor(id, w.dir, w.state), foldersReady = true), "folders")
+                val folders = if (w.tag != null) emptyList() else moon.foldersFor(id, w.dir, w.state)
+                publish(cur.copy(folders = folders, foldersReady = true), "folders")
             }
             val have = if (keep) cur.files.size else 0
             if (!keep || !cur.filesReady || have < w.limit) {
-                val page = moon.filesFor(id, w.dir, w.state, have.toUInt(), (w.limit - have).coerceAtLeast(0).toUInt())
+                val more = (w.limit - have).coerceAtLeast(0).toUInt()
+                val (page, total) = if (w.tag != null) {
+                    val found = moon.findFilesFor(id, FileQuery(
+                        dir = w.dir, deep = true, state = w.state, kind = null, ext = null, name = null,
+                        tags = listOf(w.tag), withoutTags = emptyList(),
+                        sort = FileSort.NEWEST, offset = have.toUInt(), limit = more,
+                    ))
+                    found.files to found.total
+                } else {
+                    moon.filesFor(id, w.dir, w.state, have.toUInt(), more).let { it.files to it.totalFiles }
+                }
                 publish(
-                    cur.copy(files = (if (keep) cur.files else emptyList()) + page.files, total = page.totalFiles.toLong(), filesReady = true),
-                    "files (${page.files.size}/${page.totalFiles})",
+                    cur.copy(files = (if (keep) cur.files else emptyList()) + page, total = total.toLong(), filesReady = true),
+                    "files (${page.size}/$total)",
                 )
+            }
+            if (withQueue || cur.tags == null) {
+                publish(cur.copy(tags = runCatching { moon.tagsFor(id) }.getOrDefault(emptyList())), "tags")
             }
             if (withQueue || !sameDir || cur.counts == null) {
                 publish(cur.copy(counts = moon.dirCountsFor(id, w.dir)), "counts")
@@ -569,6 +591,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             loadEntries()
             withContext(Dispatchers.Main) { Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    /**
+     * [tag] on (or off) [files]; then the list is read again. Files not on the Ring yet are
+     * left out. The answer is shown as a toast.
+     */
+    fun tagFiles(files: List<Entry>, tag: String, add: Boolean, then: () -> Unit = {}) {
+        if (isDemo() || files.isEmpty()) return
+        val id = files.first().ringId
+        tagCall(then) {
+            val r = bring.moon.tagEntriesFor(id, files.map { it.id }, tag, add)
+            buildString {
+                val n = r.changed.toInt()
+                append(if (add) "Tagged $n ${if (n == 1) "file" else "files"} “$tag”" else "“$tag” taken off $n ${if (n == 1) "file" else "files"}")
+                if (r.notOnRing > 0u) append(" · ${r.notOnRing} not on the Ring yet")
+            }
+        }
+    }
+
+    /** Tags [dir] (a Ring folder): every file in it and below gets [tag], also later ones. */
+    fun tagFolder(dir: String, tag: String) {
+        val id = activeRingId() ?: return
+        if (isDemo()) return
+        tagCall {
+            val r = bring.moon.tagFolderFor(id, dir, tag)
+            "“$tag” on ${r.changed} ${if (r.changed == 1uL) "file" else "files"}; files added later get it too"
+        }
+    }
+
+    /** The folder tags given to [dir] itself and to the folders above it. */
+    suspend fun folderTags(dir: String): List<TagRule> = withContext(Dispatchers.IO) {
+        val id = activeRingId() ?: return@withContext emptyList()
+        if (isDemo()) return@withContext emptyList()
+        bring.moon.tagRulesFor(id).filter { it.folder && (it.dir == dir || dir.startsWith("${it.dir}/")) }
+    }
+
+    fun deleteTagRule(rule: TagRule) {
+        val id = activeRingId() ?: return
+        tagCall {
+            val r = bring.moon.deleteTagRuleFor(id, rule.id)
+            "“${rule.tag}” removed from ${rule.dir}: ${r.changed} ${if (r.changed == 1uL) "file" else "files"} lost it"
+        }
+    }
+
+    private fun tagCall(then: () -> Unit = {}, call: () -> String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val text = try { call() } catch (e: Exception) { e.describe() }
+            reloadBrowse()
+            withContext(Dispatchers.Main) {
+                Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show()
+                then()
+            }
         }
     }
 

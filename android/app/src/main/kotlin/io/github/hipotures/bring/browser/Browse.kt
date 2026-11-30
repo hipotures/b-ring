@@ -2,6 +2,7 @@ package io.github.hipotures.bring.browser
 
 import io.github.hipotures.bring.ffi.Entry
 import io.github.hipotures.bring.ffi.EntryState
+import io.github.hipotures.bring.ffi.FacetCount
 import io.github.hipotures.bring.ffi.FolderSummary
 import io.github.hipotures.bring.ffi.QueuedSummary
 import io.github.hipotures.bring.ffi.StateCounts
@@ -11,7 +12,8 @@ import io.github.hipotures.bring.ffi.StateCounts
  * index) and filled in step by step, so the screen is up at once and the numbers arrive as
  * their queries finish. [foldersReady] / [filesReady] say whether the lists are loaded;
  * [counts] and [queued] are null until read. [files] holds the first [limit] files directly
- * in [dir]; [total] is how many there are.
+ * in [dir]; [total] is how many there are. With a [tag], [files] are the files with that tag
+ * in [dir] and below, and there are no [folders].
  */
 data class Browse(
     val ringId: String,
@@ -26,6 +28,9 @@ data class Browse(
     /** Counts under [dir] (subfolders included) per state, whatever [state] is. */
     val counts: StateCounts? = null,
     val queued: QueuedSummary? = null,
+    /** The Ring's tags with their file counts, by name; null until read. */
+    val tags: List<FacetCount>? = null,
+    val tag: String? = null,
 ) {
     val ready: Boolean get() = foldersReady && filesReady
 }

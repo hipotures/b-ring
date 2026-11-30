@@ -1,0 +1,180 @@
+package io.github.hipotures.bring.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import io.github.hipotures.bring.ffi.TagVia
+import themechanics.compose.Tm
+import themechanics.compose.TmDimens
+import themechanics.compose.tmHardShadow
+
+/** Longest tag name the Ring takes. */
+const val TAG_MAX_LEN = 120
+
+/** Where a file's tag comes from, for its chip: by hand shows nothing. */
+fun TagVia.mark(): String = when (this) {
+    TagVia.USER -> ""
+    TagVia.FOLDER -> "▸ "
+    TagVia.RULE -> "≈ "
+    TagVia.SOURCE -> "↗ "
+}
+
+fun TagVia.describe(): String = when (this) {
+    TagVia.USER -> "given by hand"
+    TagVia.FOLDER -> "from a tagged folder"
+    TagVia.RULE -> "from a rule"
+    TagVia.SOURCE -> "from where the file came from"
+}
+
+/**
+ * A tag: `surface` fill and a 2 dp frame, `ink` and `selectBg` when [selected]; [count]
+ * in mono after the name; [onRemove] adds an ✕.
+ */
+@Composable
+fun TagChip(
+    name: String,
+    modifier: Modifier = Modifier,
+    mark: String = "",
+    count: Long? = null,
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+) {
+    val c = Tm.colors
+    Row(
+        modifier
+            .border(TmDimens.bw2, if (selected) c.ink else c.line2, ControlShape)
+            .background(if (selected) c.selectBg else c.surface, ControlShape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .heightIn(min = 32.dp)
+            .padding(start = TmDimens.space2, end = if (onRemove != null) 0.dp else TmDimens.space2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (mark.isNotEmpty()) Text(mark, style = MaterialTheme.typography.bodySmall, color = c.text3)
+        Text(name, style = MaterialTheme.typography.bodySmall, color = c.text, maxLines = 1)
+        if (count != null) {
+            Text("  $count", style = Tm.text.numeric, color = c.text2, maxLines = 1)
+        }
+        if (onRemove != null) {
+            Icon(
+                Icons.Outlined.Close,
+                "Take $name off",
+                Modifier
+                    .clickable(onClick = onRemove)
+                    .padding(horizontal = TmDimens.space1_5, vertical = TmDimens.space1)
+                    .size(16.dp),
+                tint = c.text2,
+            )
+        }
+    }
+}
+
+/**
+ * Asks for a tag name: a field, and the Ring's [known] tags that match what is typed, to
+ * pick from. [onTag] gets the trimmed name.
+ */
+@Composable
+fun TagDialog(
+    title: String,
+    known: List<String>,
+    onTag: (String) -> Unit,
+    onDismiss: () -> Unit,
+    text: String? = null,
+    action: String = "Tag",
+) {
+    var value by remember { mutableStateOf("") }
+    val typed = value.trim()
+    val ok = typed.isNotEmpty() && typed.length <= TAG_MAX_LEN &&
+        typed.split('/').none { it.isBlank() }
+    val matches = remember(known, typed) {
+        known.filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) }
+            .filter { !it.equals(typed, ignoreCase = true) }
+            .take(12)
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .padding(end = TmDimens.shadowOverlay, bottom = TmDimens.shadowOverlay)
+            .tmHardShadow(Tm.colors.shadowOverlay, TmDimens.shadowOverlay)
+            .border(TmDimens.bw1, Tm.colors.line1, MaterialTheme.shapes.extraLarge),
+        containerColor = Tm.colors.surface,
+        tonalElevation = 0.dp,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
+                text?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it.take(TAG_MAX_LEN) },
+                    label = { Text("Tag") },
+                    placeholder = { Text("holidays, people/Anna") },
+                    singleLine = true,
+                    colors = tmFieldColors(),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { if (ok) onTag(typed) }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (matches.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                        verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                    ) {
+                        matches.forEach { TagChip(it, onClick = { value = it }) }
+                    }
+                } else {
+                    Text(
+                        "A “/” groups tags: people/Anna, people/Tom.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Tm.colors.text2,
+                    )
+                }
+            }
+        },
+        confirmButton = { SharpButton(action, primary = true, enabled = ok, onClick = { onTag(typed) }) },
+        dismissButton = { SharpButton("Cancel", onClick = onDismiss) },
+    )
+}
+
+/** A tag outline in the Outlined icon style (icons-core has no tag). */
+val TagGlyph: androidx.compose.ui.graphics.vector.ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder("tag", 24.dp, 24.dp, 24f, 24f).apply {
+        addPath(
+            androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+                "M3 3h8.5L21 12.5 12.5 21 3 11.5z M7.5 7.5h0.01",
+            ).toNodes(),
+            stroke = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Miter,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Square,
+        )
+    }.build()
+}

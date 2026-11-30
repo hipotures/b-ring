@@ -1,5 +1,12 @@
 package io.github.hipotures.bring.viewer
 
+import io.github.hipotures.bring.ui.TagChip
+import io.github.hipotures.bring.ui.TagDialog
+import io.github.hipotures.bring.ui.mark
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -136,7 +143,9 @@ fun ViewerScreen(
     val context = LocalContext.current
     var entry by remember { mutableStateOf<Entry?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(entryId) {
+    // Bumped after a change to the file (its tags) to read it again.
+    var version by remember { mutableIntStateOf(0) }
+    LaunchedEffect(entryId, version) {
         try {
             entry = withContext(Dispatchers.IO) { context.bring.moon.entry(entryId) }
         } catch (e: Exception) {
@@ -173,7 +182,11 @@ fun ViewerScreen(
                 Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color.Black)) { MediaPlayer(e, local) }
             else -> {}
         }
-        InfoBar(e, name, kind, local, route, media, details, { details = it }, e.ringPath == uploading, if (media) Modifier else Modifier.weight(1f))
+        InfoBar(
+            e, name, kind, local, route, media, details, { details = it }, e.ringPath == uploading,
+            if (media) Modifier else Modifier.weight(1f),
+            onChanged = { version++ },
+        )
     }
 }
 
@@ -298,11 +311,40 @@ private fun InfoBar(
     onOpen: (Boolean) -> Unit,
     uploading: Boolean,
     modifier: Modifier,
+    onChanged: () -> Unit,
 ) {
     val c = Tm.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
+    var tagging by remember { mutableStateOf(false) }
+    fun tag(name: String, add: Boolean) {
+        scope.launch {
+            message = try {
+                withContext(Dispatchers.IO) { context.bring.moon.tagEntriesFor(e.ringId, listOf(e.id), name, add) }
+                onChanged()
+                null
+            } catch (ex: Exception) {
+                ex.describe()
+            }
+        }
+    }
+    if (tagging) {
+        val known by produceState(emptyList<String>()) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { context.bring.moon.tagsFor(e.ringId).map { it.value } }.getOrDefault(emptyList())
+            }
+        }
+        TagDialog(
+            title = "Tag $name",
+            known = known.filter { k -> e.tags.none { it.name.equals(k, ignoreCase = true) } },
+            onTag = {
+                tagging = false
+                tag(it, true)
+            },
+            onDismiss = { tagging = false },
+        )
+    }
     Column(modifier.fillMaxWidth().background(c.surface)) {
         HorizontalDivider(thickness = TmDimens.bw2, color = c.line2)
         Row(
@@ -372,6 +414,24 @@ private fun InfoBar(
                     e.source?.let { s ->
                         val label = FileSources.label(s)
                         KeyValue("Source", if (label == s) s else "$label · $s", copy = true)
+                    }
+                    if (e.remoteFileId != null) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                            Text(
+                                "Tags",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.text2,
+                                modifier = Modifier.widthIn(min = 104.dp).padding(end = TmDimens.space3, top = TmDimens.space1_5),
+                            )
+                            FlowRow(
+                                Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                                verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                            ) {
+                                e.tags.forEach { t -> TagChip(t.name, mark = t.via.mark(), onRemove = { tag(t.name, false) }) }
+                                TagChip("+ Tag", onClick = { tagging = true })
+                            }
+                        }
                     }
                     e.blake3?.let { KeyValue("BLAKE3", it, copy = true) }
                     e.lastError?.let { KeyValue("Error", it) }

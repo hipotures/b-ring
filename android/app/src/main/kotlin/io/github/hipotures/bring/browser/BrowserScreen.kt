@@ -69,6 +69,13 @@ import io.github.hipotures.bring.ui.FullFolderGlyph
 import io.github.hipotures.bring.ui.RowDivider
 import io.github.hipotures.bring.ui.Segmented
 import io.github.hipotures.bring.ui.badgesFor
+import io.github.hipotures.bring.ui.TagChip
+import io.github.hipotures.bring.ui.TagDialog
+import io.github.hipotures.bring.ui.TagGlyph
+import themechanics.compose.tmHardShadow
+import io.github.hipotures.bring.ffi.TagRule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.produceState
 import themechanics.compose.Tm
 import themechanics.compose.TmDimens
 import java.io.File
@@ -90,8 +97,8 @@ fun BrowserScreen(
     browse: Browse?,
     dir: String,
     onDir: (String) -> Unit,
-    /** Asks for [dir] with the state filter and the number of files wanted. */
-    onShow: (dir: String, state: EntryState?, limit: Int) -> Unit,
+    /** Asks for [dir] with the state filter, the number of files wanted and a tag (or null). */
+    onShow: (dir: String, state: EntryState?, limit: Int, tag: String?) -> Unit,
     onOpen: (Entry) -> Unit,
     header: @Composable () -> Unit,
     /** Ring path of the file being uploaded right now, if any. */
@@ -104,10 +111,22 @@ fun BrowserScreen(
     watchedFolders: List<String> = emptyList(),
     /** Quick-add a watched folder from the root breadcrumbs bar. */
     onAddFolder: (() -> Unit)? = null,
+    /** A tag on (true) or off some files; the callback runs when it is done. */
+    onTagFiles: (files: List<Entry>, tag: String, add: Boolean, done: () -> Unit) -> Unit = { _, _, _, _ -> },
+    /** Tag a Ring folder (it and everything below, also later). */
+    onTagFolder: (dir: String, tag: String) -> Unit = { _, _ -> },
+    /** The folder tags of a folder and of the folders above it. */
+    folderTags: suspend (dir: String) -> List<TagRule> = { emptyList() },
+    onDeleteFolderTag: (TagRule) -> Unit = {},
 ) {
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
-    var limit by rememberSaveable(dir, filter) { mutableIntStateOf(PAGE) }
-    LaunchedEffect(dir, filter, limit) { onShow(dir, filter.state, limit) }
+    // Files with this tag in this folder and below, instead of the folder's own list.
+    var tag by rememberSaveable { mutableStateOf<String?>(null) }
+    var limit by rememberSaveable(dir, filter, tag) { mutableIntStateOf(PAGE) }
+    LaunchedEffect(dir, filter, limit, tag) { onShow(dir, filter.state, limit, tag) }
+    val allTags = browse?.tags.orEmpty()
+    var tagging by remember { mutableStateOf(false) }
+    var folderTagging by remember { mutableStateOf(false) }
     val counts = browse?.counts
     val files = browse?.files.orEmpty()
     val ready = browse?.ready == true
@@ -160,15 +179,57 @@ fun BrowserScreen(
             )
             HorizontalDivider(thickness = TmDimens.bw2, color = Tm.colors.line2)
         }
+        if (allTags.isNotEmpty() || tag != null) {
+            item {
+                // The picked tag first; a tap picks a tag or lets it go.
+                val names = listOfNotNull(tag) + allTags.map { it.value }.filter { it != tag }
+                val counts = allTags.associate { it.value to it.files.toLong() }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = TmDimens.panelPad, vertical = TmDimens.space2),
+                    horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(TagGlyph, "Tags", Modifier.size(18.dp), tint = Tm.colors.text2)
+                    names.forEach { t ->
+                        TagChip(
+                            t,
+                            count = counts[t].takeIf { t != tag },
+                            selected = t == tag,
+                            onClick = { tag = if (t == tag) null else t },
+                            onRemove = if (t == tag) ({ tag = null }) else null,
+                        )
+                    }
+                }
+                RowDivider()
+            }
+        }
         item {
-            Breadcrumbs(dir, onDir, rootLabel = ringName, onAddFolder = onAddFolder)
+            Breadcrumbs(
+                dir, onDir, rootLabel = ringName, onAddFolder = onAddFolder,
+                onFolderTags = { folderTagging = true },
+            )
             RowDivider()
+        }
+        if (tag != null && ready) {
+            item {
+                Text(
+                    "${files(browse.total.toInt())} tagged “$tag” in ${if (dir.isEmpty()) ringName else dir.substringAfterLast('/')} and below",
+                    style = Tm.text.numeric,
+                    color = Tm.colors.text2,
+                    modifier = Modifier.padding(horizontal = TmDimens.regionPad, vertical = TmDimens.space2),
+                )
+                RowDivider()
+            }
         }
         if (rows.isEmpty()) {
             item {
                 Text(
                     when {
                         !ready -> "Loading…"
+                        tag != null -> "No files tagged “$tag” here or below."
                         filter.state != null -> "No ${filter.label.lowercase()} files in this folder."
                         dir.isNotEmpty() -> "This folder is empty. Files added here will sync automatically."
                         dir.isEmpty() && counts?.all == 0UL -> "Nothing here yet. Files appear as they are synced."
@@ -215,9 +276,38 @@ fun BrowserScreen(
             onClear = { selected = emptySet() },
             onAll = { selected = rows.filterIsInstance<DirRow.File<Entry>>().map { it.item.id }.toSet() },
             onFree = { confirm = true },
+            onTag = { tagging = true },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
+    }
+
+    if (tagging) {
+        TagDialog(
+            title = "Tag ${files(picked.size)}",
+            known = allTags.map { it.value },
+            onTag = { t ->
+                tagging = false
+                onTagFiles(picked, t, true) { selected = emptySet() }
+            },
+            onDismiss = { tagging = false },
+        )
+    }
+    if (folderTagging) {
+        FolderTagsDialog(
+            dir = dir,
+            known = allTags.map { it.value },
+            load = folderTags,
+            onAdd = { t ->
+                folderTagging = false
+                onTagFolder(dir, t)
+            },
+            onDelete = {
+                folderTagging = false
+                onDeleteFolderTag(it)
+            },
+            onDismiss = { folderTagging = false },
+        )
     }
 
     if (confirm) {
@@ -253,6 +343,7 @@ private fun SelectionBar(
     onClear: () -> Unit,
     onAll: () -> Unit,
     onFree: () -> Unit,
+    onTag: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Tm.colors
@@ -274,6 +365,13 @@ private fun SelectionBar(
                 )
                 SharpButton("Select all", onClick = onAll)
             }
+            val onRing = picked.count { it.remoteFileId != null }
+            SharpButton(
+                if (onRing == 0) "Only files on the Ring can be tagged" else "Tag ($onRing)…",
+                onClick = onTag,
+                enabled = onRing > 0,
+                modifier = Modifier.fillMaxWidth(),
+            )
             SharpButton(
                 if (freeable == 0) "Only synced files can be removed" else "Remove from phone ($freeable)",
                 onClick = onFree,
@@ -300,6 +398,7 @@ private fun Breadcrumbs(
     onDir: (String) -> Unit,
     rootLabel: String = "Ring",
     onAddFolder: (() -> Unit)? = null,
+    onFolderTags: (() -> Unit)? = null,
 ) {
     val c = Tm.colors
     Row(
@@ -326,6 +425,9 @@ private fun Breadcrumbs(
         }
         if (dir.isEmpty() && onAddFolder != null) {
             ActionIcon(NewFolderGlyph, "Watch folder", onAddFolder)
+        }
+        if (dir.isNotEmpty() && onFolderTags != null) {
+            ActionIcon(TagGlyph, "Folder tags", onFolderTags)
         }
     }
 }
@@ -512,4 +614,72 @@ fun Thumb(entry: Entry, name: String) {
             )
         }
     }
+}
+
+/**
+ * The tags of a Ring folder: every file in it and below has them, also files that come later.
+ * Its own can be removed; the ones from folders above are listed.
+ */
+@Composable
+private fun FolderTagsDialog(
+    dir: String,
+    known: List<String>,
+    load: suspend (String) -> List<TagRule>,
+    onAdd: (String) -> Unit,
+    onDelete: (TagRule) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var adding by remember { mutableStateOf(false) }
+    val rules by produceState<List<TagRule>?>(null, dir) {
+        value = runCatching { load(dir) }.getOrDefault(emptyList())
+    }
+    if (adding) {
+        TagDialog(
+            title = "Tag this folder",
+            text = "Every file in ${dir.substringAfterLast('/')} and below gets it, also files added later.",
+            known = known,
+            onTag = onAdd,
+            onDismiss = onDismiss,
+        )
+        return
+    }
+    val own = rules.orEmpty().filter { it.dir == dir }
+    val above = rules.orEmpty().filter { it.dir != dir }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .padding(end = TmDimens.shadowOverlay, bottom = TmDimens.shadowOverlay)
+            .tmHardShadow(Tm.colors.shadowOverlay, TmDimens.shadowOverlay)
+            .border(TmDimens.bw1, Tm.colors.line1, MaterialTheme.shapes.extraLarge),
+        containerColor = Tm.colors.surface,
+        tonalElevation = 0.dp,
+        title = { Text("Folder tags") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
+                Text(
+                    "Every file in $dir and below has these tags, also files added later.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                when {
+                    rules == null -> Text("Loading…", style = MaterialTheme.typography.bodySmall, color = Tm.colors.text2)
+                    own.isEmpty() -> Text("None yet.", style = MaterialTheme.typography.bodySmall, color = Tm.colors.text2)
+                    else -> FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                        verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
+                    ) {
+                        own.forEach { r -> TagChip(r.tag, count = r.files.toLong(), onRemove = { onDelete(r) }) }
+                    }
+                }
+                if (above.isNotEmpty()) {
+                    Text(
+                        "From folders above: " + above.joinToString { "${it.tag} (${it.dir})" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Tm.colors.text2,
+                    )
+                }
+            }
+        },
+        confirmButton = { SharpButton("Add a tag", primary = true, onClick = { adding = true }) },
+        dismissButton = { SharpButton("Close", onClick = onDismiss) },
+    )
 }
