@@ -671,8 +671,11 @@ impl Moon {
         let s = self.session_for(ring_id)?;
         if tag.eq_ignore_ascii_case(bring_core::api::TRASH_TAG) {
             // An older Ring has no Trash and would make "Trash" an ordinary tag.
-            let r = self.rt.block_on(s.get("/settings").timeout(Duration::from_secs(30)).send());
-            if matches!(&r, Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND) {
+            // send() inside the runtime: reqwest starts its timeout timer right away.
+            let r = self.rt.block_on(async {
+                s.get("/settings").timeout(Duration::from_secs(30)).send().await.map(|r| r.status())
+            });
+            if matches!(r, Ok(reqwest::StatusCode::NOT_FOUND)) {
                 return Err(MoonError::invalid(
                     "this Ring has no Trash yet: update its bringd (dist/update-ring.sh)",
                 ));
