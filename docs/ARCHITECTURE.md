@@ -161,6 +161,32 @@ Every change to `files` (insert, update, tombstone) takes a fresh `seq` from
 `WHERE seq > ?`. `bringd` uses one serialized SQLite connection, so `seq` order
 equals commit order and a client never skips a change.
 
+#### Tags (`ring/0006_tags.sql`)
+
+`tags(name UNIQUE NOCASE)` and `file_tags(file_id, tag_id, via)`: one row per
+file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
+(a rule) · `source` (`source/<app or site>` from `files.source`) · `off`
+(taken off by hand; nothing gives it back). A `/` in a name only groups tags.
+
+- **Automatic tags follow the file.** Triggers on `files` (insert; update of
+  `path`, `mime`, `source`, `deleted`) drop the file's `folder`/`rule`/
+  `source` rows and give them again from `tag_rules` and `source_names`; a
+  deleted file has no tags. Every writer already bumps the row's `seq`, so
+  no writer has to know about tags. Virtual columns `dir`, `name`, `ext`,
+  `kind` (same definitions as the Moon's `entries`, so a rule matches what a
+  Moon's search finds) and `source_key` (a package, or a web host without
+  `www.`) feed them.
+- **`tag_rules`**: a tagged folder (`via='folder'`, `dir` + `deep=1`) or a rule
+  (`dir`, `deep`, `kind`, `ext`, a piece of `name`). Adding one tags the files
+  that match now; the triggers tag those that come later. Removing one takes
+  its tag off unless another rule (or a hand) still gives it.
+- **Batches**: `POST /tags/files` (many files by hand) records every changed
+  file with its previous `via` in `tag_batches`/`tag_batch_files`, so the
+  change can be undone exactly.
+- Changes that touch many files (a rule, a batch, an undo, deleting a tag)
+  give those files new seqs above all handed out so far: the Moons fetch the
+  rows again, with `IndexEntry.tags = [{name, via}]` (no `off`).
+
 ### 2.2 Moon (Android, same `bring-core::db` module)
 
 ```sql
@@ -287,6 +313,13 @@ Authenticated:
 | POST   | `/uploads/{id}/chunks/{index}` | raw body + `X-Bring-Chunk-Blake3` header |
 | POST   | `/uploads/{id}/commit` | verify the file and return the ACK |
 | DELETE | `/uploads/{id}` | abort; removes the staging file |
+| GET    | `/tags` | `[{name, files}]`: tags in use |
+| GET    | `/tags/rules` | `[{id, tag, via, dir, deep, kind?, ext?, name?, files, created_at}]` |
+| POST   | `/tags/rules` | `{tag, folder, dir, deep, kind?, ext?, name?}`: tag a folder or add a rule → `{changed, rule}` |
+| DELETE | `/tags/rules/{id}` | remove a tagged folder or rule → `{changed}` |
+| POST   | `/tags/files` | `{tag, add, file_ids}` (≤ 1M ids): by hand → `{changed, batch}` |
+| POST   | `/tags/batches/{id}/undo` | take a batch back → `{changed}` |
+| POST   | `/tags/delete` | `{tag}`: off every file, with its rules → `{changed}` |
 
 **Stream URLs.** `url` is *relative* (`/api/v1/files/{id}/content?st=…`); the
 client prefixes the base URL it is using (LAN or WAN). The token is

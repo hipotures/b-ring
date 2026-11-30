@@ -40,6 +40,57 @@ enum Command {
     /// External libraries: folders of this computer indexed in place.
     #[command(subcommand)]
     Library(LibraryCmd),
+    /// Tags: by hand, on folders, by rules, and by where files came from.
+    #[command(subcommand)]
+    Tag(TagCmd),
+}
+
+#[derive(Subcommand)]
+enum TagCmd {
+    /// Every tag in use and how many files have it.
+    List,
+    /// Give a tag to files (paths on the Ring).
+    Add {
+        tag: String,
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Take a tag off files (paths on the Ring); a folder's, rule's or
+    /// source's tag stays off.
+    Remove {
+        tag: String,
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Tag a Ring folder: every file in it and below, now and later.
+    Folder { tag: String, dir: String },
+    /// Add a rule: every file that matches, now and later, gets the tag.
+    Rule {
+        tag: String,
+        /// A Ring folder (default: all of the Ring).
+        #[arg(long, default_value = "")]
+        dir: String,
+        /// Subfolders too.
+        #[arg(long)]
+        deep: bool,
+        /// image, video, audio, document, archive or other.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Extension without the dot.
+        #[arg(long)]
+        ext: Option<String>,
+        /// A piece of the file name (any case).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Tagged folders and rules.
+    Rules,
+    /// Remove a tagged folder or a rule by its id (see `bring tag rules`).
+    Unrule { id: i64 },
+    /// Undo a change made by `add` or `remove` (its number is printed).
+    Undo { change: i64 },
+    /// Delete a tag: off every file, with its folders and rules.
+    Delete { tag: String },
 }
 
 #[derive(Subcommand)]
@@ -495,6 +546,108 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Pair(args) => pair(&mut conn, &args),
         Command::Library(cmd) => library(conn, &socket, cmd),
+        Command::Tag(cmd) => tag(conn, cmd),
+    }
+}
+
+fn tag(mut conn: Conn, cmd: TagCmd) -> Result<(), String> {
+    let req = match cmd {
+        TagCmd::List => CtlRequest::Tags,
+        TagCmd::Rules => CtlRequest::TagRules,
+        TagCmd::Add { tag, paths } => CtlRequest::TagFiles {
+            tag,
+            add: true,
+            paths,
+        },
+        TagCmd::Remove { tag, paths } => CtlRequest::TagFiles {
+            tag,
+            add: false,
+            paths,
+        },
+        TagCmd::Folder { tag, dir } => CtlRequest::TagRule {
+            tag,
+            folder: true,
+            matches: bring_core::api::TagMatch {
+                dir,
+                deep: true,
+                ..Default::default()
+            },
+        },
+        TagCmd::Rule {
+            tag,
+            dir,
+            deep,
+            kind,
+            ext,
+            name,
+        } => CtlRequest::TagRule {
+            tag,
+            folder: false,
+            matches: bring_core::api::TagMatch {
+                dir,
+                deep,
+                kind,
+                ext,
+                name,
+            },
+        },
+        TagCmd::Unrule { id } => CtlRequest::TagRuleDelete { id },
+        TagCmd::Undo { change } => CtlRequest::TagUndo { batch: change },
+        TagCmd::Delete { tag } => CtlRequest::TagDelete { tag },
+    };
+    let undoable = matches!(req, CtlRequest::TagFiles { .. });
+    conn.send(&req)?;
+    match conn.recv()? {
+        CtlEvent::Tags { tags } => {
+            if tags.is_empty() {
+                println!("No tags.");
+            }
+            for t in tags {
+                println!("{:>8}  {}", t.files, t.name);
+            }
+            Ok(())
+        }
+        CtlEvent::TagRules { rules } => {
+            if rules.is_empty() {
+                println!("No tagged folders or rules.");
+            }
+            for r in rules {
+                let m = &r.matches;
+                let mut what = vec![if m.dir.is_empty() {
+                    "everywhere".to_owned()
+                } else {
+                    format!("{}/{}", m.dir, if m.deep { "**" } else { "*" })
+                }];
+                what.extend(m.kind.as_ref().map(|k| format!("type {k}")));
+                what.extend(m.ext.as_ref().map(|e| format!("ext .{e}")));
+                what.extend(m.name.as_ref().map(|n| format!("name ~ {n:?}")));
+                println!(
+                    "{:>4}  {:<6}  {}  →  {}  ({} files)",
+                    r.id,
+                    r.via.as_str(),
+                    what.join(", "),
+                    r.tag,
+                    r.files
+                );
+            }
+            Ok(())
+        }
+        CtlEvent::TagChanged { change, missing } => {
+            for m in &missing {
+                eprintln!("not on the Ring: {m}");
+            }
+            print!("{} files changed.", change.changed);
+            if let Some(r) = change.rule {
+                print!(" Rule {r}.");
+            }
+            if let (Some(b), true) = (change.batch, undoable) {
+                print!(" Undo with `bring tag undo {b}`.");
+            }
+            println!();
+            Ok(())
+        }
+        CtlEvent::Error { message } => Err(message),
+        other => Err(unexpected(other)),
     }
 }
 

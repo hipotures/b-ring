@@ -20,6 +20,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0003_added.sql"),
     include_str!("ring/0004_libraries.sql"),
     include_str!("ring/0005_library_mounts.sql"),
+    include_str!("ring/0006_tags.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -164,11 +165,17 @@ mod tests {
             [
                 "device_folders",
                 "devices",
+                "file_tags",
                 "files",
                 "libraries",
                 "library_devices",
                 "library_errors",
                 "meta",
+                "source_names",
+                "tag_batch_files",
+                "tag_batches",
+                "tag_rules",
+                "tags",
                 "upload_chunks",
                 "uploads"
             ]

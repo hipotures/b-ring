@@ -44,6 +44,7 @@ fn remote(id: i64, path: &str, content: &[u8], deleted: bool) -> IndexEntry {
         seq: id,
         source: None,
         added_at: None,
+        tags: Vec::new(),
     }
 }
 

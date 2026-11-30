@@ -1,0 +1,215 @@
+use super::*;
+use crate::store::{self, DiskStat};
+use bring_core::RelPath;
+use bring_core::db::{self, Role};
+
+const S: DiskStat = DiskStat {
+    size: 1,
+    mtime_ns: 1,
+};
+
+fn conn() -> Connection {
+    db::open_in_memory(Role::Ring).unwrap()
+}
+
+fn add(c: &Connection, path: &str) -> i64 {
+    store::upsert_scanned(c, &RelPath::new(path).unwrap(), S).unwrap();
+    store::file_by_path(c, &RelPath::new(path).unwrap())
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+fn tags(c: &Connection, id: i64) -> Vec<(String, TagVia)> {
+    of_file(c, id)
+        .unwrap()
+        .into_iter()
+        .map(|t| (t.name, t.via))
+        .collect()
+}
+
+fn seq(c: &Connection, id: i64) -> i64 {
+    store::file_by_id(c, id).unwrap().unwrap().seq
+}
+
+fn t(name: &str, via: TagVia) -> (String, TagVia) {
+    (name.to_owned(), via)
+}
+
+#[test]
+fn clean_names() {
+    assert_eq!(clean_tag(" people / Anna ").as_deref(), Some("people/Anna"));
+    assert_eq!(clean_tag("a//b"), None);
+    assert_eq!(clean_tag("/a"), None);
+    assert_eq!(clean_tag("  "), None);
+    assert_eq!(clean_tag("a\nb"), None);
+}
+
+#[test]
+fn source_gives_a_tag_and_follows_changes() {
+    let mut c = conn();
+    let a = add(&c, "DCIM/a.jpg");
+    let b = add(&c, "DCIM/b.jpg");
+    let d = add(&c, "DCIM/d.jpg");
+    c.execute("UPDATE files SET source = 'com.whatsapp' WHERE id = ?1", [a])
+        .unwrap();
+    c.execute(
+        "UPDATE files SET source = 'https://www.i.redd.it/x.jpg' WHERE id = ?1",
+        [b],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE files SET source = 'https://example.org/p?q' WHERE id = ?1",
+        [d],
+    )
+    .unwrap();
+    assert_eq!(tags(&c, a), [t("source/WhatsApp", TagVia::Source)]);
+    assert_eq!(tags(&c, b), [t("source/Reddit", TagVia::Source)]);
+    assert_eq!(tags(&c, d), [t("source/example.org", TagVia::Source)]);
+    // Taken off by hand: a later write of the file does not give it back.
+    apply(&mut c, "source/WhatsApp", false, &[a]).unwrap();
+    c.execute("UPDATE files SET mime = mime WHERE id = ?1", [a]).unwrap();
+    assert!(tags(&c, a).is_empty());
+    // Deleted: no tags.
+    store::tombstone(&c, &RelPath::new("DCIM/b.jpg").unwrap()).unwrap();
+    assert!(tags(&c, b).is_empty());
+}
+
+#[test]
+fn folder_tags_reach_files_now_and_later() {
+    let mut c = conn();
+    let a = add(&c, "Trips/2026/a.jpg");
+    let b = add(&c, "Trips/2026/deep/b.jpg");
+    let x = add(&c, "Trips2/x.jpg");
+    let before = seq(&c, a);
+    let r = add_rule(
+        &mut c,
+        "holidays",
+        true,
+        &TagMatch {
+            dir: "Trips/2026/".into(),
+            ..TagMatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.changed, 2);
+    assert!(seq(&c, a) > before, "the Moons must fetch it again");
+    assert_eq!(tags(&c, a), [t("holidays", TagVia::Folder)]);
+    assert_eq!(tags(&c, b), [t("holidays", TagVia::Folder)]);
+    assert!(tags(&c, x).is_empty());
+    // A file added later gets it too.
+    let n = add(&c, "Trips/2026/new.jpg");
+    assert_eq!(tags(&c, n), [t("holidays", TagVia::Folder)]);
+    // Taken off one file by hand: stays off.
+    apply(&mut c, "holidays", false, &[b]).unwrap();
+    assert!(tags(&c, b).is_empty());
+    // Given by hand as well: stays when the folder rule goes.
+    apply(&mut c, "holidays", true, &[a]).unwrap();
+    let gone = delete_rule(&mut c, r.rule.unwrap()).unwrap();
+    assert_eq!(gone.changed, 1, "only the new file loses it");
+    assert_eq!(tags(&c, a), [t("holidays", TagVia::User)]);
+    assert!(tags(&c, n).is_empty());
+    let list = list(&c).unwrap();
+    assert_eq!(list, [TagInfo { name: "holidays".into(), files: 1 }]);
+}
+
+#[test]
+fn rules_match_like_the_search() {
+    let mut c = conn();
+    let a = add(&c, "Shots/Screenshot_1.png");
+    let b = add(&c, "Shots/sub/screenshot_2.PNG");
+    let v = add(&c, "Shots/screenshot.mp4");
+    let r = add_rule(
+        &mut c,
+        "screens",
+        false,
+        &TagMatch {
+            dir: "Shots".into(),
+            deep: false,
+            kind: Some("image".into()),
+            name: Some("SCREENSHOT".into()),
+            ..TagMatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.changed, 1);
+    assert_eq!(tags(&c, a), [t("screens", TagVia::Rule)]);
+    assert!(tags(&c, b).is_empty(), "not in subfolders");
+    assert!(tags(&c, v).is_empty(), "not a picture");
+    assert!(add_rule(&mut c, "all", false, &TagMatch::default()).is_err());
+    assert_eq!(rules(&c).unwrap()[0].files, 1);
+}
+
+#[test]
+fn batches_undo_to_what_was_before() {
+    let mut c = conn();
+    let a = add(&c, "a.jpg");
+    let b = add(&c, "b.jpg");
+    let d = add(&c, "d.jpg");
+    apply(&mut c, "cat", true, &[a]).unwrap();
+    let r = apply(&mut c, "cat", true, &[a, b, 999]).unwrap();
+    assert_eq!(r.changed, 1, "a had it already, 999 does not exist");
+    let off = apply(&mut c, "cat", false, &[a, b, d]).unwrap();
+    assert_eq!(off.changed, 2);
+    assert!(tags(&c, a).is_empty() && tags(&c, b).is_empty());
+    undo(&mut c, off.batch.unwrap()).unwrap();
+    assert_eq!(tags(&c, a), [t("cat", TagVia::User)]);
+    assert_eq!(tags(&c, b), [t("cat", TagVia::User)]);
+    undo(&mut c, r.batch.unwrap()).unwrap();
+    assert!(tags(&c, b).is_empty());
+    assert_eq!(tags(&c, a), [t("cat", TagVia::User)]);
+    assert_eq!(undo(&mut c, r.batch.unwrap()).unwrap().changed, 0);
+    assert!(apply(&mut c, "dog", false, &[a]).unwrap().batch.is_none());
+}
+
+#[test]
+fn index_carries_tags_and_deleting_a_tag_resends() {
+    let mut c = conn();
+    let a = add(&c, "a.jpg");
+    apply(&mut c, "people/Anna", true, &[a]).unwrap();
+    apply(&mut c, "beach", true, &[a]).unwrap();
+    let (rows, _) = store::index_since(&c, 0, 100, 0).unwrap();
+    assert_eq!(
+        rows[0].tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["beach", "people/Anna"]
+    );
+    let s = seq(&c, a);
+    assert_eq!(delete_tag(&mut c, "BEACH").unwrap().changed, 1);
+    assert!(seq(&c, a) > s);
+    assert_eq!(tags(&c, a), [t("people/Anna", TagVia::User)]);
+    assert!(delete_tag(&mut c, "beach").is_err());
+}
+
+#[test]
+fn migration_gives_existing_files_source_tags() {
+    let mut c = rusqlite::Connection::open_in_memory().unwrap();
+    // Everything up to (not including) the tags migration.
+    let latest = db::latest_version(Role::Ring);
+    c.pragma_update(None, "user_version", 0u32).unwrap();
+    for sql in [
+        include_str!("../../../bring-core/src/db/ring/0001_init.sql"),
+        include_str!("../../../bring-core/src/db/ring/0002_source.sql"),
+        include_str!("../../../bring-core/src/db/ring/0003_added.sql"),
+        include_str!("../../../bring-core/src/db/ring/0004_libraries.sql"),
+        include_str!("../../../bring-core/src/db/ring/0005_library_mounts.sql"),
+    ] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.pragma_update(None, "user_version", 5u32).unwrap();
+    c.execute_batch(
+        "INSERT INTO files (path, folder, size, mtime_ns, seq, source) VALUES
+           ('a.jpg', '', 1, 1, 1, 'com.android.systemui'),
+           ('b.jpg', '', 1, 1, 2, NULL);
+         UPDATE meta SET value = 3 WHERE key = 'next_seq';",
+    )
+    .unwrap();
+    db::migrate(&mut c, Role::Ring).unwrap();
+    assert_eq!(latest, 6);
+    assert_eq!(tags(&c, 1), [t("source/Screenshot", TagVia::Source)]);
+    assert!(seq(&c, 1) >= 3, "re-sent above every old seq");
+    assert_eq!(seq(&c, 2), 2);
+    let next: i64 = c
+        .query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| r.get(0))
+        .unwrap();
+    assert!(next > seq(&c, 1));
+}

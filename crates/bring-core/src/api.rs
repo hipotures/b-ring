@@ -74,6 +74,150 @@ pub struct IndexEntry {
     /// send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_at: Option<i64>,
+    /// The file's tags (none for a deleted file). Older Rings do not send
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<FileTag>,
+}
+
+/// Where a file's tag came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TagVia {
+    /// Given by hand.
+    User,
+    /// From a tagged folder the file is in.
+    Folder,
+    /// From a rule the file matches.
+    Rule,
+    /// From where the file came from (`source/<app or site>`).
+    Source,
+}
+
+impl TagVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Folder => "folder",
+            Self::Rule => "rule",
+            Self::Source => "source",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "user" => Self::User,
+            "folder" => Self::Folder,
+            "rule" => Self::Rule,
+            "source" => Self::Source,
+            _ => return None,
+        })
+    }
+}
+
+/// One tag of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTag {
+    pub name: String,
+    pub via: TagVia,
+}
+
+/// Longest tag name, in bytes.
+pub const TAG_MAX_LEN: usize = 120;
+
+/// A tag name as given: each '/'-separated part trimmed, no empty part, no
+/// control characters, at most [`TAG_MAX_LEN`] bytes. `None` when nothing
+/// usable is left.
+pub fn clean_tag(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split('/').map(str::trim).collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let out = parts.join("/");
+    (out.len() <= TAG_MAX_LEN && !out.chars().any(char::is_control)).then_some(out)
+}
+
+/// `GET /tags`: a tag and how many live files have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagInfo {
+    pub name: String,
+    pub files: u64,
+}
+
+/// What a rule matches; a tagged folder sets only `dir` (and `deep`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TagMatch {
+    /// A Ring folder without a trailing '/' (`""` = all of the Ring).
+    pub dir: String,
+    /// Subfolders too.
+    pub deep: bool,
+    /// `image`, `video`, `audio`, `document`, `archive` or `other`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Lower-case extension without the dot (`""`: names without one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
+    /// A piece of the file name, any case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// `GET /tags/rules`: a tagged folder or a rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagRuleInfo {
+    pub id: i64,
+    pub tag: String,
+    /// [`TagVia::Folder`] or [`TagVia::Rule`].
+    pub via: TagVia,
+    #[serde(flatten)]
+    pub matches: TagMatch,
+    /// Live files it tags now.
+    pub files: u64,
+    pub created_at: i64,
+}
+
+/// `POST /tags/rules`: tag a folder (`folder: true`, only `dir`/`deep`
+/// count) or add a rule. The files that match now get the tag at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagRuleRequest {
+    pub tag: String,
+    #[serde(default)]
+    pub folder: bool,
+    #[serde(flatten)]
+    pub matches: TagMatch,
+}
+
+/// Most files one `POST /tags/files` may name.
+pub const TAG_FILES_MAX: usize = 1_000_000;
+
+/// `POST /tags/files`: give a tag to (or take it off) these files, as one
+/// change that can be undone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagFilesRequest {
+    pub tag: String,
+    /// `false`: take it off.
+    pub add: bool,
+    pub file_ids: Vec<i64>,
+}
+
+/// What a tag change did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagChangeResponse {
+    /// Files whose tags changed.
+    pub changed: u64,
+    /// The change, for `POST /tags/batches/{id}/undo`; `None` when nothing
+    /// changed or it cannot be undone that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<i64>,
+    /// The rule made by `POST /tags/rules`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<i64>,
+}
+
+/// `POST /tags/delete`: the tag goes away from every file, with its rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagDeleteRequest {
+    pub tag: String,
 }
 
 /// First path segment of external libraries: `external/<library>/…`.

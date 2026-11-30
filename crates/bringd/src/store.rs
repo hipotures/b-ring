@@ -301,7 +301,10 @@ pub fn index_since(
 ) -> Result<(Vec<IndexEntry>, bool), DbError> {
     let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
-                f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at
+                f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at,
+                (SELECT group_concat(t.name || char(31) || ft.via, char(30))
+                 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
+                 WHERE ft.file_id = f.id AND ft.via <> 'off')
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
          WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
     )?;
@@ -321,12 +324,30 @@ pub fn index_since(
                 seq: r.get(10)?,
                 source: r.get(11)?,
                 added_at: r.get(12)?,
+                tags: parse_tags(r.get::<_, Option<String>>(13)?.as_deref()),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let has_more = entries.len() > limit as usize;
     entries.truncate(limit as usize);
     Ok((entries, has_more))
+}
+
+/// Tags packed by `index_since`: `name \x1f via`, joined by `\x1e`.
+fn parse_tags(packed: Option<&str>) -> Vec<bring_core::api::FileTag> {
+    let mut tags: Vec<_> = packed
+        .unwrap_or("")
+        .split('\x1e')
+        .filter_map(|t| {
+            let (name, via) = t.split_once('\x1f')?;
+            Some(bring_core::api::FileTag {
+                name: name.to_owned(),
+                via: bring_core::api::TagVia::parse(via)?,
+            })
+        })
+        .collect();
+    tags.sort_by_cached_key(|t| t.name.to_lowercase());
+    tags
 }
 
 /// Hex-encoded Ring identity.

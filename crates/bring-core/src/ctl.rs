@@ -56,6 +56,32 @@ pub enum CtlRequest {
     LibraryErrors {
         name: String,
     },
+    /// Every tag in use, with its count of files.
+    Tags,
+    /// Tagged folders and rules.
+    TagRules,
+    /// Tag a folder (`folder`), or add a rule.
+    TagRule {
+        tag: String,
+        #[serde(default)]
+        folder: bool,
+        matches: crate::api::TagMatch,
+    },
+    TagRuleDelete {
+        id: i64,
+    },
+    /// Give a tag to files (Ring paths), or take it off them.
+    TagFiles {
+        tag: String,
+        add: bool,
+        paths: Vec<String>,
+    },
+    TagUndo {
+        batch: i64,
+    },
+    TagDelete {
+        tag: String,
+    },
 }
 
 /// A paired device as shown by the CLI.
@@ -128,6 +154,18 @@ pub enum CtlEvent {
     },
     LibraryErrors {
         errors: Vec<crate::api::LibraryError>,
+    },
+    Tags {
+        tags: Vec<crate::api::TagInfo>,
+    },
+    TagRules {
+        rules: Vec<crate::api::TagRuleInfo>,
+    },
+    TagChanged {
+        change: crate::api::TagChangeResponse,
+        /// Paths asked for that are not live files of the Ring.
+        #[serde(default)]
+        missing: Vec<String>,
     },
 }
 

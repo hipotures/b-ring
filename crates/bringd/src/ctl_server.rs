@@ -269,6 +269,54 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
                 },
                 |errors| CtlEvent::LibraryErrors { errors },
             )),
+        CtlRequest::Tags => Ok(tag_reply(db.call(|c| crate::tags::list(c)).await, |tags| {
+            CtlEvent::Tags { tags }
+        })),
+        CtlRequest::TagRules => Ok(tag_reply(db.call(|c| crate::tags::rules(c)).await, |rules| {
+            CtlEvent::TagRules { rules }
+        })),
+        CtlRequest::TagRule {
+            tag,
+            folder,
+            matches,
+        } => Ok(changed(
+            db.call(move |c| crate::tags::add_rule(c, &tag, folder, &matches))
+                .await,
+        )),
+        CtlRequest::TagRuleDelete { id } => Ok(changed(
+            db.call(move |c| crate::tags::delete_rule(c, id)).await,
+        )),
+        CtlRequest::TagUndo { batch } => {
+            Ok(changed(db.call(move |c| crate::tags::undo(c, batch)).await))
+        }
+        CtlRequest::TagDelete { tag } => Ok(changed(
+            db.call(move |c| crate::tags::delete_tag(c, &tag)).await,
+        )),
+        CtlRequest::TagFiles { tag, add, paths } => Ok(db
+            .call(move |c| -> Result<_, crate::tags::TagError> {
+                let mut ids = Vec::new();
+                let mut missing = Vec::new();
+                for p in paths {
+                    let row = bring_core::RelPath::new(p.trim_matches('/'))
+                        .ok()
+                        .map(|rp| crate::store::file_by_path(c, &rp))
+                        .transpose()?
+                        .flatten()
+                        .filter(|r| !r.deleted);
+                    match row {
+                        Some(r) => ids.push(r.id),
+                        None => missing.push(p),
+                    }
+                }
+                Ok((crate::tags::apply(c, &tag, add, &ids)?, missing))
+            })
+            .await
+            .map_or_else(
+                |e| CtlEvent::Error {
+                    message: e.to_string(),
+                },
+                |(change, missing)| CtlEvent::TagChanged { change, missing },
+            )),
         CtlRequest::Pair => return pair(&ctx, &mut lines, &mut w).await,
         CtlRequest::PairDecision { .. } => Ok(CtlEvent::Error {
             message: "no pairing in progress".into(),
@@ -278,6 +326,25 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
         message: e.to_string(),
     });
     send(&mut w, &ev).await
+}
+
+fn tag_reply<T>(
+    r: Result<T, crate::tags::TagError>,
+    ok: impl FnOnce(T) -> CtlEvent,
+) -> CtlEvent {
+    r.map_or_else(
+        |e| CtlEvent::Error {
+            message: e.to_string(),
+        },
+        ok,
+    )
+}
+
+fn changed(r: Result<bring_core::api::TagChangeResponse, crate::tags::TagError>) -> CtlEvent {
+    tag_reply(r, |change| CtlEvent::TagChanged {
+        change,
+        missing: Vec::new(),
+    })
 }
 
 /// Runs a library command; its libraries, or its error, as the reply.

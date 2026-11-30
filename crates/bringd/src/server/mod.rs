@@ -6,6 +6,7 @@ mod files;
 mod health;
 mod index;
 mod pair;
+mod tags;
 mod thumbs;
 mod uploads;
 
@@ -73,6 +74,19 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/files/{id}/thumb", get(thumbs::file_thumb))
         .route("/api/v1/files/{id}/preview", get(thumbs::file_preview))
         .route("/api/v1/rescan", post(index::rescan))
+        .route("/api/v1/tags", get(tags::list))
+        .route("/api/v1/tags/rules", get(tags::rules).post(tags::add_rule))
+        .route(
+            "/api/v1/tags/rules/{id}",
+            axum::routing::delete(tags::delete_rule),
+        )
+        .route(
+            "/api/v1/tags/files",
+            // A million ids is ~10 MB of JSON.
+            post(tags::files).layer(DefaultBodyLimit::max(16 << 20)),
+        )
+        .route("/api/v1/tags/batches/{id}/undo", post(tags::undo))
+        .route("/api/v1/tags/delete", post(tags::delete))
         .route("/api/v1/thumbs/{hash}", get(thumbs::thumb))
         .route("/api/v1/files/{id}/stream-url", post(files::stream_url))
         .route("/api/v1/uploads", post(uploads::create))
