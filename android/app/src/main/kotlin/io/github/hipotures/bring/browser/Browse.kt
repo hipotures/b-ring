@@ -31,6 +31,10 @@ data class Browse(
     /** The Ring's tags with their file counts, by name; null until read. */
     val tags: List<FacetCount>? = null,
     val tag: String? = null,
+    /** The Ring's Trash instead of [dir]: the files in it, from every folder. */
+    val trash: Boolean = false,
+    /** Files in the Trash; null until read. */
+    val trashCount: Long? = null,
 ) {
     val ready: Boolean get() = foldersReady && filesReady
 }

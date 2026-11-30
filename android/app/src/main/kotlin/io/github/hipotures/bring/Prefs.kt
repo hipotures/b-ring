@@ -85,7 +85,25 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(BACKGROUND_ASKED, false)
         set(v) = sp.edit { putBoolean(BACKGROUND_ASKED, v) }
 
+    /** When moving files to the Trash asks first: never, from [trashMin] files, or always. */
+    var trashAsk: TrashAsk
+        get() = TrashAsk.entries.firstOrNull { it.name == sp.getString(TRASH_ASK, null) } ?: TrashAsk.MANY
+        set(v) = sp.edit { putString(TRASH_ASK, v.name) }
+
+    var trashMin: Int
+        get() = sp.getInt(TRASH_MIN, 10)
+        set(v) = sp.edit { putInt(TRASH_MIN, v.coerceAtLeast(1)) }
+
+    /** Whether moving [n] files to the Trash asks first. */
+    fun asksBeforeTrash(n: Int): Boolean = when (trashAsk) {
+        TrashAsk.NEVER -> false
+        TrashAsk.ALWAYS -> true
+        TrashAsk.MANY -> n >= trashMin
+    }
+
     private companion object {
+        const val TRASH_ASK = "trash_ask"
+        const val TRASH_MIN = "trash_min"
         const val BACKGROUND_ASKED = "background_asked"
         const val THEME = "theme"
         const val LEGACY_DARK = "dark_theme" // before The Mechanics
@@ -99,4 +117,11 @@ class Prefs(context: Context) {
         const val SOUND_SOURCE = "sound_source"
         const val SOUND_RAW = "sound_raw_processing"
     }
+}
+
+/** When moving files to the Trash asks first. */
+enum class TrashAsk(val label: String) {
+    NEVER("Never"),
+    MANY("For many files"),
+    ALWAYS("Always"),
 }

@@ -40,6 +40,7 @@ import io.github.hipotures.bring.sync.BackgroundAccess
 import io.github.hipotures.bring.ui.BringTheme
 import io.github.hipotures.bring.ui.RingBar
 import io.github.hipotures.bring.ui.RingSwitcher
+import io.github.hipotures.bring.ui.UndoBar
 import io.github.hipotures.bring.ui.TopStrip
 import io.github.hipotures.bring.viewer.ViewerPager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,12 +105,15 @@ private fun App(openActivity: MutableStateFlow<Boolean>, vm: AppViewModel = view
 private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivity: MutableStateFlow<Boolean>) {
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
     var dir by rememberSaveable { mutableStateOf("") }
+    // The Ring's Trash instead of a folder.
+    var inTrash by rememberSaveable { mutableStateOf(false) }
     // Real and Demo data are different trees: a folder open in one means nothing in the other.
     val demo by LocalContext.current.bring.prefs.demoMode.collectAsStateWithLifecycle()
     var lastDemo by rememberSaveable { mutableStateOf(demo) }
     if (demo != lastDemo) {
         lastDemo = demo
         dir = ""
+        inTrash = false
     }
     var viewing by rememberSaveable { mutableStateOf<Long?>(null) }
     var viewingAll by rememberSaveable { mutableStateOf<LongArray?>(null) }
@@ -125,6 +129,8 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     val lastChecked by vm.lastChecked.collectAsStateWithLifecycle()
     val wantActivity by openActivity.collectAsStateWithLifecycle()
     val active = p.active
+    val undo by vm.undo.collectAsStateWithLifecycle()
+    if (!active.showTrash && inTrash) inTrash = false
     val multiRing = p.rings.size > 1
     LaunchedEffect(wantActivity) {
         if (wantActivity) {
@@ -146,12 +152,14 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
         }
     }
 
-    BackHandler(enabled = screen != Screen.HOME || dir.isNotEmpty()) {
+    BackHandler(enabled = screen != Screen.HOME || dir.isNotEmpty() || inTrash) {
         when {
             screen != Screen.HOME -> screen = Screen.HOME
+            inTrash -> inTrash = false
             else -> dir = parentOf(dir)
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Column {
         when (screen) {
             Screen.HOME -> {
@@ -173,6 +181,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         onSelect = { id ->
                             vm.selectRing(id)
                             dir = ""
+                            inTrash = false
                         },
                     )
                     RingBar(
@@ -217,6 +226,12 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         onTagFolder = vm::tagFolder,
                         folderTags = vm::folderTags,
                         onDeleteFolderTag = vm::deleteTagRule,
+                        showTags = active.showTags,
+                        showTrash = active.showTrash,
+                        trash = inTrash,
+                        onTrashView = { inTrash = it },
+                        onTrash = vm::trashFiles,
+                        onRestoreAll = { vm.restoreAll() },
                     )
                     if (pickingFolder) {
                         FolderPicker(
@@ -239,6 +254,9 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         ids.indexOf(it),
                         route,
                         uploading = sync.path.takeIf { sync.running && sync.ringId == active.ringId },
+                        showTags = active.showTags,
+                        showTrash = active.showTrash,
+                        onTrash = vm::trashFiles,
                     )
                 }
             }
@@ -274,5 +292,14 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                 })
             }
         }
+    }
+    undo?.let { u ->
+        UndoBar(
+            u,
+            onUndo = { vm.undo(u) },
+            onGone = { vm.dismissUndo(u) },
+            modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
+        )
+    }
     }
 }

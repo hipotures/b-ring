@@ -136,7 +136,9 @@ fun TagDialog(
 ) {
     var value by remember { mutableStateOf("") }
     val typed = value.trim()
-    val ok = typed.isNotEmpty() && typed.length <= TAG_MAX_LEN &&
+    // "Trash" is the Ring's Trash, not a tag.
+    val reserved = typed.equals("trash", ignoreCase = true)
+    val ok = typed.isNotEmpty() && typed.length <= TAG_MAX_LEN && !reserved &&
         typed.split('/').none { it.isBlank() }
     val matches = remember(known, typed) {
         known.filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) }
@@ -169,7 +171,13 @@ fun TagDialog(
                     keyboardActions = KeyboardActions(onDone = { if (ok) onTag(typed) }),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (matches.isNotEmpty()) {
+                if (reserved) {
+                    Text(
+                        "“Trash” is the Ring's Trash; pick another name.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Tm.colors.danger,
+                    )
+                } else if (matches.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5),
                         verticalArrangement = Arrangement.spacedBy(TmDimens.space1_5),

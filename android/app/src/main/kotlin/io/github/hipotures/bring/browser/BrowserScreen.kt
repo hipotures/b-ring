@@ -79,6 +79,9 @@ import androidx.compose.runtime.produceState
 import themechanics.compose.Tm
 import themechanics.compose.TmDimens
 import java.io.File
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.ui.platform.LocalContext
+import io.github.hipotures.bring.bring
 
 /** Which entries the list shows. */
 enum class Filter(val label: String, val state: EntryState?) {
@@ -98,7 +101,7 @@ fun BrowserScreen(
     dir: String,
     onDir: (String) -> Unit,
     /** Asks for [dir] with the state filter, the number of files wanted and a tag (or null). */
-    onShow: (dir: String, state: EntryState?, limit: Int, tag: String?) -> Unit,
+    onShow: (dir: String, state: EntryState?, limit: Int, tag: String?, trash: Boolean) -> Unit,
     onOpen: (Entry) -> Unit,
     header: @Composable () -> Unit,
     /** Ring path of the file being uploaded right now, if any. */
@@ -118,12 +121,29 @@ fun BrowserScreen(
     /** The folder tags of a folder and of the folders above it. */
     folderTags: suspend (dir: String) -> List<TagRule> = { emptyList() },
     onDeleteFolderTag: (TagRule) -> Unit = {},
+    /** What the Ring shows (its switches): tags, the Trash. */
+    showTags: Boolean = true,
+    showTrash: Boolean = true,
+    /** The Ring's Trash instead of [dir]. */
+    trash: Boolean = false,
+    onTrashView: (Boolean) -> Unit = {},
+    /** Files into the Trash (true) or out of it; the callback runs when it is done. */
+    onTrash: (files: List<Entry>, add: Boolean, done: () -> Unit) -> Unit = { _, _, _ -> },
+    onRestoreAll: () -> Unit = {},
 ) {
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
     // Files with this tag in this folder and below, instead of the folder's own list.
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
-    var limit by rememberSaveable(dir, filter, tag) { mutableIntStateOf(PAGE) }
-    LaunchedEffect(dir, filter, limit, tag) { onShow(dir, filter.state, limit, tag) }
+    LaunchedEffect(showTags) { if (!showTags) tag = null }
+    val state = if (trash) null else filter.state
+    var limit by rememberSaveable(dir, filter, tag, trash) { mutableIntStateOf(PAGE) }
+    LaunchedEffect(dir, state, limit, tag, trash) { onShow(dir, state, limit, tag, trash) }
+    val prefs = LocalContext.current.bring.prefs
+    var trashing by remember { mutableStateOf<List<Entry>?>(null) }
+    fun toTrash(files: List<Entry>, then: () -> Unit) {
+        if (files.isEmpty()) return
+        if (prefs.asksBeforeTrash(files.size)) trashing = files else onTrash(files, true, then)
+    }
     val allTags = browse?.tags.orEmpty()
     var tagging by remember { mutableStateOf(false) }
     var folderTagging by remember { mutableStateOf(false) }
@@ -141,7 +161,7 @@ fun BrowserScreen(
         }
     }
     // Long-press starts selecting; a tap then toggles instead of opening.
-    var selected by remember(dir) { mutableStateOf(emptySet<Long>()) }
+    var selected by remember(dir, trash) { mutableStateOf(emptySet<Long>()) }
     val picked = remember(files, selected) { files.filter { it.id in selected } }
     val selecting = picked.isNotEmpty()
     var confirm by remember { mutableStateOf(false) }
@@ -157,7 +177,7 @@ fun BrowserScreen(
         contentPadding = PaddingValues(bottom = if (selecting) 160.dp else TmDimens.space6),
     ) {
         item { header() }
-        item {
+        if (!trash) item {
             Segmented(
                 options = Filter.entries,
                 selected = filter,
@@ -179,7 +199,7 @@ fun BrowserScreen(
             )
             HorizontalDivider(thickness = TmDimens.bw2, color = Tm.colors.line2)
         }
-        if (allTags.isNotEmpty() || tag != null) {
+        if (!trash && showTags && (allTags.isNotEmpty() || tag != null)) {
             item {
                 // Always in the Ring's order (picking one moves nothing); a tap picks a tag
                 // or lets it go.
@@ -208,13 +228,23 @@ fun BrowserScreen(
             }
         }
         item {
-            Breadcrumbs(
-                dir, onDir, rootLabel = ringName, onAddFolder = onAddFolder,
-                onFolderTags = { folderTagging = true },
-            )
+            if (trash) {
+                TrashBar(
+                    count = browse?.total?.takeIf { ready },
+                    onBack = { onTrashView(false) },
+                    onRestoreAll = onRestoreAll,
+                )
+            } else {
+                Breadcrumbs(
+                    dir, onDir, rootLabel = ringName, onAddFolder = onAddFolder,
+                    onFolderTags = if (showTags) ({ folderTagging = true }) else null,
+                    trashCount = browse?.trashCount,
+                    onTrash = if (showTrash) ({ onTrashView(true) }) else null,
+                )
+            }
             RowDivider()
         }
-        if (tag != null && ready) {
+        if (!trash && tag != null && ready) {
             item {
                 Text(
                     "${files(browse.total.toInt())} tagged “$tag” in ${if (dir.isEmpty()) ringName else dir.substringAfterLast('/')} and below",
@@ -230,6 +260,7 @@ fun BrowserScreen(
                 Text(
                     when {
                         !ready -> "Loading…"
+                        trash -> "The Trash is empty. Files moved here stay where they are, hidden from their folders, until they are restored."
                         tag != null -> "No files tagged “$tag” here or below."
                         filter.state != null -> "No ${filter.label.lowercase()} files in this folder."
                         dir.isNotEmpty() -> "This folder is empty. Files added here will sync automatically."
@@ -255,6 +286,7 @@ fun BrowserScreen(
                     row.name,
                     uploading = row.item.ringPath == uploading,
                     selected = row.item.id in selected,
+                    location = if (trash) parentOf(row.item.ringPath).ifEmpty { ringName } else null,
                     onClick = { if (selecting) toggle(row.item) else onOpen(row.item) },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -278,6 +310,13 @@ fun BrowserScreen(
             onAll = { selected = rows.filterIsInstance<DirRow.File<Entry>>().map { it.item.id }.toSet() },
             onFree = { confirm = true },
             onTag = { tagging = true },
+            showTags = showTags,
+            showTrash = showTrash,
+            trash = trash,
+            onTrash = { add ->
+                val onRing = picked.filter { it.remoteFileId != null }
+                if (add) toTrash(onRing) { selected = emptySet() } else onTrash(onRing, false) { selected = emptySet() }
+            },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -308,6 +347,19 @@ fun BrowserScreen(
                 onDeleteFolderTag(it)
             },
             onDismiss = { folderTagging = false },
+        )
+    }
+
+    trashing?.let { list ->
+        ConfirmDialog(
+            title = "Move ${files(list.size)} to the Trash?",
+            text = "They stay where they are on the Ring, hidden from their folders; the Trash lists them, and they can be restored.",
+            action = "Move to Trash",
+            onConfirm = {
+                trashing = null
+                onTrash(list, true) { selected = emptySet() }
+            },
+            onDismiss = { trashing = null },
         )
     }
 
@@ -345,6 +397,10 @@ private fun SelectionBar(
     onAll: () -> Unit,
     onFree: () -> Unit,
     onTag: () -> Unit,
+    showTags: Boolean,
+    showTrash: Boolean,
+    trash: Boolean,
+    onTrash: (add: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Tm.colors
@@ -367,12 +423,32 @@ private fun SelectionBar(
                 SharpButton("Select all", onClick = onAll)
             }
             val onRing = picked.count { it.remoteFileId != null }
-            SharpButton(
-                if (onRing == 0) "Only files on the Ring can be tagged" else "Tag ($onRing)…",
-                onClick = onTag,
-                enabled = onRing > 0,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (trash) {
+                SharpButton(
+                    "Restore (${picked.size})",
+                    onClick = { onTrash(false) },
+                    primary = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                return@Column
+            }
+            if (showTags) {
+                SharpButton(
+                    if (onRing == 0) "Only files on the Ring can be tagged" else "Tag ($onRing)…",
+                    onClick = onTag,
+                    enabled = onRing > 0,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (showTrash) {
+                SharpButton(
+                    if (onRing == 0) "Only files on the Ring can go to the Trash" else "Move to Trash ($onRing)",
+                    onClick = { onTrash(true) },
+                    enabled = onRing > 0,
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             SharpButton(
                 if (freeable == 0) "Only synced files can be removed" else "Remove from phone ($freeable)",
                 onClick = onFree,
@@ -400,6 +476,8 @@ private fun Breadcrumbs(
     rootLabel: String = "Ring",
     onAddFolder: (() -> Unit)? = null,
     onFolderTags: (() -> Unit)? = null,
+    trashCount: Long? = null,
+    onTrash: (() -> Unit)? = null,
 ) {
     val c = Tm.colors
     Row(
@@ -430,6 +508,48 @@ private fun Breadcrumbs(
         if (dir.isNotEmpty() && onFolderTags != null) {
             ActionIcon(TagGlyph, "Folder tags", onFolderTags)
         }
+        if (onTrash != null) {
+            // The Ring's Trash, with how many files it holds.
+            Row(
+                Modifier
+                    .clickable(onClick = onTrash)
+                    .padding(horizontal = TmDimens.space2, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(TmDimens.space1),
+            ) {
+                Icon(Icons.Outlined.Delete, "Trash", Modifier.size(20.dp), tint = c.text2)
+                if ((trashCount ?: 0) > 0) Text("$trashCount", style = Tm.text.numeric, color = c.text2)
+            }
+        }
+    }
+}
+
+/** In place of the breadcrumbs in the Trash: back to the folders, the count, Restore all. */
+@Composable
+private fun TrashBar(count: Long?, onBack: () -> Unit, onRestoreAll: () -> Unit) {
+    val c = Tm.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(c.head2)
+            .padding(start = TmDimens.space2, end = TmDimens.space2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ActionIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to the folders", onBack)
+        Text(
+            "Trash",
+            style = Tm.text.code,
+            fontWeight = FontWeight.SemiBold,
+            color = c.text,
+            modifier = Modifier.padding(horizontal = TmDimens.space2, vertical = 12.dp),
+        )
+        Text(
+            count?.let { files(it.toInt()) } ?: "…",
+            style = Tm.text.numeric,
+            color = c.text2,
+            modifier = Modifier.weight(1f),
+        )
+        if ((count ?: 0) > 0) SharpButton("Restore all", onClick = onRestoreAll)
     }
 }
 
@@ -509,6 +629,8 @@ private fun FileRow(
     name: String,
     uploading: Boolean,
     selected: Boolean,
+    /** Where the file is, shown in the Trash. */
+    location: String? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -534,6 +656,15 @@ private fun FileRow(
         },
     ) {
         Name(name)
+        if (location != null) {
+            Text(
+                "in $location",
+                style = Tm.text.code,
+                color = Tm.colors.text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
             "${formatBytes(entry.size)} · ${formatMtime(entry.mtimeNs)}",
             style = Tm.text.numeric,

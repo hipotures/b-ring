@@ -89,6 +89,7 @@ import io.github.hipotures.bring.ui.BadgeChip
 import io.github.hipotures.bring.ui.ErrorLine
 import io.github.hipotures.bring.ui.KeyValue
 import io.github.hipotures.bring.ui.SharpButton
+import io.github.hipotures.bring.ui.ConfirmDialog
 import io.github.hipotures.bring.ui.badgesFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -102,7 +103,16 @@ import java.io.File
  * for the next / previous one. Swiping is off while a picture is zoomed in (the arrows still go).
  */
 @Composable
-fun ViewerPager(ids: List<Long>, start: Int, route: RouteStatus, uploading: String? = null) {
+fun ViewerPager(
+    ids: List<Long>,
+    start: Int,
+    route: RouteStatus,
+    uploading: String? = null,
+    showTags: Boolean = true,
+    showTrash: Boolean = true,
+    /** A file into the Trash (true) or out of it; the callback runs when it is done. */
+    onTrash: (files: List<Entry>, add: Boolean, done: () -> Unit) -> Unit = { _, _, _ -> },
+) {
     val pager = rememberPagerState(initialPage = start.coerceIn(0, (ids.size - 1).coerceAtLeast(0))) { ids.size }
     val scope = rememberCoroutineScope()
     var zoomed by remember { mutableStateOf(false) }
@@ -123,6 +133,9 @@ fun ViewerPager(ids: List<Long>, start: Int, route: RouteStatus, uploading: Stri
             hasNext = page < ids.size - 1,
             onStep = { d -> scope.launch { pager.animateScrollToPage((page + d).coerceIn(0, ids.size - 1)) } },
             onZoomed = { if (active) zoomed = it },
+            showTags = showTags,
+            showTrash = showTrash,
+            onTrash = onTrash,
         )
     }
 }
@@ -140,6 +153,9 @@ fun ViewerScreen(
     /** Go to the previous (-1) or next (+1) file. */
     onStep: ((Int) -> Unit)? = null,
     onZoomed: (Boolean) -> Unit = {},
+    showTags: Boolean = true,
+    showTrash: Boolean = true,
+    onTrash: (files: List<Entry>, add: Boolean, done: () -> Unit) -> Unit = { _, _, _ -> },
 ) {
     val context = LocalContext.current
     var entry by remember { mutableStateOf<Entry?>(null) }
@@ -187,6 +203,9 @@ fun ViewerScreen(
             e, name, kind, local, route, media, details, { details = it }, e.ringPath == uploading,
             if (media) Modifier else Modifier.weight(1f),
             onChanged = { version++ },
+            showTags = showTags,
+            showTrash = showTrash,
+            onTrash = { add -> onTrash(listOf(e), add) { version++ } },
         )
     }
 }
@@ -313,12 +332,28 @@ private fun InfoBar(
     uploading: Boolean,
     modifier: Modifier,
     onChanged: () -> Unit,
+    showTags: Boolean,
+    showTrash: Boolean,
+    onTrash: (add: Boolean) -> Unit,
 ) {
     val c = Tm.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var tagging by remember { mutableStateOf(false) }
+    var askTrash by remember { mutableStateOf(false) }
+    if (askTrash) {
+        ConfirmDialog(
+            title = "Move $name to the Trash?",
+            text = "It stays where it is on the Ring, hidden from its folder, and can be restored.",
+            action = "Move to Trash",
+            onConfirm = {
+                askTrash = false
+                onTrash(true)
+            },
+            onDismiss = { askTrash = false },
+        )
+    }
     fun tag(name: String, add: Boolean) {
         scope.launch {
             message = try {
@@ -417,7 +452,22 @@ private fun InfoBar(
                         val label = FileSources.label(s)
                         KeyValue("Source", if (label == s) s else "$label · $s", copy = true)
                     }
-                    if (e.remoteFileId != null) {
+                    if (e.trashed && showTrash) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(TmDimens.space2),
+                        ) {
+                            Text(
+                                "In the Trash: hidden from its folder.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.text,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SharpButton("Restore", primary = true, onClick = { onTrash(false) })
+                        }
+                    }
+                    if (e.remoteFileId != null && showTags) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                             Text(
                                 "Tags",
@@ -434,6 +484,11 @@ private fun InfoBar(
                                 TagChip("+ Tag", onClick = { tagging = true }, dot = false)
                             }
                         }
+                    }
+                    if (e.remoteFileId != null && showTrash && !e.trashed) {
+                        SharpButton("Move to Trash", danger = true, onClick = {
+                            if (context.bring.prefs.asksBeforeTrash(1)) askTrash = true else onTrash(true)
+                        })
                     }
                     e.blake3?.let { KeyValue("BLAKE3", it, copy = true) }
                     e.lastError?.let { KeyValue("Error", it) }

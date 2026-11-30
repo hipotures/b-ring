@@ -10,6 +10,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import io.github.hipotures.bring.TrashAsk
+import io.github.hipotures.bring.ui.ConfirmDialog
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -112,6 +117,37 @@ fun AppSettingsScreen(vm: AppViewModel) {
             )
         }
 
+        Panel(title = "Trash") {
+            val prefs = context.bring.prefs
+            var ask by remember { mutableStateOf(prefs.trashAsk) }
+            var min by remember { mutableStateOf(prefs.trashMin.toString()) }
+            Text(
+                "Moving files to the Trash asks first:",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Tm.colors.text2,
+            )
+            Segmented(TrashAsk.entries, ask, { ask = it; prefs.trashAsk = it }, label = { it.label })
+            if (ask == TrashAsk.MANY) {
+                OutlinedTextField(
+                    value = min,
+                    onValueChange = { v ->
+                        min = v.filter(Char::isDigit).take(5)
+                        min.toIntOrNull()?.takeIf { it > 0 }?.let { prefs.trashMin = it }
+                    },
+                    label = { Text("From how many files") },
+                    singleLine = true,
+                    colors = tmFieldColors(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(200.dp),
+                )
+            }
+            Text(
+                "Otherwise it is done at once, with Undo for a few seconds.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Tm.colors.text2,
+            )
+        }
+
         Panel(title = "Demo mode") {
             Segmented(
                 listOf(false, true),
@@ -162,6 +198,7 @@ fun RingSettingsScreen(
     var renamingDevice by remember { mutableStateOf(false) }
     var draftDeviceName by remember(ring.ringId, ring.deviceSlug) { mutableStateOf(ring.deviceSlug) }
     var confirmForget by remember { mutableStateOf(false) }
+    var confirmTrashOff by remember { mutableStateOf(false) }
     val multiRing = rings.size > 1
     DisposableEffect(Unit) { onDispose { vm.clearMessage() } }
 
@@ -312,6 +349,31 @@ fun RingSettingsScreen(
                 )
                 SharpButton("Open app permissions", onClick = onOpenPermissions)
             }
+        }
+
+        Panel(title = "What ${ring.name} shows") {
+            Text(
+                "For every device of this Ring. Off only hides: tags are still given, and files keep their place in the Trash.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Tm.colors.text2,
+            )
+            OnOff("Tags", ring.showTags, "Tag chips, Tag and Folder tags.") { vm.setRingSettings(showTags = it) }
+            OnOff("Trash", ring.showTrash, "Move to Trash, and the Trash next to the folders.") {
+                if (!it && (browse?.trashCount ?: 0) > 0) confirmTrashOff = true else vm.setRingSettings(showTrash = it)
+            }
+        }
+        if (confirmTrashOff) {
+            val n = browse?.trashCount ?: 0
+            ConfirmDialog(
+                title = "Turn the Trash off?",
+                text = "The $n ${if (n == 1L) "file" else "files"} in it show again in their folders. They keep the mark: turning the Trash on hides them again.",
+                action = "Turn off",
+                onConfirm = {
+                    confirmTrashOff = false
+                    vm.setRingSettings(showTrash = false)
+                },
+                onDismiss = { confirmTrashOff = false },
+            )
         }
 
         Panel(title = "Offload") {
@@ -555,5 +617,15 @@ private fun PermissionsPanel(storage: Boolean) {
                 if (p.granted) Tag("Granted", TmTone.Success) else SharpButton("Grant", primary = true, onClick = p.grant)
             }
         }
+    }
+}
+
+/** A Ring switch: its name and what it covers, Off | On. */
+@Composable
+private fun OnOff(title: String, on: Boolean, what: String, onSet: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(TmDimens.space1)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = Tm.colors.text)
+        Segmented(listOf(false, true), on, onSet, label = { if (it) "On" else "Off" })
+        Text(what, style = MaterialTheme.typography.bodySmall, color = Tm.colors.text2)
     }
 }

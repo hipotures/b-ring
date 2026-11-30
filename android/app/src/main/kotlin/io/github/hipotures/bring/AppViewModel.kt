@@ -109,17 +109,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The folder the browser asked for, read from the index (not the whole index). */
     val browse: StateFlow<Browse?> = _browse.asStateFlow()
 
-    private data class Want(val dir: String, val state: EntryState?, val limit: Int, val tag: String? = null)
+    private data class Want(
+        val dir: String,
+        val state: EntryState?,
+        val limit: Int,
+        val tag: String? = null,
+        val trash: Boolean = false,
+    )
 
     @Volatile private var want = Want("", null, 200)
     private var browseJob: Job? = null
 
     /**
      * The browser wants [dir] (a Ring path, "" for the root) filtered by [state], with [limit]
-     * files; with a [tag], the files with it in [dir] and below.
+     * files; with a [tag], the files with it in [dir] and below; with [trash], the Ring's Trash.
      */
-    fun showDir(dir: String, state: EntryState?, limit: Int, tag: String?) {
-        want = Want(dir, state, limit, tag)
+    fun showDir(dir: String, state: EntryState?, limit: Int, tag: String?, trash: Boolean = false) {
+        want = Want(dir, state, limit, tag, trash)
         reloadBrowse(withQueue = false)
     }
 
@@ -137,11 +143,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         browseJob = viewModelScope.launch(Dispatchers.IO) {
             val prev = _browse.value?.takeIf { it.ringId == id }
             val sameDir = prev != null && prev.dir == w.dir
-            val same = sameDir && prev!!.state == w.state && prev.tag == w.tag && prev.ready
+            val same = sameDir && prev!!.state == w.state && prev.tag == w.tag && prev.trash == w.trash && prev.ready
             // Anything else starts empty (but keeps what does not depend on the filter).
             var cur = if (same) prev!!.copy(limit = w.limit) else Browse(
                 id, w.dir, w.state, w.limit,
                 tag = w.tag,
+                trash = w.trash,
+                trashCount = prev?.trashCount,
                 counts = prev?.counts?.takeIf { sameDir },
                 queued = prev?.queued,
                 tags = prev?.tags,
@@ -162,16 +170,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val keep = same && !withQueue
             if (!keep || !cur.foldersReady) {
-                val folders = if (w.tag != null) emptyList() else moon.foldersFor(id, w.dir, w.state)
+                val folders = if (w.tag != null || w.trash) emptyList() else moon.foldersFor(id, w.dir, w.state)
                 publish(cur.copy(folders = folders, foldersReady = true), "folders")
             }
             val have = if (keep) cur.files.size else 0
             if (!keep || !cur.filesReady || have < w.limit) {
                 val more = (w.limit - have).coerceAtLeast(0).toUInt()
-                val (page, total) = if (w.tag != null) {
+                val (page, total) = if (w.tag != null || w.trash) {
                     val found = moon.findFilesFor(id, FileQuery(
-                        dir = w.dir, deep = true, state = w.state, kind = null, ext = null, name = null,
-                        tags = listOf(w.tag), withoutTags = emptyList(), trash = false,
+                        dir = if (w.trash) "" else w.dir, deep = true, state = w.state, kind = null, ext = null, name = null,
+                        tags = listOfNotNull(w.tag.takeIf { !w.trash }), withoutTags = emptyList(), trash = w.trash,
                         sort = FileSort.NEWEST, offset = have.toUInt(), limit = more,
                     ))
                     found.files to found.total
@@ -186,6 +194,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (withQueue || cur.tags == null) {
                 runCatching { moon.tagColorsFor(id) }.getOrNull()?.let { learnTagColors(it) }
                 publish(cur.copy(tags = runCatching { moon.tagsFor(id) }.getOrDefault(emptyList())), "tags")
+            }
+            if (withQueue || cur.trashCount == null) {
+                publish(cur.copy(trashCount = runCatching { moon.trashCountFor(id).toLong() }.getOrDefault(0L)), "trash")
             }
             if (withQueue || !sameDir || cur.counts == null) {
                 publish(cur.copy(counts = moon.dirCountsFor(id, w.dir)), "counts")
@@ -613,6 +624,80 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Something just done that can be undone for a few seconds (the Trash). */
+    data class UndoOffer(val text: String, val ringId: String, val batch: Long?)
+
+    private val _undo = MutableStateFlow<UndoOffer?>(null)
+    val undo: StateFlow<UndoOffer?> = _undo.asStateFlow()
+
+    fun dismissUndo(offer: UndoOffer) {
+        _undo.compareAndSet(offer, null)
+    }
+
+    /**
+     * Moves [files] to the Ring's Trash (or back out of it): the Trash tag on or off, nothing
+     * moves. Offers Undo; [then] runs when it is done.
+     */
+    fun trashFiles(files: List<Entry>, add: Boolean, then: () -> Unit = {}) {
+        if (isDemo() || files.isEmpty()) return
+        val id = files.first().ringId
+        trashCall(id, then) {
+            val r = bring.moon.tagEntriesFor(id, files.map { it.id }, TRASH_TAG, add)
+            val name = files.singleOrNull()?.ringPath?.substringAfterLast('/')
+            val what = name ?: "${r.changed} ${if (r.changed == 1uL) "file" else "files"}"
+            UndoOffer(if (add) "Moved to the Trash: $what" else "Restored: $what", id, r.batch)
+        }
+    }
+
+    /** Takes every file out of the active Ring's Trash. */
+    fun restoreAll(then: () -> Unit = {}) {
+        val id = activeRingId() ?: return
+        if (isDemo()) return
+        trashCall(id, then) {
+            val n = bring.moon.trashCountFor(id)
+            val all = bring.moon.findFilesFor(id, FileQuery(
+                dir = "", deep = true, state = null, kind = null, ext = null, name = null,
+                tags = emptyList(), withoutTags = emptyList(), trash = true,
+                sort = FileSort.NEWEST, offset = 0u, limit = n.toUInt(),
+            )).files
+            val r = bring.moon.tagEntriesFor(id, all.map { it.id }, TRASH_TAG, false)
+            UndoOffer("Restored ${r.changed} ${if (r.changed == 1uL) "file" else "files"}", id, r.batch)
+        }
+    }
+
+    fun undo(offer: UndoOffer) {
+        _undo.compareAndSet(offer, null)
+        val batch = offer.batch ?: return
+        tagCall { bring.moon.undoTagsFor(offer.ringId, batch); "Undone" }
+    }
+
+    private fun trashCall(ringId: String, then: () -> Unit, call: () -> UndoOffer) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val offer = try { call() } catch (e: Exception) { fail(e); null }
+            reloadBrowse()
+            withContext(Dispatchers.Main) {
+                if (offer != null) _undo.value = offer
+                then()
+            }
+        }
+    }
+
+    private suspend fun fail(e: Exception) = withContext(Dispatchers.Main) {
+        Toast.makeText(getApplication(), e.describe(), Toast.LENGTH_LONG).show()
+    }
+
+    /** Turns what the active Ring shows on or off (for all its devices); null leaves one as it is. */
+    fun setRingSettings(showTags: Boolean? = null, showTrash: Boolean? = null) = action {
+        val id = activeRingId() ?: return@action null
+        val info = bring.moon.setRingSettingsFor(id, showTags, showTrash)
+        val cur = _pairing.value as? Pairing.Paired
+        if (cur != null) {
+            _pairing.value = cur.copy(rings = cur.rings.map { if (it.ringId == id) info else it })
+        }
+        reloadBrowse()
+        null
+    }
+
     /** Tags [dir] (a Ring folder): every file in it and below gets [tag], also later ones. */
     fun tagFolder(dir: String, tag: String) {
         val id = activeRingId() ?: return
@@ -762,3 +847,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 private const val TAG = "bring"
+
+/** The Ring's one Trash tag (its kind makes it the Trash). */
+const val TRASH_TAG = "Trash"
