@@ -273,6 +273,28 @@ pub fn set_hash(
     Ok(true)
 }
 
+/// Gives a file a thumbnail made apart from hashing (an audio file's cover)
+/// if the row still describes that version and has none.
+pub fn set_thumb(
+    conn: &Connection,
+    id: i64,
+    stat: DiskStat,
+    thumb: Blake3Hash,
+) -> Result<bool, DbError> {
+    let Some(row) = file_by_id(conn, id)? else {
+        return Ok(false);
+    };
+    if row.deleted || row.stat() != stat || row.thumb.is_some() {
+        return Ok(false);
+    }
+    let seq = db::next_seq(conn)?;
+    conn.execute(
+        "UPDATE files SET thumb_blake3 = ?1, seq = ?2 WHERE id = ?3",
+        params![thumb, seq, id],
+    )?;
+    Ok(true)
+}
+
 /// The newest `seq` in the index (0 when empty).
 pub fn max_seq(conn: &mut Connection) -> Result<i64, DbError> {
     Ok(conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM files", [], |r| r.get(0))?)

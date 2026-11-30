@@ -10,6 +10,8 @@ use tracing::info;
 use crate::config::Config;
 use crate::ctl_server::CtlContext;
 use crate::hasher::{self, HashQueue};
+use crate::jobs::Jobs;
+use crate::meta::Meta;
 use crate::notify::Notifier;
 use crate::pairing::{self, Pairing};
 use crate::scanner::{self, RESERVED_DIR};
@@ -48,6 +50,8 @@ pub struct Ring {
     pub root: PathBuf,
     pub db: Db,
     pub hashq: HashQueue,
+    pub jobs: Jobs,
+    pub meta: Meta,
     pub ring_id: String,
     pub thumbs: ThumbStore,
     pub uploads: Uploads,
@@ -117,7 +121,21 @@ impl Ring {
                     source,
                 }
             })?;
-        let hashq = hasher::spawn(root.clone(), db.clone(), thumbs.clone());
+        let hashq = hasher::new(root.clone(), db.clone(), thumbs.clone());
+        let meta = Meta::open(
+            &config.data_dir.join("meta"),
+            &config.db_path(),
+            root.clone(),
+            &config.ffmpeg,
+            thumbs.clone(),
+            db.clone(),
+        )?;
+        let mut all_jobs: Vec<std::sync::Arc<dyn crate::jobs::Job>> = vec![hashq.job()];
+        all_jobs.extend(meta.jobs());
+        let jobs = Jobs::new(db.clone(), all_jobs);
+        hashq.attach(&jobs);
+        meta.attach(&jobs);
+        jobs.start();
         // Watch first, then scan: nothing that happens in between is missed.
         let watcher = watcher::spawn(root.clone(), config.debounce(), db.clone(), hashq.clone())?;
 
@@ -136,6 +154,8 @@ impl Ring {
             root,
             db,
             hashq,
+            jobs,
+            meta,
             ring_id,
             thumbs,
             uploads,
@@ -160,6 +180,8 @@ impl Ring {
             thumbs: self.thumbs.clone(),
             uploads: self.uploads.clone(),
             hashq: self.hashq.clone(),
+            jobs: self.jobs.clone(),
+            meta: self.meta.clone(),
             stream_key: self.stream_key,
             pairing: self.pairing.clone(),
             notifier: self.notifier.clone(),

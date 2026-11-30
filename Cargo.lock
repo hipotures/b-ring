@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "bring-cli"
-version = "0.1.249"
+version = "0.1.250"
 dependencies = [
  "bring-core",
  "clap",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "bring-core"
-version = "0.1.249"
+version = "0.1.250"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "bring-moon"
-version = "0.1.249"
+version = "0.1.250"
 dependencies = [
  "axum",
  "bring-core",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "bring-uniffi"
-version = "0.1.249"
+version = "0.1.250"
 dependencies = [
  "bring-core",
  "getrandom 0.4.3",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "bringd"
-version = "0.1.249"
+version = "0.1.250"
 dependencies = [
  "axum",
  "axum-server",
@@ -483,6 +483,7 @@ dependencies = [
  "http-body-util",
  "image",
  "jpeg-encoder",
+ "kamadak-exif",
  "mime_guess",
  "notify-debouncer-full",
  "notify-rust",
@@ -1532,6 +1533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kamadak-exif"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
+dependencies = [
+ "mutate_once",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1699,6 +1709,12 @@ dependencies = [
  "num-traits",
  "pxfm",
 ]
+
+[[package]]
+name = "mutate_once"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "nom"

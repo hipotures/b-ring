@@ -1,0 +1,1480 @@
+//! File metadata: what pictures, videos and audio files say about
+//! themselves (when and with what a photo was taken, where; a song's title
+//! and artist), read by background jobs and kept for search and sorting.
+//!
+//! Each kind has its own job and its own database, `meta/<kind>.db` next to
+//! the Ring index, attached to a connection of its own. Those databases
+//! hold only what can be read from the files again: deleting one makes the
+//! job read every file of the kind once more. What the owner decided (the
+//! schemas: which fields to index) lives in the Ring index.
+//!
+//! A job follows the index by `seq`: every file row changed since it last
+//! looked becomes an item to (re)read, a deleted one loses its item. Each
+//! item is read, its field set recognized as a schema ([`schema`]); files
+//! of a schema nobody decided on yet wait for the decision.
+
+pub mod extract;
+pub mod schema;
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use bring_core::db::DbError;
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+use crate::jobs::{Counts, ErrorRow, Item, Job, JobError, Jobs};
+use crate::store::{self, Db, DiskStat};
+use crate::thumbs::ThumbStore;
+use extract::{ExtractError, Extracted, Props};
+use schema::{EXTRA, Val};
+
+/// Version of the layout of `meta/<kind>.db`; another one is made anew.
+const META_VERSION: i64 = 1;
+/// Index rows looked at per step of following the index.
+const FEED_BATCH: i64 = 5000;
+/// Pending items fetched at a time.
+const TAKE_BATCH: i64 = 256;
+/// How long counts shown on screens may be old.
+const COUNTS_TTL: Duration = Duration::from_secs(3);
+/// Free pages that make a job give space back to the disk.
+const VACUUM_FREE: i64 = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Image,
+    Video,
+    Audio,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Image, Kind::Video, Kind::Audio];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Image => "image",
+            Kind::Video => "video",
+            Kind::Audio => "audio",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    fn job_id(self) -> &'static str {
+        match self {
+            Kind::Image => "meta-image",
+            Kind::Video => "meta-video",
+            Kind::Audio => "meta-audio",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Image => "Photo metadata",
+            Kind::Video => "Video metadata",
+            Kind::Audio => "Audio metadata",
+        }
+    }
+}
+
+/// Common columns of `items`, in the order of [`Columns`].
+const COLS: &[&str] = &[
+    "taken_at",
+    "make",
+    "model",
+    "lens",
+    "width",
+    "height",
+    "lat",
+    "lon",
+    "iso",
+    "exposure",
+    "fnumber",
+    "focal_mm",
+    "title",
+    "artist",
+    "album",
+    "album_artist",
+    "track",
+    "year",
+    "genre",
+    "duration_ms",
+    "codec",
+    "fps",
+    "bitrate",
+];
+
+fn ddl() -> String {
+    let cols: String = COLS
+        .iter()
+        .map(|c| {
+            let ty = match *c {
+                "width" | "height" | "iso" | "track" | "year" | "duration_ms" | "bitrate" => {
+                    "INTEGER"
+                }
+                "lat" | "lon" | "fnumber" | "focal_mm" | "fps" => "REAL",
+                _ => "TEXT",
+            };
+            format!(",\n  {c} {ty}")
+        })
+        .collect();
+    format!(
+        "CREATE TABLE m.items (
+  file_id    INTEGER PRIMARY KEY,
+  size       INTEGER NOT NULL,
+  mtime_ns   INTEGER NOT NULL,
+  -- pending | done | none (nothing to read) | waiting (for its schema) | error
+  status     TEXT NOT NULL,
+  schema_id  INTEGER,
+  error      TEXT,
+  updated_at INTEGER{cols}
+);
+CREATE INDEX m.items_status ON items(status);
+CREATE INDEX m.items_schema ON items(schema_id);
+CREATE INDEX m.items_taken ON items(taken_at) WHERE taken_at IS NOT NULL;
+-- Fields kept under their own names (target 'extra').
+CREATE TABLE m.fields (
+  file_id INTEGER NOT NULL,
+  name    TEXT NOT NULL,
+  value   TEXT NOT NULL,
+  PRIMARY KEY (file_id, name)
+) WITHOUT ROWID;
+CREATE INDEX m.fields_value ON fields(name, value);
+CREATE TABLE m.kv (
+  key   TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);"
+    )
+}
+
+/// Attaches `file` as `m`, making it (again) when it is new or of another
+/// layout.
+fn attach(c: &Connection, file: &Path) -> Result<(), DbError> {
+    let name = file.to_string_lossy();
+    c.execute("ATTACH DATABASE ?1 AS m", [name.as_ref()])?;
+    let version: i64 = c.query_row("PRAGMA m.user_version", [], |r| r.get(0))?;
+    if version == META_VERSION {
+        return Ok(());
+    }
+    if version != 0 {
+        info!(file = %file.display(), version, "metadata database of another layout; making it again");
+        c.execute("DETACH DATABASE m", [])?;
+        remove_db_files(file);
+        c.execute("ATTACH DATABASE ?1 AS m", [name.as_ref()])?;
+    }
+    // Before the first table: lets deletes give space back to the disk.
+    c.execute_batch("PRAGMA m.auto_vacuum = INCREMENTAL;")?;
+    c.query_row("PRAGMA m.journal_mode = WAL", [], |_| Ok(()))?;
+    c.execute_batch(&ddl())?;
+    c.execute_batch(&format!("PRAGMA m.user_version = {META_VERSION};"))?;
+    Ok(())
+}
+
+fn remove_db_files(file: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = file.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(p));
+    }
+}
+
+fn connect(ring_db: &Path, file: &Path) -> Result<Connection, DbError> {
+    let c = Connection::open(ring_db)?;
+    c.busy_timeout(Duration::from_secs(10))?;
+    attach(&c, file)?;
+    // Can be read again from the files: no need to wait for the disk.
+    c.execute_batch("PRAGMA m.synchronous = NORMAL;")?;
+    Ok(c)
+}
+
+fn now() -> i64 {
+    crate::devices::now_secs()
+}
+
+// ---------------------------------------------------------------------------
+// Schemas
+
+struct Known {
+    id: i64,
+    kind: Kind,
+    active: bool,
+    sigs: Vec<BTreeSet<String>>,
+    /// Field name → target.
+    fields: HashMap<String, Option<String>>,
+}
+
+#[derive(Default)]
+struct Cache {
+    loaded: bool,
+    list: Vec<Known>,
+}
+
+/// What a file's fields are.
+struct Class {
+    schema_id: i64,
+    active: bool,
+    /// Field name → target, for the fields to index.
+    targets: HashMap<String, String>,
+}
+
+/// The schemas, cached; recognizing and adding them is serialized here.
+pub struct Schemas {
+    db: Db,
+    cache: Mutex<Cache>,
+}
+
+impl Schemas {
+    fn new(db: Db) -> Self {
+        Self {
+            db,
+            cache: Mutex::new(Cache::default()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Forgets the cache (after a decision).
+    pub fn invalidate(&self) {
+        self.lock().loaded = false;
+    }
+
+    fn load(&self, cache: &mut Cache) -> Result<(), DbError> {
+        if cache.loaded {
+            return Ok(());
+        }
+        let c = self.db.lock();
+        let mut list: Vec<Known> = c
+            .prepare("SELECT id, kind, state FROM meta_schemas ORDER BY id")?
+            .query_map([], |r| {
+                Ok(Known {
+                    id: r.get(0)?,
+                    kind: Kind::parse(&r.get::<_, String>(1)?).unwrap_or(Kind::Image),
+                    active: r.get::<_, String>(2)? == "active",
+                    sigs: Vec::new(),
+                    fields: HashMap::new(),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let by_id: HashMap<i64, usize> = list.iter().enumerate().map(|(i, k)| (k.id, i)).collect();
+        for row in c
+            .prepare("SELECT schema_id, sig FROM meta_schema_sigs")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        {
+            let (id, sig) = row?;
+            if let Some(&i) = by_id.get(&id) {
+                list[i].sigs.push(schema::sig_parse(&sig));
+            }
+        }
+        for row in c
+            .prepare("SELECT schema_id, name, target FROM meta_schema_fields")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
+        {
+            let (id, name, target) = row?;
+            if let Some(&i) = by_id.get(&id) {
+                list[i].fields.insert(name, target);
+            }
+        }
+        cache.list = list;
+        cache.loaded = true;
+        Ok(())
+    }
+
+    /// Recognizes the schema of a file's fields, adding a new one (or new
+    /// fields to a known one) as needed.
+    fn classify(&self, kind: Kind, fields: &[(String, String)]) -> Result<Class, DbError> {
+        let sig = schema::signature(kind, fields.iter().map(|(n, _)| n.as_str()));
+        let mut cache = self.lock();
+        self.load(&mut cache)?;
+        let best = cache
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k.kind == kind)
+            .map(|(i, k)| {
+                let s = k
+                    .sigs
+                    .iter()
+                    .map(|s| schema::similarity(s, &sig))
+                    .fold(0.0, f64::max);
+                (i, s)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let idx = match best {
+            Some((i, s)) if s >= schema::SAME_SCHEMA => i,
+            _ => {
+                let id = self.create(kind, &sig, fields)?;
+                cache.list.push(Known {
+                    id,
+                    kind,
+                    active: false,
+                    sigs: vec![sig],
+                    fields: fields
+                        .iter()
+                        .map(|(n, _)| (n.clone(), schema::suggest(kind, n).map(str::to_owned)))
+                        .collect(),
+                });
+                cache.list.len() - 1
+            }
+        };
+        let known = &mut cache.list[idx];
+        let new: Vec<&(String, String)> = fields
+            .iter()
+            .filter(|(n, _)| !known.fields.contains_key(n))
+            .collect();
+        if !new.is_empty() {
+            // Before the decision a new field gets a suggestion like the
+            // first ones; after it, nothing until the owner looks.
+            let c = self.db.lock();
+            let mut pos: i64 = c.query_row(
+                "SELECT COALESCE(MAX(pos), 0) FROM meta_schema_fields WHERE schema_id = ?1",
+                [known.id],
+                |r| r.get(0),
+            )?;
+            for (name, value) in new {
+                pos += 1;
+                let target = (!known.active)
+                    .then(|| schema::suggest(kind, name))
+                    .flatten();
+                c.execute(
+                    "INSERT OR IGNORE INTO meta_schema_fields (schema_id, name, sample, target, decided, pos)
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+                    params![known.id, name, value, target, pos],
+                )?;
+                known.fields.insert(name.clone(), target.map(str::to_owned));
+            }
+        }
+        Ok(Class {
+            schema_id: known.id,
+            active: known.active,
+            targets: known
+                .fields
+                .iter()
+                .filter_map(|(n, t)| Some((n.clone(), t.clone()?)))
+                .collect(),
+        })
+    }
+
+    fn create(&self, kind: Kind, sig: &BTreeSet<String>, fields: &[(String, String)]) -> Result<i64, DbError> {
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO meta_schemas (kind, name, created_at) VALUES (?1, ?2, ?3)",
+            params![kind.as_str(), auto_name(kind, fields), now()],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO meta_schema_sigs (schema_id, sig) VALUES (?1, ?2)",
+            params![id, schema::sig_text(sig)],
+        )?;
+        for (pos, (name, value)) in fields.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO meta_schema_fields (schema_id, name, sample, target, pos)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, name, value, schema::suggest(kind, name), pos as i64],
+            )?;
+        }
+        if kind == Kind::Image && !fields.iter().any(|(n, _)| n == extract::GPS_FIELD) {
+            // Pictures with a position may come later; offer it now.
+            tx.execute(
+                "INSERT INTO meta_schema_fields (schema_id, name, sample, target, pos)
+                 VALUES (?1, ?2, NULL, 'gps', ?3)",
+                params![id, extract::GPS_FIELD, fields.len() as i64],
+            )?;
+        }
+        tx.commit()?;
+        info!(kind = kind.as_str(), id, fields = fields.len(), "new metadata schema");
+        Ok(id)
+    }
+}
+
+/// A name to tell a schema by: the camera, else the program that wrote it.
+fn auto_name(kind: Kind, fields: &[(String, String)]) -> Option<String> {
+    let get = |names: &[&str]| {
+        fields.iter().find_map(|(n, v)| {
+            let bare = n.to_ascii_lowercase();
+            names.contains(&bare.as_str()).then(|| v.trim_matches('"').trim().to_owned())
+        })
+    };
+    let make = get(&["make", "com.apple.quicktime.make", "com.android.manufacturer"]);
+    let model = get(&["model", "com.apple.quicktime.model", "com.android.model"]);
+    let name = match (make, model) {
+        (Some(a), Some(b)) if b.to_lowercase().starts_with(&a.to_lowercase()) => b,
+        (Some(a), Some(b)) => format!("{a} {b}"),
+        (None, Some(b)) => b,
+        (Some(a), None) => a,
+        (None, None) => match kind {
+            Kind::Image => get(&["software"])?,
+            Kind::Video | Kind::Audio => get(&["encoder", "major_brand", "encoded_by"])?,
+        },
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+// ---------------------------------------------------------------------------
+// The job
+
+#[derive(Default)]
+struct Buf {
+    queue: VecDeque<Item>,
+    inflight: HashSet<i64>,
+}
+
+/// Reads the metadata of one kind of file.
+pub struct MetaJob {
+    kind: Kind,
+    root: PathBuf,
+    ffprobe: PathBuf,
+    thumbs: ThumbStore,
+    db: Db,
+    schemas: Arc<Schemas>,
+    ring_db: PathBuf,
+    file: PathBuf,
+    conn: Mutex<Connection>,
+    buf: Mutex<Buf>,
+    counts: Mutex<Option<(Instant, Counts)>>,
+}
+
+/// The values one file gives to the common columns.
+#[derive(Default)]
+struct Columns(HashMap<&'static str, SqlValue>);
+
+impl Columns {
+    fn set(&mut self, col: &'static str, v: SqlValue) {
+        self.0.entry(col).or_insert(v);
+    }
+
+    fn from(targets: &HashMap<String, String>, ex: &Extracted) -> (Self, Vec<(String, String)>) {
+        let mut cols = Self::default();
+        let mut extras = Vec::new();
+        for (name, value) in &ex.fields {
+            let Some(target) = targets.get(name) else {
+                continue;
+            };
+            if target == EXTRA {
+                extras.push((name.clone(), value.clone()));
+                continue;
+            }
+            let Some(col) = COLS.iter().copied().find(|c| c == target) else {
+                if target == "gps"
+                    && let Some(Val::Gps(lat, lon)) = schema::convert("gps", value)
+                {
+                    cols.set("lat", SqlValue::Real(lat));
+                    cols.set("lon", SqlValue::Real(lon));
+                }
+                continue;
+            };
+            match schema::convert(target, value) {
+                Some(Val::Text(s)) => cols.set(col, SqlValue::Text(s)),
+                Some(Val::Int(n)) => cols.set(col, SqlValue::Integer(n)),
+                Some(Val::Real(f)) => cols.set(col, SqlValue::Real(f)),
+                Some(Val::Gps(..)) | None => {}
+            }
+        }
+        cols.props(&ex.props);
+        (cols, extras)
+    }
+
+    fn props(&mut self, p: &Props) {
+        let int = |v: Option<i64>| v.map(SqlValue::Integer);
+        for (col, v) in [
+            ("duration_ms", int(p.duration_ms)),
+            ("width", int(p.width)),
+            ("height", int(p.height)),
+            ("bitrate", int(p.bitrate)),
+            ("codec", p.codec.clone().map(SqlValue::Text)),
+            ("fps", p.fps.map(SqlValue::Real)),
+        ] {
+            if let Some(v) = v {
+                self.set(col, v);
+            }
+        }
+    }
+}
+
+enum Outcome {
+    /// Values for an active schema (or none at all).
+    Values {
+        status: &'static str,
+        schema_id: Option<i64>,
+        cols: Columns,
+        extras: Vec<(String, String)>,
+    },
+}
+
+impl MetaJob {
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        kind: Kind,
+        dir: &Path,
+        ring_db: &Path,
+        root: PathBuf,
+        ffprobe: PathBuf,
+        thumbs: ThumbStore,
+        db: Db,
+        schemas: Arc<Schemas>,
+    ) -> Result<Self, DbError> {
+        let file = dir.join(format!("{}.db", kind.as_str()));
+        let conn = connect(ring_db, &file)?;
+        Ok(Self {
+            kind,
+            root,
+            ffprobe,
+            thumbs,
+            db,
+            schemas,
+            ring_db: ring_db.to_owned(),
+            file,
+            conn: Mutex::new(conn),
+            buf: Mutex::new(Buf::default()),
+            counts: Mutex::new(None),
+        })
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn forget_counts(&self) {
+        *self.counts.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Follows the index one step: rows changed since the last look become
+    /// pending items, rows deleted lose theirs. Returns rows looked at.
+    fn feed(&self, c: &mut Connection) -> Result<usize, DbError> {
+        let high: i64 = c
+            .query_row("SELECT value FROM m.kv WHERE key = 'high_seq'", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        let rows: Vec<(i64, i64, bool, Option<String>, i64, i64)> = c
+            .prepare_cached(
+                "SELECT id, seq, deleted, kind, size, mtime_ns FROM files
+                 WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            )?
+            .query_map(params![high, FEED_BATCH], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let Some(last) = rows.last().map(|r| r.1) else {
+            return Ok(0);
+        };
+        let tx = c.transaction()?;
+        let mut removed = 0;
+        for (id, _, deleted, kind, size, mtime_ns) in &rows {
+            if *deleted || kind.as_deref() != Some(self.kind.as_str()) {
+                removed += tx.execute("DELETE FROM m.items WHERE file_id = ?1", [id])?;
+                tx.execute("DELETE FROM m.fields WHERE file_id = ?1", [id])?;
+            } else {
+                tx.execute(
+                    "INSERT INTO m.items (file_id, size, mtime_ns, status) VALUES (?1, ?2, ?3, 'pending')
+                     ON CONFLICT (file_id) DO UPDATE SET size = excluded.size,
+                       mtime_ns = excluded.mtime_ns, status = 'pending', error = NULL
+                     WHERE size != excluded.size OR mtime_ns != excluded.mtime_ns",
+                    params![id, size, mtime_ns],
+                )?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO m.kv (key, value) VALUES ('high_seq', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [last],
+        )?;
+        tx.commit()?;
+        if removed > 0 {
+            self.give_back_space(c);
+        }
+        Ok(rows.len())
+    }
+
+    fn give_back_space(&self, c: &Connection) {
+        let free: i64 = c
+            .query_row("PRAGMA m.freelist_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        if free >= VACUUM_FREE
+            && let Err(e) = c.execute_batch("PRAGMA m.incremental_vacuum;")
+        {
+            warn!(error = %e, "cannot give back space of the metadata database");
+        }
+    }
+
+    fn fill(&self, buf: &mut Buf) -> Result<(), DbError> {
+        let mut c = self.conn();
+        // A few steps at most, so the scheduler is not held up long.
+        for _ in 0..4 {
+            if self.feed(&mut c)? < FEED_BATCH as usize {
+                break;
+            }
+        }
+        let rows: Vec<(i64, String)> = c
+            .prepare_cached(
+                "SELECT i.file_id, f.path FROM m.items i JOIN files f ON f.id = i.file_id
+                 WHERE i.status = 'pending' ORDER BY i.file_id LIMIT ?1",
+            )?
+            .query_map([TAKE_BATCH + buf.inflight.len() as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (id, label) in rows {
+            if !buf.inflight.contains(&id) {
+                buf.queue.push_back(Item { id, label });
+            }
+        }
+        Ok(())
+    }
+
+    fn set_status(&self, id: i64, status: &str, error: Option<&str>) -> Result<(), DbError> {
+        self.conn().execute(
+            "UPDATE m.items SET status = ?2, error = ?3, updated_at = ?4 WHERE file_id = ?1",
+            params![id, status, error, now()],
+        )?;
+        Ok(())
+    }
+
+    fn read(&self, path: &Path) -> Result<Option<Extracted>, JobError> {
+        let res = match self.kind {
+            Kind::Image => extract::image(path),
+            Kind::Video | Kind::Audio => extract::media(&self.ffprobe, path),
+        };
+        match res {
+            Ok(ex) => Ok(Some(ex)),
+            Err(ExtractError::Nothing) => Ok(None),
+            Err(ExtractError::Broken(m)) => Err(JobError::Fail(m)),
+            Err(ExtractError::Busy(m)) => Err(JobError::Retry(m)),
+        }
+    }
+
+    fn process(&self, id: i64) -> Result<(), JobError> {
+        let retry = |e: DbError| JobError::Retry(e.to_string());
+        let (row, claimed, fs_path) = {
+            let c = self.conn();
+            let item: Option<(i64, i64, String)> = c
+                .query_row(
+                    "SELECT size, mtime_ns, status FROM m.items WHERE file_id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| retry(e.into()))?;
+            let Some((size, mtime_ns, status)) = item else {
+                return Ok(());
+            };
+            if status != "pending" {
+                return Ok(());
+            }
+            let row = match store::file_by_id(&c, id).map_err(retry)? {
+                Some(r) if !r.deleted => r,
+                // The next step of following the index drops the item.
+                _ => return Ok(()),
+            };
+            if row.size as i64 != size || row.mtime_ns != mtime_ns {
+                // Changed since it was queued; following the index requeues it.
+                return Ok(());
+            }
+            let Some(p) = crate::library::disk_path(&c, &self.root, &row).map_err(retry)? else {
+                return Err(JobError::Fail("its library is gone".into()));
+            };
+            (row, (size, mtime_ns), p)
+        };
+        let before = match std::fs::symlink_metadata(&fs_path) {
+            Ok(m) if m.is_file() => DiskStat::of(&m),
+            Ok(_) => return Err(JobError::Fail("not a file".into())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(JobError::Fail("the file is gone".into()));
+            }
+            Err(e) => return Err(JobError::Retry(e.to_string())),
+        };
+        if before != row.stat() {
+            return Err(JobError::Fail(
+                "the file changed; it is read again once the Ring sees the change".into(),
+            ));
+        }
+        let read = self.read(&fs_path)?;
+        let outcome = match read {
+            None => Outcome::Values {
+                status: "none",
+                schema_id: None,
+                cols: Columns::default(),
+                extras: Vec::new(),
+            },
+            Some(ex) if ex.fields.is_empty() => {
+                let mut cols = Columns::default();
+                cols.props(&ex.props);
+                self.cover(&row, before, &ex.props, &fs_path);
+                Outcome::Values {
+                    status: "none",
+                    schema_id: None,
+                    cols,
+                    extras: Vec::new(),
+                }
+            }
+            Some(ex) => {
+                self.cover(&row, before, &ex.props, &fs_path);
+                let class = self.schemas.classify(self.kind, &ex.fields).map_err(retry)?;
+                if class.active {
+                    let (cols, extras) = Columns::from(&class.targets, &ex);
+                    Outcome::Values {
+                        status: "done",
+                        schema_id: Some(class.schema_id),
+                        cols,
+                        extras,
+                    }
+                } else {
+                    // Facts of the stream are known already; the fields wait.
+                    let mut cols = Columns::default();
+                    cols.props(&ex.props);
+                    Outcome::Values {
+                        status: "waiting",
+                        schema_id: Some(class.schema_id),
+                        cols,
+                        extras: Vec::new(),
+                    }
+                }
+            }
+        };
+        self.write(id, claimed, outcome).map_err(retry)
+    }
+
+    /// An audio file's cover becomes its thumbnail.
+    fn cover(&self, row: &store::FileRow, stat: DiskStat, props: &Props, path: &Path) {
+        if self.kind != Kind::Audio || !props.cover || row.thumb.is_some() {
+            return;
+        }
+        if let Some(hash) = self.thumbs.cover(path)
+            && let Err(e) = store::set_thumb(&self.db.lock(), row.id, stat, hash)
+        {
+            warn!(error = %e, "cannot store a cover thumbnail");
+        }
+    }
+
+    fn write(&self, id: i64, claimed: (i64, i64), outcome: Outcome) -> Result<(), DbError> {
+        let Outcome::Values {
+            status,
+            schema_id,
+            cols,
+            extras,
+        } = outcome;
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let sets: String = COLS.iter().map(|c| format!(", {c} = ?")).collect();
+        let mut args: Vec<SqlValue> = vec![
+            SqlValue::Text(status.to_owned()),
+            schema_id.map_or(SqlValue::Null, SqlValue::Integer),
+            SqlValue::Integer(now()),
+        ];
+        for col in COLS {
+            args.push(cols.0.get(col).cloned().unwrap_or(SqlValue::Null));
+        }
+        args.extend([
+            SqlValue::Integer(id),
+            SqlValue::Integer(claimed.0),
+            SqlValue::Integer(claimed.1),
+        ]);
+        let n = tx.execute(
+            &format!(
+                "UPDATE m.items SET status = ?, schema_id = ?, error = NULL, updated_at = ?{sets}
+                 WHERE file_id = ? AND size = ? AND mtime_ns = ? AND status = 'pending'"
+            ),
+            rusqlite::params_from_iter(args),
+        )?;
+        tx.execute("DELETE FROM m.fields WHERE file_id = ?1", [id])?;
+        if n > 0 {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO m.fields (file_id, name, value) VALUES (?1, ?2, ?3)",
+            )?;
+            for (name, value) in &extras {
+                ins.execute(params![id, name, value])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Items of a schema are read again (after a decision about it).
+    fn requeue_schema(&self, schema_id: i64) -> Result<usize, DbError> {
+        let n = self.conn().execute(
+            "UPDATE m.items SET status = 'pending', error = NULL
+             WHERE schema_id = ?1 AND status IN ('waiting', 'done', 'error')",
+            [schema_id],
+        )?;
+        self.forget_counts();
+        Ok(n)
+    }
+
+    fn move_schema(&self, from: i64, into: i64) -> Result<usize, DbError> {
+        let n = self.conn().execute(
+            "UPDATE m.items SET schema_id = ?2, status = 'pending', error = NULL
+             WHERE schema_id = ?1",
+            params![from, into],
+        )?;
+        self.forget_counts();
+        Ok(n)
+    }
+
+    /// Files per schema: (all, waiting).
+    fn per_schema(&self) -> Result<HashMap<i64, (u64, u64)>, DbError> {
+        let c = self.conn();
+        let mut stmt = c.prepare(
+            "SELECT schema_id, count(*), sum(status = 'waiting') FROM m.items
+             WHERE schema_id IS NOT NULL GROUP BY schema_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, (r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Throws the database away and starts again.
+    pub fn rebuild(&self) -> Result<(), DbError> {
+        let mut buf = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = self.conn();
+        c.execute("DETACH DATABASE m", [])?;
+        remove_db_files(&self.file);
+        *c = connect(&self.ring_db, &self.file)?;
+        buf.queue.clear();
+        self.forget_counts();
+        info!(kind = self.kind.as_str(), "metadata database made anew");
+        Ok(())
+    }
+
+    fn values_of(&self, id: i64) -> Result<Option<FileValues>, DbError> {
+        let c = self.conn();
+        let cols: String = COLS.iter().map(|c| format!(", {c}")).collect();
+        let row = c
+            .query_row(
+                &format!("SELECT status, schema_id, error{cols} FROM m.items WHERE file_id = ?1"),
+                [id],
+                |r| {
+                    let mut values = Vec::new();
+                    for (i, col) in COLS.iter().enumerate() {
+                        let v: SqlValue = r.get(3 + i)?;
+                        let text = match v {
+                            SqlValue::Null => continue,
+                            SqlValue::Integer(n) => n.to_string(),
+                            SqlValue::Real(f) => format!("{f}"),
+                            SqlValue::Text(s) => s,
+                            SqlValue::Blob(_) => continue,
+                        };
+                        values.push(NamedValue {
+                            name: (*col).to_owned(),
+                            value: text,
+                        });
+                    }
+                    Ok(FileValues {
+                        status: r.get(0)?,
+                        schema_id: r.get(1)?,
+                        error: r.get(2)?,
+                        values,
+                        extras: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut fv) = row else {
+            return Ok(None);
+        };
+        fv.extras = c
+            .prepare("SELECT name, value FROM m.fields WHERE file_id = ?1 ORDER BY name")?
+            .query_map([id], |r| {
+                Ok(NamedValue {
+                    name: r.get(0)?,
+                    value: r.get(1)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(Some(fv))
+    }
+}
+
+impl Job for MetaJob {
+    fn id(&self) -> &'static str {
+        self.kind.job_id()
+    }
+    fn title(&self) -> &'static str {
+        self.kind.title()
+    }
+    fn priority(&self) -> i32 {
+        // Pictures are the most, audio the least likely to be looked for.
+        match self.kind {
+            Kind::Image => 50,
+            Kind::Video => 40,
+            Kind::Audio => 30,
+        }
+    }
+    fn next(&self) -> Option<Item> {
+        let mut buf = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+        if buf.queue.is_empty()
+            && let Err(e) = self.fill(&mut buf)
+        {
+            warn!(kind = self.kind.as_str(), error = %e, "cannot look for metadata work");
+            return None;
+        }
+        while let Some(item) = buf.queue.pop_front() {
+            if buf.inflight.insert(item.id) {
+                return Some(item);
+            }
+        }
+        None
+    }
+    fn run(&self, item: &Item) -> Result<(), JobError> {
+        let res = self.process(item.id);
+        self.forget_counts();
+        res
+    }
+    fn failed(&self, item: &Item, message: &str) {
+        if let Err(e) = self.set_status(item.id, "error", Some(message)) {
+            warn!(error = %e, "cannot record a metadata error");
+        }
+    }
+    fn release(&self, item: &Item) {
+        self.buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .inflight
+            .remove(&item.id);
+    }
+    fn counts(&self) -> Counts {
+        let mut cached = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, c)) = &*cached
+            && at.elapsed() < COUNTS_TTL
+        {
+            return c.clone();
+        }
+        let mut counts = Counts::default();
+        let res: Result<(), rusqlite::Error> = (|| {
+            let c = self.conn();
+            let mut stmt = c.prepare_cached("SELECT status, count(*) FROM m.items GROUP BY status")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (status, n) = row?;
+                let n = n as u64;
+                match status.as_str() {
+                    "pending" => counts.pending += n,
+                    "waiting" => counts.waiting += n,
+                    "error" => counts.errors += n,
+                    _ => counts.done += n,
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            warn!(error = %e, "cannot count metadata items");
+        }
+        *cached = Some((Instant::now(), counts.clone()));
+        counts
+    }
+    fn errors(&self, limit: usize) -> Vec<ErrorRow> {
+        let c = self.conn();
+        let res: Result<Vec<ErrorRow>, rusqlite::Error> = (|| {
+            c.prepare(
+                "SELECT f.path, i.error, COALESCE(i.updated_at, 0) FROM m.items i
+                 JOIN files f ON f.id = i.file_id
+                 WHERE i.status = 'error' ORDER BY i.updated_at DESC LIMIT ?1",
+            )?
+            .query_map([limit as i64], |r| {
+                Ok(ErrorRow {
+                    label: r.get(0)?,
+                    message: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    at: r.get(2)?,
+                })
+            })?
+            .collect()
+        })();
+        res.unwrap_or_else(|e| {
+            warn!(error = %e, "cannot list metadata errors");
+            Vec::new()
+        })
+    }
+    fn retry_errors(&self) -> u64 {
+        let n = self
+            .conn()
+            .execute(
+                "UPDATE m.items SET status = 'pending', error = NULL WHERE status = 'error'",
+                [],
+            )
+            .unwrap_or(0);
+        self.forget_counts();
+        n as u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The service
+
+/// All metadata jobs and the schemas they share.
+#[derive(Clone)]
+pub struct Meta {
+    jobs: Vec<Arc<MetaJob>>,
+    schemas: Arc<Schemas>,
+    db: Db,
+    scheduler: Arc<OnceLock<Jobs>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NamedValue {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileValues {
+    pub status: String,
+    pub schema_id: Option<i64>,
+    pub error: Option<String>,
+    /// Common fields (column name → value).
+    pub values: Vec<NamedValue>,
+    /// Fields kept under their own names.
+    pub extras: Vec<NamedValue>,
+}
+
+/// `GET /files/{id}/meta`.
+#[derive(Debug, Serialize)]
+pub struct FileMeta {
+    pub kind: Option<Kind>,
+    pub indexed: Option<FileValues>,
+    pub schema_name: Option<String>,
+    /// Everything the file says, read now.
+    pub all: Vec<NamedValue>,
+    pub read_error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchemaField {
+    pub name: String,
+    pub sample: Option<String>,
+    pub target: Option<String>,
+    pub decided: bool,
+    pub suggested: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchemaView {
+    pub id: i64,
+    pub kind: Kind,
+    pub name: Option<String>,
+    pub state: String,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+    pub files: u64,
+    pub waiting: u64,
+    /// Field sets recognized as this schema.
+    pub sets: u64,
+    pub fields: Vec<SchemaField>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Target {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchemasView {
+    pub schemas: Vec<SchemaView>,
+    pub targets: Vec<Target>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FieldChoice {
+    pub name: String,
+    pub target: Option<String>,
+}
+
+/// `PUT /meta/schemas/{id}`: the decision.
+#[derive(Debug, Deserialize)]
+pub struct Decision {
+    pub name: Option<String>,
+    pub fields: Vec<FieldChoice>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MetaError {
+    #[error("no such schema")]
+    NoSchema,
+    #[error("{0}")]
+    Invalid(String),
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
+impl From<rusqlite::Error> for MetaError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e.into())
+    }
+}
+
+impl Meta {
+    /// Opens (making as needed) `dir/<kind>.db` for every kind.
+    pub fn open(
+        dir: &Path,
+        ring_db: &Path,
+        root: PathBuf,
+        ffmpeg: &Path,
+        thumbs: ThumbStore,
+        db: Db,
+    ) -> Result<Self, DbError> {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            DbError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(format!("cannot make {}: {e}", dir.display())),
+            ))
+        })?;
+        let schemas = Arc::new(Schemas::new(db.clone()));
+        let ffprobe = extract::ffprobe_for(ffmpeg);
+        let jobs = Kind::ALL
+            .into_iter()
+            .map(|k| {
+                MetaJob::open(
+                    k,
+                    dir,
+                    ring_db,
+                    root.clone(),
+                    ffprobe.clone(),
+                    thumbs.clone(),
+                    db.clone(),
+                    schemas.clone(),
+                )
+                .map(Arc::new)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            jobs,
+            schemas,
+            db,
+            scheduler: Arc::new(OnceLock::new()),
+        })
+    }
+
+    /// The jobs, to hand to the scheduler.
+    pub fn jobs(&self) -> Vec<Arc<dyn Job>> {
+        self.jobs.iter().map(|j| j.clone() as Arc<dyn Job>).collect()
+    }
+
+    pub fn attach(&self, jobs: &Jobs) {
+        let _ = self.scheduler.set(jobs.clone());
+    }
+
+    fn wake(&self) {
+        if let Some(j) = self.scheduler.get() {
+            j.wake();
+        }
+    }
+
+    fn job(&self, kind: Kind) -> &MetaJob {
+        self.jobs.iter().find(|j| j.kind == kind).expect("a job per kind")
+    }
+
+    /// The job with this scheduler id (`meta-image`, …).
+    pub fn job_by_id(&self, id: &str) -> Option<&MetaJob> {
+        self.jobs.iter().map(|j| &**j).find(|j| j.kind.job_id() == id)
+    }
+
+    /// Schemas waiting for a decision.
+    pub fn new_schemas(&self) -> Result<u64, DbError> {
+        let n: i64 = self.db.lock().query_row(
+            "SELECT count(*) FROM meta_schemas WHERE state = 'new'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
+    }
+
+    pub fn schemas(&self) -> Result<SchemasView, MetaError> {
+        let mut counts: HashMap<i64, (u64, u64)> = HashMap::new();
+        for j in &self.jobs {
+            counts.extend(j.per_schema()?);
+        }
+        let c = self.db.lock();
+        let mut fields: HashMap<i64, Vec<SchemaField>> = HashMap::new();
+        let kinds: HashMap<i64, Kind> = c
+            .prepare("SELECT id, kind FROM meta_schemas")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok().and_then(|(id, k)| Some((id, Kind::parse(&k)?))))
+            .collect();
+        for row in c
+            .prepare(
+                "SELECT schema_id, name, sample, target, decided FROM meta_schema_fields
+                 ORDER BY schema_id, pos, name",
+            )?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            })?
+        {
+            let (id, name, sample, target, decided) = row?;
+            let kind = kinds.get(&id).copied().unwrap_or(Kind::Image);
+            let suggested = schema::suggest(kind, &name);
+            fields.entry(id).or_default().push(SchemaField {
+                name,
+                sample,
+                target,
+                decided,
+                suggested,
+            });
+        }
+        let sets: HashMap<i64, u64> = c
+            .prepare("SELECT schema_id, count(*) FROM meta_schema_sigs GROUP BY schema_id")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64)))?
+            .collect::<Result<_, _>>()?;
+        let schemas = c
+            .prepare(
+                "SELECT id, kind, name, state, created_at, decided_at FROM meta_schemas
+                 ORDER BY state = 'active', created_at DESC, id DESC",
+            )?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|(id, kind, name, state, created_at, decided_at)| {
+                let (files, waiting) = counts.get(&id).copied().unwrap_or_default();
+                SchemaView {
+                    id,
+                    kind: Kind::parse(&kind).unwrap_or(Kind::Image),
+                    name,
+                    state,
+                    created_at,
+                    decided_at,
+                    files,
+                    waiting,
+                    sets: sets.get(&id).copied().unwrap_or(0),
+                    fields: fields.remove(&id).unwrap_or_default(),
+                }
+            })
+            .collect();
+        Ok(SchemasView {
+            schemas,
+            targets: schema::TARGETS
+                .iter()
+                .map(|(id, label)| Target { id, label })
+                .chain([Target {
+                    id: EXTRA,
+                    label: "As is",
+                }])
+                .collect(),
+        })
+    }
+
+    fn kind_of(&self, c: &Connection, id: i64) -> Result<Kind, MetaError> {
+        let kind: Option<String> = c
+            .query_row("SELECT kind FROM meta_schemas WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        kind.and_then(|k| Kind::parse(&k)).ok_or(MetaError::NoSchema)
+    }
+
+    /// Takes the owner's decision: what each field fills (fields left out
+    /// keep theirs); the schema's files are read again.
+    pub fn decide(&self, id: i64, d: &Decision) -> Result<usize, MetaError> {
+        for f in &d.fields {
+            if let Some(t) = &f.target
+                && !schema::is_target(t)
+            {
+                return Err(MetaError::Invalid(format!("unknown field {t:?}")));
+            }
+        }
+        let kind = {
+            let mut c = self.db.lock();
+            let kind = self.kind_of(&c, id)?;
+            let tx = c.transaction()?;
+            for f in &d.fields {
+                tx.execute(
+                    "UPDATE meta_schema_fields SET target = ?3, decided = 1
+                     WHERE schema_id = ?1 AND name = ?2",
+                    params![id, f.name, f.target],
+                )?;
+            }
+            // Deciding is seeing every field.
+            tx.execute(
+                "UPDATE meta_schema_fields SET decided = 1 WHERE schema_id = ?1",
+                [id],
+            )?;
+            tx.execute(
+                "UPDATE meta_schemas SET state = 'active', decided_at = ?2,
+                   name = COALESCE(?3, name) WHERE id = ?1",
+                params![id, now(), d.name.as_deref().map(str::trim).filter(|n| !n.is_empty())],
+            )?;
+            tx.commit()?;
+            kind
+        };
+        self.schemas.invalidate();
+        let n = self.job(kind).requeue_schema(id)?;
+        self.wake();
+        info!(id, requeued = n, "metadata schema decided");
+        Ok(n)
+    }
+
+    /// Makes `from` part of `into` (the same camera seen with other fields):
+    /// its field sets and fields go over, its files are read again.
+    pub fn merge(&self, from: i64, into: i64) -> Result<usize, MetaError> {
+        if from == into {
+            return Err(MetaError::Invalid("a schema cannot join itself".into()));
+        }
+        let kind = {
+            let mut c = self.db.lock();
+            let (a, b) = (self.kind_of(&c, from)?, self.kind_of(&c, into)?);
+            if a != b {
+                return Err(MetaError::Invalid("schemas of different kinds".into()));
+            }
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT OR IGNORE INTO meta_schema_sigs (schema_id, sig)
+                 SELECT ?2, sig FROM meta_schema_sigs WHERE schema_id = ?1",
+                params![from, into],
+            )?;
+            // Fields `into` has not seen come over undecided.
+            tx.execute(
+                "INSERT OR IGNORE INTO meta_schema_fields (schema_id, name, sample, target, decided, pos)
+                 SELECT ?2, f.name, f.sample,
+                        CASE WHEN (SELECT state FROM meta_schemas WHERE id = ?2) = 'active'
+                             THEN NULL ELSE f.target END,
+                        0, f.pos + 10000
+                 FROM meta_schema_fields f WHERE f.schema_id = ?1",
+                params![from, into],
+            )?;
+            tx.execute("DELETE FROM meta_schemas WHERE id = ?1", [from])?;
+            tx.commit()?;
+            a
+        };
+        self.schemas.invalidate();
+        let n = self.job(kind).move_schema(from, into)?;
+        self.wake();
+        info!(from, into, requeued = n, "metadata schemas merged");
+        Ok(n)
+    }
+
+    /// Forgets a schema; its files are read again and make it anew.
+    pub fn forget(&self, id: i64) -> Result<usize, MetaError> {
+        let kind = {
+            let c = self.db.lock();
+            let kind = self.kind_of(&c, id)?;
+            c.execute("DELETE FROM meta_schemas WHERE id = ?1", [id])?;
+            kind
+        };
+        self.schemas.invalidate();
+        let n = self.job(kind).requeue_schema(id)?;
+        self.wake();
+        Ok(n)
+    }
+
+    /// Throws away and remakes the database of a job.
+    pub fn rebuild(&self, job_id: &str) -> Result<bool, DbError> {
+        let Some(job) = self.job_by_id(job_id) else {
+            return Ok(false);
+        };
+        job.rebuild()?;
+        self.wake();
+        Ok(true)
+    }
+
+    /// What is indexed of a file, and all it says (read now; blocking).
+    pub fn file(&self, root: &Path, file_id: i64) -> Result<Option<FileMeta>, MetaError> {
+        let (row, path) = {
+            let c = self.db.lock();
+            let Some(row) = store::file_by_id(&c, file_id)? else {
+                return Ok(None);
+            };
+            if row.deleted {
+                return Ok(None);
+            }
+            let path = crate::library::disk_path(&c, root, &row)?;
+            (row, path)
+        };
+        let kind: Option<Kind> = {
+            let c = self.db.lock();
+            c.query_row("SELECT kind FROM files WHERE id = ?1", [row.id], |r| {
+                r.get::<_, Option<String>>(0)
+            })?
+            .and_then(|k| Kind::parse(&k))
+        };
+        let Some(kind) = kind else {
+            return Ok(Some(FileMeta {
+                kind: None,
+                indexed: None,
+                schema_name: None,
+                all: Vec::new(),
+                read_error: None,
+            }));
+        };
+        let job = self.job(kind);
+        let indexed = job.values_of(file_id)?;
+        let schema_name = match indexed.as_ref().and_then(|v| v.schema_id) {
+            Some(id) => self
+                .db
+                .lock()
+                .query_row("SELECT name FROM meta_schemas WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?
+                .flatten(),
+            None => None,
+        };
+        let (all, read_error) = match path {
+            None => (Vec::new(), Some("its library is gone".to_owned())),
+            Some(p) => match job.read(&p) {
+                Ok(Some(ex)) => {
+                    let mut all: Vec<NamedValue> = ex
+                        .fields
+                        .into_iter()
+                        .map(|(name, value)| NamedValue { name, value })
+                        .collect();
+                    let p = ex.props;
+                    for (name, v) in [
+                        ("duration_ms", p.duration_ms.map(|v| v.to_string())),
+                        ("width", p.width.map(|v| v.to_string())),
+                        ("height", p.height.map(|v| v.to_string())),
+                        ("codec", p.codec),
+                        ("fps", p.fps.map(|v| v.to_string())),
+                        ("bitrate", p.bitrate.map(|v| v.to_string())),
+                    ] {
+                        if let Some(value) = v {
+                            all.push(NamedValue {
+                                name: format!("({name})"),
+                                value,
+                            });
+                        }
+                    }
+                    (all, None)
+                }
+                Ok(None) => (Vec::new(), None),
+                Err(e) => (Vec::new(), Some(e.to_string())),
+            },
+        };
+        Ok(Some(FileMeta {
+            kind: Some(kind),
+            indexed,
+            schema_name,
+            all,
+            read_error,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests;

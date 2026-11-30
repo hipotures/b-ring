@@ -24,6 +24,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0007_tag_colors.sql"),
     include_str!("ring/0008_trash_and_switches.sql"),
     include_str!("ring/0009_hidden.sql"),
+    include_str!("ring/0010_meta_schemas.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -177,7 +178,11 @@ mod tests {
                 "library_devices",
                 "library_errors",
                 "meta",
+                "meta_schema_fields",
+                "meta_schema_sigs",
+                "meta_schemas",
                 "source_names",
+                "sqlite_sequence",
                 "tag_batch_files",
                 "tag_batches",
                 "tag_rules",

@@ -5,6 +5,7 @@ mod device;
 mod files;
 mod health;
 mod index;
+mod jobs;
 mod pair;
 mod tags;
 mod thumbs;
@@ -40,6 +41,8 @@ pub struct AppState {
     pub thumbs: ThumbStore,
     pub uploads: Uploads,
     pub hashq: HashQueue,
+    pub jobs: crate::jobs::Jobs,
+    pub meta: crate::meta::Meta,
     /// Key for signed stream URLs (`meta.stream_key`).
     pub stream_key: [u8; 32],
     pub pairing: Pairing,
@@ -79,6 +82,17 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/settings",
             get(index::settings).put(index::set_settings),
         )
+        .route("/api/v1/jobs", get(jobs::list).put(jobs::update))
+        .route("/api/v1/jobs/{id}/errors", get(jobs::errors))
+        .route("/api/v1/jobs/{id}/retry", post(jobs::retry))
+        .route("/api/v1/jobs/{id}/rebuild", post(jobs::rebuild))
+        .route("/api/v1/meta/schemas", get(jobs::schemas))
+        .route(
+            "/api/v1/meta/schemas/{id}",
+            axum::routing::put(jobs::decide).delete(jobs::forget),
+        )
+        .route("/api/v1/meta/schemas/{id}/merge", post(jobs::merge))
+        .route("/api/v1/files/{id}/meta", get(jobs::file_meta))
         .route("/api/v1/tags", get(tags::list))
         .route("/api/v1/tags/rules", get(tags::rules).post(tags::add_rule))
         .route(

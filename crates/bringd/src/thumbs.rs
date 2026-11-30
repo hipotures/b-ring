@@ -135,6 +135,15 @@ impl ThumbStore {
             .or_else(|| self.ffmpeg_frame(file, false))
     }
 
+    /// Makes a thumbnail from the picture an audio file carries (its cover).
+    /// Blocking; `None` when there is none or it cannot be read.
+    pub fn cover(&self, file: &Path) -> Option<Blake3Hash> {
+        let img = self.ffmpeg_frame(file, false)?;
+        let jpeg = render(&img).ok()?;
+        let hash = hash_bytes(&jpeg);
+        self.store(&hash, &jpeg).ok().map(|()| hash)
+    }
+
     /// Deletes a stored preview (if there is one).
     pub fn remove_preview(&self, key: &str) {
         let _ = std::fs::remove_file(previews_dir(&self.dir).join(format!("{key}.jpg")));
