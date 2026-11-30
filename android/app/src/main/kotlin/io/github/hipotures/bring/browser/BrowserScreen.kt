@@ -606,10 +606,12 @@ private fun TrashBar(files: Int?, folders: Int, onBack: () -> Unit, onRestoreAll
             modifier = Modifier.padding(horizontal = TmDimens.space2, vertical = 12.dp),
         )
         Text(
-            files?.let { itemsCount(it, folders) } ?: "…",
+            files?.let { itemsCount(it, folders).replace(" and ", " · ") } ?: "…",
             style = Tm.text.numeric,
             color = c.text2,
-            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = TmDimens.space2),
         )
         if ((count ?: 0) > 0) SharpButton("Restore all", onClick = onRestoreAll)
     }
