@@ -264,3 +264,38 @@ fn settings_default_on_and_switch() {
     .unwrap();
     assert!(!s.show_tags && s.show_trash);
 }
+
+#[test]
+fn migration_makes_an_old_trash_tag_the_trash() {
+    let mut c = rusqlite::Connection::open_in_memory().unwrap();
+    c.pragma_update(None, "user_version", 0u32).unwrap();
+    for sql in [
+        include_str!("../../../bring-core/src/db/ring/0001_init.sql"),
+        include_str!("../../../bring-core/src/db/ring/0002_source.sql"),
+        include_str!("../../../bring-core/src/db/ring/0003_added.sql"),
+        include_str!("../../../bring-core/src/db/ring/0004_libraries.sql"),
+        include_str!("../../../bring-core/src/db/ring/0005_library_mounts.sql"),
+        include_str!("../../../bring-core/src/db/ring/0006_tags.sql"),
+        include_str!("../../../bring-core/src/db/ring/0007_tag_colors.sql"),
+    ] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.pragma_update(None, "user_version", 7u32).unwrap();
+    // A device of a Ring without the Trash gave a file the tag "trash".
+    c.execute_batch(
+        "INSERT INTO files (path, folder, size, mtime_ns, seq) VALUES ('a.jpg', '', 1, 1, 1);
+         INSERT INTO tags (name, created_at) VALUES ('trash', 1);
+         INSERT INTO file_tags (file_id, tag_id, via) VALUES (1, 1, 'user');
+         UPDATE meta SET value = 2 WHERE key = 'next_seq';",
+    )
+    .unwrap();
+    db::migrate(&mut c, Role::Ring).unwrap();
+    let (n, name, kind): (i64, String, String) = c
+        .query_row("SELECT count(*), max(name), max(kind) FROM tags", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!((n, name.as_str(), kind.as_str()), (1, "Trash", "trash"));
+    assert_eq!(of_file(&c, 1).unwrap()[0].kind.as_deref(), Some("trash"));
+    assert!(seq(&c, 1) >= 2, "re-sent to the Moons");
+}
