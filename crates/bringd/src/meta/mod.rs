@@ -419,7 +419,7 @@ fn auto_name(kind: Kind, fields: &[(String, String)]) -> Option<String> {
         (Some(a), None) => a,
         (None, None) => match kind {
             Kind::Image => get(&["software"])?,
-            Kind::Video | Kind::Audio => get(&["encoder", "major_brand", "encoded_by"])?,
+            Kind::Video | Kind::Audio => get(&["encoder", "encoded_by"])?,
         },
     };
     (!name.is_empty()).then_some(name)

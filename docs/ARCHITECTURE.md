@@ -225,6 +225,58 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
   is older than itself (`ring_overview_for`): Rings need not know each other,
   each device knows its Rings and each Ring its devices.
 
+#### Background jobs and file metadata (`ring/0010_meta_schemas.sql`, `meta/*.db`)
+
+- **Jobs** (`bringd::jobs`): one scheduler for work that follows the index.
+  A job (`trait Job`) hands out one unit at a time (`next`), runs it (`run`)
+  and keeps its own state in the database, so nothing waits in a long queue
+  in memory. Jobs run by priority: `hash` (hashes and thumbnails, 100), then
+  `meta-image` (50), `meta-video` (40), `meta-audio` (30). A unit is never
+  stopped halfway: when a more important job has work, a lower one ends its
+  current file and waits. `slots` (default 1, ≤ 16) caps the threads
+  (`bring-job-N`) of all jobs, `workers` the threads of one job, `paused`
+  stops one; all kept as JSON in `meta.jobs`. A unit that fails as *busy*
+  (`JobError::Retry`: locked disk, missing tool, timeout) is tried 3 times
+  with 2 s, 4 s sleeps; a *broken* one (`Fail`, or a panic) is recorded with
+  its message and the job goes on. Library scanning is not a job yet.
+- **Metadata**: Exif of pictures (`kamadak-exif`: JPEG, HEIC/AVIF, PNG, WebP,
+  TIFF, raw formats on TIFF incl. RW2/ORF; GPS is joined into one made-up
+  field `GPSPosition = "lat,lon"`), tags and stream facts of videos and audio
+  (`ffprobe` next to the configured `ffmpeg`; file tags by their own names,
+  first-stream tags as `video:<name>` / `audio:<name>`, so custom tags of
+  re-encoded videos are fields like any other). Values are cut at 400 chars;
+  MakerNote and binary blobs over 64 bytes are left out. An audio file's
+  cover (ID3 `APIC`, MP4 `covr`: an attached-picture stream) becomes its
+  thumbnail.
+- **Schemas** (in `ring.db`: `meta_schemas`, `meta_schema_sigs`,
+  `meta_schema_fields`): a file's schema is the *set of its field names*,
+  never values (GPS fields of pictures, location tags of videos left out, as
+  they come and go per shot). Two sets with Jaccard similarity ≥ 0.85 are
+  one schema (a set seen this way is kept as one more signature). A new
+  schema is `new`: its files wait (`waiting`) until a person decides, in the
+  browser only, which fields to index and as what (a common column, *as is*
+  into `fields`, or not at all); it is then `active` and its files are read.
+  A field first seen after the decision is listed as new and not indexed
+  until decided; choosing a field later reads that schema's files again.
+  Schemas can be renamed, joined into another one of the same kind (its
+  files are read again under it) or forgotten (its files are classified
+  anew).
+- **Meta databases** (`<data_dir>/meta/{image,video,audio}.db`): one SQLite
+  file per kind, attached as `m` to a connection of `ring.db`, so it can be
+  dropped and built again (`POST /jobs/{id}/rebuild`) without touching the
+  index. `items` (one row per file: `size`/`mtime_ns` it was read at,
+  `status` = `pending` · `done` · `none` (nothing in the file) · `waiting` ·
+  `error`, `schema_id`, and the common columns `taken_at`, `make`, `model`,
+  `lens`, `width`, `height`, `lat`, `lon`, `iso`, `exposure`, `fnumber`,
+  `focal_mm`, `title`, `artist`, `album`, `album_artist`, `track`, `year`,
+  `genre`, `duration_ms`, `codec`, `fps`, `bitrate`), `fields` (`file_id`,
+  `name`, `value`; fields kept as is) and `kv` (`high_seq`). A feeder follows
+  `files.seq` past `high_seq`: new or changed files of the kind become
+  `pending`, deleted ones lose their rows. `user_version` other than the
+  build's `META_VERSION` makes the file anew; `auto_vacuum = INCREMENTAL`
+  gives free pages back once 4096 pile up. Search uses `LIKE` on these short
+  values plus indexes; FTS5 is for long texts (descriptions, PDFs) later.
+
 ### 2.2 Moon (Android, same `bring-core::db` module)
 
 ```sql
@@ -358,6 +410,16 @@ Authenticated:
 | POST   | `/tags/files` | `{tag, add, file_ids}` (≤ 1M ids): by hand → `{changed, batch}` |
 | POST   | `/tags/batches/{id}/undo` | take a batch back → `{changed}` |
 | POST   | `/tags/delete` | `{tag}`: off every file, with its rules → `{changed}` |
+| GET    | `/jobs` | `{slots, max_slots, jobs:[{id, title, priority, state, workers, paused, running, pending, done, errors, waiting, per_minute}], new_schemas}` |
+| PUT    | `/jobs` | `{slots?, jobs?:{<id>:{workers?, paused?}}}` → as `GET` |
+| GET    | `/jobs/{id}/errors?limit=` | `[{label, message, at}]` |
+| POST   | `/jobs/{id}/retry` | errors back to pending → `{retried}` |
+| POST   | `/jobs/{id}/rebuild` | `meta-*` only: drop that meta DB and read all again → `204` |
+| GET    | `/meta/schemas` | `{schemas:[{id, kind, name, state, files, waiting, sets, fields:[{name, sample, target, decided, suggested}]}], targets:[{id, label}]}` |
+| PUT    | `/meta/schemas/{id}` | `{name?, fields:[{name, target?}]}`: the decision → `{requeued}` |
+| POST   | `/meta/schemas/{id}/merge` | `{into}` → `{requeued}` |
+| DELETE | `/meta/schemas/{id}` | forget; its files are classified again → `{requeued}` |
+| GET    | `/files/{id}/meta` | `{kind, indexed:{status, schema_id, error, values, extras}, schema_name, all, read_error}` (`all`: read from the file now) |
 
 **Stream URLs.** `url` is *relative* (`/api/v1/files/{id}/content?st=…`); the
 client prefixes the base URL it is using (LAN or WAN). The token is
@@ -712,6 +774,14 @@ its trigger: start, files, timer or manual), `GET /api/dirs?path=` and
 `GET /api/places`. A browser never reveals the full path of a folder the user
 picks, so the daemon lists folders itself for the folder picker: only
 directories, no dot-folders, no symlinks, at most 2000 per listing.
+
+**Ring jobs and metadata.** `/api/rings/{ring}/ring-api/<path>` (any method)
+passes the Ring's `/api/v1/<path>` through `Moon::ring_jobs_api`, for
+`/jobs…`, `/meta/…` and `/files/{id}/meta` only; the Android app uses the
+same call. The Ring's settings page (`#/ring/<id>/settings`) shows its jobs
+(state, progress, rate, errors, workers, pause, the global worker count);
+`#/ring/<id>/schemas` is where new schemas are decided (the phone only counts
+them); the preview's Details show what the Ring indexed from the file.
 
 **Ring files** (`crates/bring-moon/src/web/files.rs`).
 `GET /api/rings/{ring}/browse?dir=&state=&offset=&limit=` is
