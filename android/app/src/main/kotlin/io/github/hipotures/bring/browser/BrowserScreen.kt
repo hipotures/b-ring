@@ -286,6 +286,9 @@ fun BrowserScreen(
                         trash -> "The Trash is empty. Files moved here stay where they are, hidden from their folders, until they are restored."
                         !tags.isEmpty -> "No files ${describe(tags)} here or below."
                         filter.state != null -> "No ${filter.label.lowercase()} files in this folder."
+                        // Counted but not listed: what is here is in the Trash.
+                        dir.isNotEmpty() && (counts?.all ?: 0UL) > 0UL ->
+                            "No files left here: the ones in this folder are in the Trash."
                         dir.isNotEmpty() -> "This folder is empty. Files added here will sync automatically."
                         dir.isEmpty() && counts?.all == 0UL -> "Nothing here yet. Files appear as they are synced."
                         else -> "No files match."
@@ -452,46 +455,28 @@ private fun SelectionBar(
                 SharpButton("Select all", onClick = onAll)
             }
             val onRing = picked.count { it.remoteFileId != null }
-            if (trash) {
-                SharpButton(
-                    "Restore (${picked.size})",
-                    onClick = { onTrash(false) },
-                    primary = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                return@Column
-            }
-            if (showTags) {
-                SharpButton(
-                    if (onRing == 0) "Only files on the Ring can be tagged" else "Tag ($onRing)…",
-                    onClick = onTag,
-                    enabled = onRing > 0,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (showTrash) {
-                SharpButton(
-                    if (onRing == 0) "Only files on the Ring can go to the Trash" else "Move to Trash ($onRing)",
-                    onClick = { onTrash(true) },
-                    enabled = onRing > 0,
-                    danger = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            SharpButton(
-                if (freeable == 0) "Only synced files can be removed" else "Remove from phone ($freeable)",
-                onClick = onFree,
-                enabled = freeable > 0,
-                danger = true,
-                primary = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (freeable in 1 until picked.size) {
-                Text(
-                    "${picked.size - freeable} skipped: only synced files have a copy here to remove.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.text2,
-                )
+            // One row of actions, so the list keeps most of the screen; an action that
+            // fits none of the picked files is left out rather than shown disabled.
+            Row(horizontalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
+                val wide = Modifier.weight(1f)
+                if (trash) {
+                    SharpButton("Restore (${picked.size})", onClick = { onTrash(false) }, primary = true, modifier = wide)
+                    return@Row
+                }
+                if (showTags && onRing > 0) SharpButton("Tag ($onRing)…", onClick = onTag, modifier = wide)
+                if (showTrash && onRing > 0) {
+                    SharpButton("Trash ($onRing)", onClick = { onTrash(true) }, danger = true, modifier = wide)
+                }
+                if (freeable > 0) {
+                    SharpButton("Free up ($freeable)", onClick = onFree, danger = true, primary = true, modifier = wide)
+                }
+                if (onRing == 0 && freeable == 0) {
+                    Text(
+                        "These are only on this phone: they can be tagged or trashed once on the Ring.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.text2,
+                    )
+                }
             }
         }
     }
