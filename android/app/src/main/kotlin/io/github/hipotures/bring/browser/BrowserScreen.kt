@@ -642,20 +642,9 @@ private fun FileRow(
         onLongClick = onLongClick,
         selected = selected,
         leading = {
-            Box {
-                Thumb(entry, name)
-                if (selected) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .size(22.dp)
-                            .background(Tm.colors.selectLine),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Outlined.Check, "Selected", Modifier.size(18.dp), tint = Tm.colors.surface)
-                    }
-                }
-            }
+            // Picked: the framed selection of The Mechanics (2 dp select-line, the widest
+            // line it has, against 1 dp line-3) with the row's fill; the picture stays whole.
+            Thumb(entry, name, selected)
         },
     ) {
         Name(name)
@@ -706,11 +695,15 @@ private fun Name(text: String) {
 
 /** 56 dp square on `sunken` with a `line3` frame: thumbnails and placeholders. */
 @Composable
-private fun MediaSquare(content: @Composable BoxScope.() -> Unit) {
+private fun MediaSquare(selected: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     Box(
         Modifier
             .size(if (LocalCompact.current) 40.dp else 56.dp)
-            .border(TmDimens.bw3, Tm.colors.line3, RectangleShape)
+            .border(
+                if (selected) TmDimens.bw1 else TmDimens.bw3,
+                if (selected) Tm.colors.selectLine else Tm.colors.line3,
+                RectangleShape,
+            )
             .background(Tm.colors.sunken),
         contentAlignment = Alignment.Center,
     ) { content() }
@@ -718,7 +711,7 @@ private fun MediaSquare(content: @Composable BoxScope.() -> Unit) {
 
 /** The Ring's thumbnail, the local image, or the extension on `sunken`. */
 @Composable
-fun Thumb(entry: Entry, name: String) {
+fun Thumb(entry: Entry, name: String, selected: Boolean = false) {
     val kind = remember(entry.mime, name) { kindOf(entry.mime, name) }
     val model: Any? = remember(entry.ringId, entry.thumb, entry.localPath, entry.mtimeNs, kind) {
         when {
@@ -728,7 +721,7 @@ fun Thumb(entry: Entry, name: String) {
             else -> null
         }
     }
-    MediaSquare {
+    MediaSquare(selected) {
         // The icon + extension stay visible underneath while loading or on failure.
         val icon = remember(entry.mime, name) { FileIcons.forFile(entry.mime, name) }
         val ext = remember(name) { extensionOf(name).take(4).uppercase() }
