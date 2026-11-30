@@ -312,3 +312,25 @@ html, .tm-main { scrollbar-gutter: stable; }
 /* An icon button with a count in its corner (the Trash). */
 .bm-iconcount { position: relative; }
 .bm-iconcount .tm-badge--count { position: absolute; top: -8px; right: -8px; pointer-events: none; }
+
+/* Jobs on the Ring (settings) and metadata schemas. */
+.bm-job { display: flex; align-items: center; gap: var(--tm-space-3); padding-inline: var(--tm-panel-pad); min-height: 3.25rem; min-width: 0; }
+.bm-job__state { flex: none; width: 5.5rem; }
+.bm-job__workers { width: 4.5rem; flex: none; }
+.bm-jobs__slots { display: flex; align-items: center; gap: var(--tm-space-2); }
+.bm-jobs__alert { margin: var(--tm-space-3) var(--tm-panel-pad) 0; }
+.bm-errors { max-height: 60vh; overflow: auto; }
+.bm-schema__head { gap: var(--tm-space-2); flex-wrap: wrap; }
+.bm-schema__name { max-width: 18rem; }
+.bm-schema td { vertical-align: middle; }
+.bm-schema__sample { max-width: 22rem; }
+.bm-schema__sample .tm-truncate { display: block; }
+.bm-schema__off td:first-child, .bm-schema__off .bm-schema__sample { color: var(--tm-text-3); }
+.bm-schema__foot { display: flex; align-items: center; gap: var(--tm-space-2); flex-wrap: wrap; }
+.bm-schema__group { margin: var(--tm-space-5) 0 var(--tm-space-2); }
+@media (max-width: 600px) {
+  .bm-job__state { width: auto; }
+  .bm-job__state .tm-status { font-size: 0; gap: 0; }
+  .bm-schema__sample { max-width: 9rem; }
+}
+.bm-meta-all summary { cursor: pointer; margin-block: var(--tm-space-2); }

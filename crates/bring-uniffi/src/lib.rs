@@ -1823,6 +1823,55 @@ impl Moon {
         Ok(RingInfo::from(&self.ring_row(&ring_id)?))
     }
 
+    /// A Ring's background jobs and file metadata, as JSON both ways:
+    /// `method` is GET, PUT, POST or DELETE; `path` (under `/api/v1`) is
+    /// `/jobs…`, `/meta/…` or `/files/{id}/meta`; `body` is JSON or empty.
+    /// Returns the answer's JSON (`null` for none).
+    pub fn ring_jobs_api(
+        &self,
+        ring_id: String,
+        method: String,
+        path: String,
+        body: Option<String>,
+    ) -> Result<String, MoonError> {
+        let file_meta = path
+            .strip_prefix("/files/")
+            .and_then(|r| r.strip_suffix("/meta"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        let allowed = path == "/jobs"
+            || path.starts_with("/jobs/")
+            || path.starts_with("/meta/")
+            || file_meta;
+        if !allowed || path.contains("..") {
+            return Err(MoonError::Invalid {
+                detail: format!("not a jobs path: {path}"),
+            });
+        }
+        let s = self.session_for(&ring_id)?;
+        let req = match method.as_str() {
+            "GET" => s.get(&path),
+            "PUT" => s.put(&path),
+            "POST" => s.post(&path),
+            "DELETE" => s.http_delete(&path),
+            m => {
+                return Err(MoonError::Invalid {
+                    detail: format!("method {m}"),
+                });
+            }
+        };
+        let req = match body {
+            Some(b) if !b.is_empty() => req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(b),
+            _ => req,
+        };
+        self.rt.block_on(async {
+            let resp = s.send(req).await?;
+            let text = resp.text().await?;
+            Ok(if text.trim().is_empty() { "null".to_owned() } else { text })
+        })
+    }
+
     /// Every tag of `ring_id` with its count of files, by name.
     pub fn tags_for(&self, ring_id: String) -> Result<Vec<FacetCount>, MoonError> {
         let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {

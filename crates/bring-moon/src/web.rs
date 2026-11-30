@@ -113,6 +113,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/rename", post(rename_ring))
         .route("/api/rings/{ring}/settings", post(ring_settings))
         .route("/api/rings/{ring}/overview", get(ring_overview))
+        .route("/api/rings/{ring}/ring-api/{*rest}", axum::routing::any(ring_api))
         .route("/api/rings/{ring}/device-name", post(rename_device))
         .route("/api/activity", get(activity))
         .route("/api/rings/{ring}/browse", get(files::browse))
@@ -801,6 +802,31 @@ async fn ring_settings(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The Ring's background jobs and file metadata, passed through as JSON:
+/// `/api/rings/{ring}/ring-api/<path>` is the Ring's `/api/v1/<path>`.
+async fn ring_api(
+    State(web): State<Arc<Web>>,
+    Path((ring, rest)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    body: String,
+) -> Result<Response, ApiError> {
+    let app = web.app.clone();
+    let mut path = format!("/{rest}");
+    if let Some(q) = uri.query() {
+        path.push('?');
+        path.push_str(q);
+    }
+    let text = blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        Ok(app
+            .moon
+            .ring_jobs_api(r.ring_id, method.as_str().to_owned(), path, Some(body))?)
+    })
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], text).into_response())
 }
 
 /// Where a Ring is and how it is: does it answer, its bringd version (older

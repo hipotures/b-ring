@@ -3,6 +3,7 @@
 //   #/ring/<id>   the Ring's files (what people open B-Ring for)
 //   #/ring/<id>/files/<dir>  a folder inside them: thumbnails, preview
 //   #/ring/<id>/settings  status details, watched folders, names, forget
+//   #/ring/<id>/schemas   metadata schemas: which fields the Ring indexes
 //   #/activity    syncs of all Rings
 //   #/pair        pair a new Ring
 //   #/settings    theme, about
@@ -43,6 +44,9 @@ const PATHS = {
   x: "M3.5 3.5l9 9M12.5 3.5l-9 9",
   search: "M7 12.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM11 11l3.5 3.5",
   tag: "M1.5 2.5v5l7 7 6-6-7-7h-5zM5 5.5h.01",
+  pause: "M5 3v10M11 3v10",
+  play: "M4.5 2.5v11l9-5.5z",
+  more: "M3 8h.01M8 8h.01M13 8h.01",
 };
 const icon = (name, cls = "") =>
   `<svg class="tm-icon ${cls}" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="${PATHS[name] || PATHS.ring}"/></svg>`;
@@ -353,6 +357,7 @@ function route() {
   let m;
   let next;
   if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/)) && ringById(m[1])) next = ringView(m[1]);
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/schemas$/)) && ringById(m[1])) next = schemasView(m[1]);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/trash$/)) && ringById(m[1])) next = filesView(m[1], "", null, null, true);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) {
     const qs = new URLSearchParams(query);
@@ -432,10 +437,12 @@ function ringView(ringId) {
   let root;
   let lastHtml = "";
   let rules = null;
+  let jobs = null;
+  let jobsTimer = 0;
   const update = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
-    const html = ringHtml(r, rules);
+    const html = ringHtml(r, rules, jobs);
     if (html === lastHtml) return;
     lastHtml = html;
     replaceKeepingFocus(root, html);
@@ -446,6 +453,12 @@ function ringView(ringId) {
       root.className = "bm-page";
       main.append(root);
       root.addEventListener("change", async (e) => {
+        const w = e.target.closest("[data-job-workers], #jobs-slots");
+        if (w) {
+          const n = Math.max(1, Math.min(16, parseInt(w.value, 10) || 1));
+          const body = w.id === "jobs-slots" ? { slots: n } : { jobs: { [w.dataset.jobWorkers]: { workers: n } } };
+          return setJobs(body);
+        }
         const sw = e.target.closest("[data-switch]");
         if (!sw) return;
         const key = sw.dataset.switch, on = sw.checked;
@@ -469,6 +482,10 @@ function ringView(ringId) {
         } finally { sw.disabled = false; }
       });
       root.addEventListener("click", async (e) => {
+        const pause = e.target.closest("[data-job-pause]");
+        if (pause) return setJobs({ jobs: { [pause.dataset.jobPause]: { paused: pause.dataset.paused !== "true" } } });
+        const more = e.target.closest("[data-job-more]");
+        if (more) return jobDialog(ringId, jobs?.jobs.find((j) => j.id === more.dataset.jobMore), loadJobs);
         const del = e.target.closest("[data-del-rule]");
         if (!del) return onRingClick(e, ringId);
         const ok = await confirmDialog({
@@ -486,9 +503,24 @@ function ringView(ringId) {
       });
       update();
       loadRules();
+      loadJobs();
     },
     update,
+    leave() { clearTimeout(jobsTimer); jobsTimer = -1; },
   };
+  async function loadJobs() {
+    clearTimeout(jobsTimer);
+    try { jobs = await api("GET", `/api/rings/${ringId}/ring-api/jobs`); } catch { jobs = null; }
+    if (jobsTimer === -1 || !root?.isConnected) return;
+    update();
+    jobsTimer = setTimeout(loadJobs, 3000);
+  }
+  async function setJobs(body) {
+    try { jobs = await api("PUT", `/api/rings/${ringId}/ring-api/jobs`, body); }
+    catch (err) { toast({ tone: "danger", title: "Not changed", body: err.message }); }
+    lastHtml = "";
+    update();
+  }
   async function loadRules() {
     try { rules = await api("GET", `/api/rings/${ringId}/tags/rules`); } catch { rules = null; }
     if (root?.isConnected) update();
@@ -502,7 +534,7 @@ function ruleText(r) {
   return `${kind}${r.name ? ` named *${r.name}*` : ""}${r.dir ? ` in ${r.dir}${r.deep ? " and below" : ""}` : ""}`;
 }
 
-function ringHtml(r, rules = null) {
+function ringHtml(r, rules = null, jobs = null) {
   const s = state.status;
   const last = r.last_sync;
 
@@ -568,6 +600,7 @@ function ringHtml(r, rules = null) {
         </dl>
       </div>
     </section>
+    ${jobsPanel(r, jobs)}
     <section class="tm-panel bm-span" aria-labelledby="h-shows">
       <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-shows">What ${esc(r.name)} shows</h2><span class="tm-panel__meta">On the Ring, for all its devices</span></header>
       <div class="tm-panel__body bm-switches">
@@ -594,6 +627,242 @@ function ringHtml(r, rules = null) {
       </div>
     </section>
   </div>`;
+}
+
+/* ---------- Background jobs on the Ring ------------------------------ */
+
+const JOB_STATE = {
+  running: ["active", "Running"],
+  queued: ["pending", "Queued"],
+  paused: ["skipped", "Paused"],
+  idle: ["complete", "Idle"],
+};
+
+function jobLine(j) {
+  const parts = [];
+  if (j.id === "hash") {
+    parts.push(`${num(j.done)} done`);
+    if (j.pending) parts.push(`${num(j.pending)} queued`);
+  } else {
+    const all = j.done + j.pending + j.waiting + j.errors;
+    parts.push(`${num(j.done)} / ${num(all)}`);
+    if (j.waiting) parts.push(`${num(j.waiting)} wait for a schema`);
+  }
+  if (j.per_minute) parts.push(`${num(j.per_minute)}/min`);
+  if (j.errors) parts.push(`<span class="tm-text-danger">${plural(j.errors, "error", "errors")}</span>`);
+  return parts.join(" · ");
+}
+
+function jobsPanel(r, jobs) {
+  if (!jobs) {
+    return `<section class="tm-panel bm-span" aria-labelledby="h-jobs">
+      <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-jobs">Jobs</h2></header>
+      <div class="tm-panel__body"><p class="tm-meta">The Ring's jobs cannot be read now.</p></div></section>`;
+  }
+  const rows = jobs.jobs.map((j) => {
+    const [mk, label] = JOB_STATE[j.state] || ["none", j.state];
+    return `<li class="tm-row bm-job">
+      <span class="bm-job__state">${status(mk, label, true)}</span>
+      <span class="bm-folder__text"><span class="tm-truncate">${esc(j.title)}</span><span class="tm-meta tm-truncate">${jobLine(j)}</span></span>
+      <input class="tm-input tm-input--sm tm-input--mono bm-job__workers" type="number" min="1" max="${jobs.max_slots}" value="${j.workers}" data-job-workers="${esc(j.id)}" aria-label="Workers for ${esc(j.title)}" data-tm-tip="Workers">
+      <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-pause="${esc(j.id)}" data-paused="${j.paused}" aria-label="${j.paused ? "Resume" : "Pause"}" data-tm-tip="${j.paused ? "Resume" : "Pause"}">${icon(j.paused ? "play" : "pause")}</button>
+      <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-more="${esc(j.id)}" aria-label="Errors and more" data-tm-tip="Errors and more">${icon("more")}</button>
+    </li>`;
+  }).join("");
+  const fresh = jobs.new_schemas
+    ? `<div class="tm-alert tm-alert--warning bm-jobs__alert" role="status"><div class="tm-alert__body"><div class="tm-alert__title">${plural(jobs.new_schemas, "new metadata schema", "new metadata schemas")}</div>
+        <a href="${schemasHref(r.ring_id)}">Decide</a></div></div>`
+    : "";
+  return `<section class="tm-panel bm-span" aria-labelledby="h-jobs">
+    <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-jobs">Jobs</h2>
+      <span class="tm-panel__meta bm-jobs__slots"><a href="${schemasHref(r.ring_id)}">Schemas</a>
+        <label for="jobs-slots">Workers in all</label><input class="tm-input tm-input--sm tm-input--mono bm-job__workers" id="jobs-slots" type="number" min="1" max="${jobs.max_slots}" value="${jobs.slots}"></span></header>
+    ${fresh}
+    <div class="tm-panel__body tm-panel__body--flush"><ul class="tm-list">${rows}</ul></div>
+  </section>`;
+}
+
+async function jobDialog(ringId, job, reload) {
+  if (!job) return;
+  const base = `/api/rings/${ringId}/ring-api/jobs/${encodeURIComponent(job.id)}`;
+  let errors = [];
+  try { errors = await api("GET", `${base}/errors?limit=200`); } catch (err) { toast({ tone: "danger", title: "Errors cannot be read", body: err.message }); }
+  const list = errors.length
+    ? `<ul class="tm-list bm-errors">${errors.map((e) => `<li class="tm-row bm-run"><span class="bm-run__text"><span class="tm-mono tm-truncate" data-tm-tip="${esc(e.label)}">${esc(e.label)}</span><span class="tm-meta tm-text-danger">${esc(e.message)}</span><span class="tm-meta">${esc(clock(e.at))}</span></span></li>`).join("")}</ul>`
+    : `<p class="tm-meta">No errors.</p>`;
+  const meta = job.id.startsWith("meta-");
+  const d = dialog(`<form method="dialog">
+    <div class="tm-dialog__head"><h2 class="tm-dialog__title">${esc(job.title)}</h2>
+      <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
+    <div class="tm-dialog__body">${list}</div>
+    <div class="tm-dialog__foot">
+      ${meta ? `<button class="tm-btn tm-btn--danger-outline" type="button" data-do="rebuild">Read all again</button>` : ""}
+      ${errors.length ? `<button class="tm-btn tm-btn--outline" type="button" data-do="retry">Retry errors</button>` : ""}
+      <button class="tm-btn tm-btn--primary" value="cancel">Close</button></div>
+  </form>`, { wide: true });
+  d.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-do]");
+    if (!b) return;
+    if (b.dataset.do === "rebuild") {
+      const all = job.done + job.pending + job.waiting + job.errors;
+      if (!await confirmDialog({ title: `Read ${plural(all, "file", "files")} again?`, confirm: "Read again", danger: true })) return;
+      try { await api("POST", `${base}/rebuild`); toast({ tone: "success", title: "Reading again" }); }
+      catch (err) { return toast({ tone: "danger", title: "Not started", body: err.message }); }
+    } else {
+      try { const r = await api("POST", `${base}/retry`); toast({ tone: "success", title: `${plural(r.retried, "file", "files")} to retry` }); }
+      catch (err) { return toast({ tone: "danger", title: "Not retried", body: err.message }); }
+    }
+    d.close();
+    reload();
+  });
+}
+
+const META_STATUS = {
+  done: "Indexed",
+  pending: "Not read yet",
+  waiting: "Waits for a schema decision",
+  none: "Nothing in the file",
+  error: "Cannot be read",
+};
+const META_LABEL = {
+  taken_at: "Taken", make: "Make", model: "Model", lens: "Lens", width: "Width", height: "Height",
+  lat: "Latitude", lon: "Longitude", iso: "ISO", exposure: "Exposure", fnumber: "F-number", focal_mm: "Focal length (mm)",
+  title: "Title", artist: "Artist", album: "Album", album_artist: "Album artist", track: "Track", year: "Year", genre: "Genre",
+  duration_ms: "Duration (ms)", codec: "Codec", fps: "FPS", bitrate: "Bitrate",
+};
+
+function metaHtml(m, ringId) {
+  if (!m.kind) return "";
+  const ix = m.indexed;
+  const kv = (rows, label = (n) => n) => `<dl class="bm-kv bm-kv--stack">${rows.map((r) => `<dt>${esc(label(r.name))}</dt><dd class="tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>`;
+  const value = (r) => r.name === "taken_at" && /^\d+$/.test(r.value) ? { ...r, value: fmtDate(Number(r.value), true) } : r;
+  const state = ix ? META_STATUS[ix.status] || ix.status : "Not read yet";
+  const schema = m.schema_name ? ` · <a href="${schemasHref(ringId)}">${esc(m.schema_name)}</a>` : ix?.status === "waiting" ? ` · <a href="${schemasHref(ringId)}">Decide</a>` : "";
+  const err = ix?.error || m.read_error;
+  return `<h2 class="tm-label">Metadata</h2>
+    <p class="tm-meta">${esc(state)}${schema}</p>
+    ${err ? `<p class="tm-meta tm-text-danger">${esc(err)}</p>` : ""}
+    ${ix?.values?.length ? kv(ix.values.map(value), (n) => META_LABEL[n] || n) : ""}
+    ${ix?.extras?.length ? kv(ix.extras) : ""}
+    ${m.all.length ? `<details class="bm-meta-all"><summary class="tm-label">In the file · ${m.all.length}</summary>${kv(m.all)}</details>` : ""}`;
+}
+
+/* ---------- Metadata schemas view ------------------------------------- */
+
+const KIND_LABEL = { image: "Photos", video: "Videos", audio: "Audio" };
+
+function schemasView(ringId) {
+  let root;
+  let data = null;
+  let error = null;
+  const render = () => {
+    const r = ringById(ringId);
+    if (!r) { location.hash = "#/"; return; }
+    root.innerHTML = schemasHtml(r, data, error);
+  };
+  const load = async () => {
+    try { data = await api("GET", `/api/rings/${ringId}/ring-api/meta/schemas`); error = null; }
+    catch (err) { error = err.message; }
+    if (root?.isConnected) render();
+  };
+  const choices = (panel) => [...panel.querySelectorAll("[data-field]")].map((sel) => ({ name: sel.dataset.field, target: sel.value || null }));
+  return {
+    mount(main) {
+      root = document.createElement("div");
+      root.className = "bm-page";
+      main.append(root);
+      root.addEventListener("click", async (e) => {
+        const b = e.target.closest("[data-schema-act]");
+        if (!b) return;
+        const panel = b.closest("[data-schema]");
+        const id = panel.dataset.schema;
+        const base = `/api/rings/${ringId}/ring-api/meta/schemas/${id}`;
+        b.disabled = true;
+        try {
+          switch (b.dataset.schemaAct) {
+            case "save": {
+              const name = panel.querySelector("[data-schema-name]").value.trim() || null;
+              const r = await api("PUT", base, { name, fields: choices(panel) });
+              toast({ tone: "success", title: r.requeued ? `${plural(r.requeued, "file", "files")} to read` : "Saved" });
+              break;
+            }
+            case "merge": {
+              const into = panel.querySelector("[data-merge-into]").value;
+              if (!into) return;
+              const r = await api("POST", `${base}/merge`, { into: Number(into) });
+              toast({ tone: "success", title: `Joined · ${plural(r.requeued, "file", "files")} to read` });
+              break;
+            }
+            case "forget": {
+              if (!await confirmDialog({ title: "Forget this schema?", confirm: "Forget", danger: true })) return;
+              await api("DELETE", base);
+              toast({ tone: "success", title: "Forgotten" });
+              break;
+            }
+            case "all": case "none": {
+              for (const sel of panel.querySelectorAll("[data-field]")) {
+                sel.value = b.dataset.schemaAct === "all" ? (sel.value || "extra") : "";
+              }
+              return;
+            }
+          }
+          await load();
+        } catch (err) {
+          toast({ tone: "danger", title: "Not saved", body: err.message });
+        } finally { b.disabled = false; }
+      });
+      render();
+      load();
+    },
+    update() { if (data || error) render(); },
+  };
+}
+
+function schemaPanel(sc, data) {
+  const opts = (cur) => `<option value="">—</option>${data.targets.map((t) => `<option value="${t.id}" ${t.id === cur ? "selected" : ""}>${esc(t.label)}</option>`).join("")}`;
+  const rows = sc.fields.map((f) => {
+    const cur = f.target ?? (sc.state === "active" ? null : f.suggested);
+    return `<tr class="${cur ? "" : "bm-schema__off"}">
+      <td class="tm-mono tm-table__primary">${esc(f.name)}${!f.decided && sc.state === "active" ? ' <span class="tm-badge tm-badge--warning">new</span>' : ""}</td>
+      <td class="bm-schema__sample"><span class="tm-truncate" data-tm-tip="${esc(f.sample ?? "")}">${f.sample == null ? '<span class="tm-muted">—</span>' : esc(f.sample)}</span></td>
+      <td><select class="tm-select tm-input--sm" data-field="${esc(f.name)}" aria-label="${esc(f.name)}">${opts(cur)}</select></td></tr>`;
+  }).join("");
+  const others = data.schemas.filter((o) => o.kind === sc.kind && o.id !== sc.id);
+  const picked = sc.fields.filter((f) => f.target ?? (sc.state === "active" ? null : f.suggested)).length;
+  return `<section class="tm-panel bm-span" data-schema="${sc.id}" aria-label="${esc(sc.name || `Schema ${sc.id}`)}">
+    <header class="tm-panel__head bm-schema__head">
+      <input class="tm-input tm-input--sm bm-schema__name" data-schema-name value="${esc(sc.name ?? "")}" placeholder="Schema ${sc.id}" aria-label="Name" maxlength="80">
+      <span class="tm-badge">${esc(KIND_LABEL[sc.kind] || sc.kind)}</span>
+      ${sc.state === "new" ? '<span class="tm-badge tm-badge--warning">New</span>' : ""}
+      <span class="tm-panel__meta">${plural(sc.files, "file", "files")}${sc.waiting ? ` · ${num(sc.waiting)} waiting` : ""} · ${picked}/${sc.fields.length} fields${sc.sets > 1 ? ` · ${sc.sets} sets` : ""}</span>
+    </header>
+    <div class="tm-panel__body tm-panel__body--flush"><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table bm-schema">
+      <thead><tr><th>Field</th><th>Example</th><th>Index as</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+    <footer class="tm-panel__foot bm-schema__foot">
+      <button class="tm-btn tm-btn--primary tm-btn--sm" type="button" data-schema-act="save">${sc.state === "new" ? "Index" : "Save"}</button>
+      <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="all">All</button>
+      <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="none">None</button>
+      <span class="tm-toolbar__spacer"></span>
+      ${others.length ? `<select class="tm-select tm-input--sm" data-merge-into aria-label="Join into"><option value="">Join into…</option>${others.map((o) => `<option value="${o.id}">${esc(o.name || `Schema ${o.id}`)}${o.state === "new" ? " (new)" : ""}</option>`).join("")}</select>
+        <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schema-act="merge">Join</button>` : ""}
+      <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="forget">${icon("trash", "tm-icon--sm")}Forget</button>
+    </footer>
+  </section>`;
+}
+
+function schemasHtml(r, data, error) {
+  const head = `<header class="tm-page-head"><div class="tm-page-head__text">
+      <nav aria-label="Path"><ol class="tm-breadcrumbs bm-crumbs"><li><a href="${filesHref(r.ring_id)}">${esc(r.name)}</a></li><li><a href="${settingsHref(r.ring_id)}">Settings</a></li><li aria-current="page">Schemas</li></ol></nav>
+      <h1 class="tm-page-title">Metadata schemas</h1></div></header>`;
+  if (error) return `${head}<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body">${esc(error)}</div></div>`;
+  if (!data) return `${head}<div class="tm-skeleton" style="height:12rem"></div>`;
+  if (!data.schemas.length) {
+    return `${head}<div class="tm-state"><div class="tm-state__icon">${icon("info")}</div><h3 class="tm-state__title">No schemas yet</h3></div>`;
+  }
+  const fresh = data.schemas.filter((s) => s.state === "new");
+  const known = data.schemas.filter((s) => s.state !== "new");
+  const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data)).join("")}</div>` : "";
+  return `${head}${group("New", fresh)}${group("Indexed", known)}`;
 }
 
 const TRIGGER = { start: "Start", files: "Files changed", timer: "Timer", manual: "Manual" };
@@ -804,6 +1073,7 @@ function decodeDir(s) {
 const filesHref = (ringId, dir = "") => (dir ? `#/ring/${ringId}/files/${encodeDir(dir)}` : `#/ring/${ringId}`);
 const settingsHref = (ringId) => `#/ring/${ringId}/settings`;
 const trashHref = (ringId) => `#/ring/${ringId}/trash`;
+const schemasHref = (ringId) => `#/ring/${ringId}/schemas`;
 /* The Ring folder of a file ("" at the top). */
 const fileDir = (f) => f.ring_path.slice(0, Math.max(0, f.ring_path.length - f.name.length - 1));
 /* Its folder, with the file picked out. */
@@ -2400,7 +2670,7 @@ function viewer(ringId, files, start, more) {
     <label class="bm-switchrow bm-mt"><input type="checkbox" id="vw-adv" ${adv ? "checked" : ""}><span>Advanced</span></label>
     <div id="vw-advanced" ${adv ? "" : "hidden"}><dl class="bm-kv bm-kv--stack">
       <dt>On the Ring</dt><dd class="tm-wrap-anywhere">${copyable(f.ring_path)}</dd>
-      <dt>Bytes</dt><dd class="tm-num">${num(f.size)} B</dd></dl><div id="vw-media"></div></div>
+      <dt>Bytes</dt><dd class="tm-num">${num(f.size)} B</dd></dl><div id="vw-media"></div><div id="vw-meta"></div></div>
     <div id="vw-copy"></div>`;
     $("#vw-adv", d).addEventListener("change", (e) => {
       setPref("bm-info-advanced", e.target.checked ? "1" : "0");
@@ -2450,6 +2720,21 @@ function viewer(ringId, files, start, more) {
     const note = m.error ? `<p class="tm-meta">${esc(m.error)}</p>`
       : m.available === false ? `<p class="tm-meta">Install ffmpeg (ffprobe) for codec, resolution and duration.</p>` : "";
     box.innerHTML = sections + note;
+    if (f.state !== "local") loadRingMeta(f);
+  }
+
+  /* What the Ring indexed from the file (Exif, tags), and all the file says. */
+  const metaCache = new Map();
+  async function loadRingMeta(f) {
+    const box = $("#vw-meta", d);
+    if (!box) return;
+    let m = metaCache.get(f.id);
+    if (!m) {
+      try { m = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/ring-api/files/${f.id}/meta`); metaCache.set(f.id, m); }
+      catch { return; }
+    }
+    if (files[i] !== f || !box.isConnected) return;
+    box.innerHTML = metaHtml(m, ringId);
   }
   const copyBar = () => `<button type="button" class="tm-btn tm-btn--sm bm-copyall">${icon("copy", "tm-icon--sm")}<span>Copy details</span></button>`;
 
