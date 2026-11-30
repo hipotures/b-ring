@@ -1048,7 +1048,6 @@ async function trashFiles(ringId, { ids = null, filter = null, n, name = "" }, a
   const what = n === 1 && name ? `“${name}”` : plural(n, "file", "files");
   if (add && askBeforeTrash(n) && !await confirmDialog({
     title: `Move ${what} to the Trash?`,
-    body: "They stay where they are on the Ring, out of folders and search, until restored.",
     confirm: "Move to Trash",
   })) return null;
   const body = ids ? { ids, tag: TRASH_TAG, add } : { ...filter, tag: TRASH_TAG, add };
@@ -1280,7 +1279,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     if (inTrash) return `<header class="tm-page-head">
       <div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">Files on ${esc(r.name)}</div>
         <h1 class="tm-page-title">Trash</h1>
-        <p class="tm-meta-row">Files here stay where they are on the Ring, left out of folders and search. Restore puts them back.</p></div>
+</div>
       <div class="bm-actions"><a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a></div></header>
       <div class="tm-toolbar bm-filebar">
         <div class="tm-input-group bm-search"><span class="tm-affix">${icon("search", "tm-icon--sm")}</span>

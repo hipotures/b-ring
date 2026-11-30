@@ -610,7 +610,7 @@ fun BusyBar(modifier: Modifier = Modifier) {
 @Composable
 fun ConfirmDialog(
     title: String,
-    text: String,
+    text: String?,
     action: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -625,7 +625,7 @@ fun ConfirmDialog(
         containerColor = Tm.colors.surface,
         tonalElevation = 0.dp,
         title = { Text(title) },
-        text = { Text(text) },
+        text = text?.let { { Text(it) } },
         confirmButton = { SharpButton(action, danger = true, primary = true, onClick = onConfirm) },
         dismissButton = { SharpButton("Cancel", onClick = onDismiss) },
     )

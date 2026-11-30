@@ -345,7 +345,7 @@ private fun InfoBar(
     if (askTrash) {
         ConfirmDialog(
             title = "Move $name to the Trash?",
-            text = "It stays where it is on the Ring, hidden from its folder, and can be restored.",
+            text = null,
             action = "Move to Trash",
             onConfirm = {
                 askTrash = false
@@ -459,7 +459,7 @@ private fun InfoBar(
                             horizontalArrangement = Arrangement.spacedBy(TmDimens.space2),
                         ) {
                             Text(
-                                "In the Trash: hidden from its folder.",
+                                "In the Trash.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = c.text,
                                 modifier = Modifier.weight(1f),

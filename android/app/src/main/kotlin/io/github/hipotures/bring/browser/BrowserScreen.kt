@@ -286,7 +286,7 @@ fun BrowserScreen(
                 Text(
                     when {
                         !ready -> "Loading…"
-                        trash -> "The Trash is empty. Files moved here stay where they are, hidden from their folders, until they are restored."
+                        trash -> "The Trash is empty."
                         !tags.isEmpty -> "No files ${describe(tags)} here or below."
                         filter.state != null -> "No ${filter.label.lowercase()} files in this folder."
                         dir.isNotEmpty() -> "This folder is empty. Files added here will sync automatically."
@@ -380,7 +380,7 @@ fun BrowserScreen(
     trashing?.let { list ->
         ConfirmDialog(
             title = "Move ${files(list.size)} to the Trash?",
-            text = "They stay where they are on the Ring, hidden from their folders; the Trash lists them, and they can be restored.",
+            text = null,
             action = "Move to Trash",
             onConfirm = {
                 trashing = null
