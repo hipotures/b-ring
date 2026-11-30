@@ -83,6 +83,7 @@ import androidx.compose.ui.platform.LocalContext
 import io.github.hipotures.bring.bring
 import io.github.hipotures.bring.ListDensity
 import io.github.hipotures.bring.ui.BadgeMark
+import io.github.hipotures.bring.ui.BadgeChip
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hipotures.bring.TagPick
 import androidx.compose.runtime.collectAsState
@@ -667,18 +668,25 @@ private fun FileRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        // The state as its mark before size and date: a labelled badge left no room for the date.
-        val badges = badgesFor(entry.state, entry.uploadPending, entry.lastError, entry.suppressed, uploading)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TmDimens.space1_5)) {
-            badges.forEach { BadgeMark(it) }
-            Text(
-                "${formatBytes(entry.size)} · ${formatMtime(entry.mtimeNs)}",
-                style = Tm.text.numeric,
-                color = Tm.colors.text2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+        Text(
+            "${formatBytes(entry.size)} · ${formatMtime(entry.mtimeNs)}",
+            style = Tm.text.numeric,
+            color = Tm.colors.text2,
+            maxLines = 1,
+        )
+        // Local / Synced / Remote is what the filter above picks, so rows leave it out (like
+        // the tags); only what needs a look shows: queued or uploading, failed, held back.
+        val flags = badgesFor(entry.state, entry.uploadPending, entry.lastError, entry.suppressed, uploading).drop(1)
+        if (flags.isNotEmpty()) {
+            if (LocalCompact.current) {
+                Row(horizontalArrangement = Arrangement.spacedBy(TmDimens.space1)) { flags.forEach { BadgeMark(it) } }
+            } else {
+                FlowRow(
+                    Modifier.padding(top = TmDimens.space0_5),
+                    horizontalArrangement = Arrangement.spacedBy(TmDimens.space1),
+                    verticalArrangement = Arrangement.spacedBy(TmDimens.space0_5),
+                ) { flags.forEach { BadgeChip(it) } }
+            }
         }
     }
 }
