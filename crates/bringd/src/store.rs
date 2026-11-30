@@ -302,7 +302,7 @@ pub fn index_since(
     let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.folder, f.size, f.mtime_ns, f.mime, f.blake3, d.slug,
                 f.thumb_blake3, f.deleted, f.seq, f.source, f.added_at,
-                (SELECT group_concat(t.name || char(31) || ft.via, char(30))
+                (SELECT group_concat(t.name || char(31) || ft.via || char(31) || t.color, char(30))
                  FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
                  WHERE ft.file_id = f.id AND ft.via <> 'off')
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
@@ -333,16 +333,18 @@ pub fn index_since(
     Ok((entries, has_more))
 }
 
-/// Tags packed by `index_since`: `name \x1f via`, joined by `\x1e`.
+/// Tags packed by `index_since`: `name \x1f via \x1f color`, joined by `\x1e`.
 fn parse_tags(packed: Option<&str>) -> Vec<bring_core::api::FileTag> {
     let mut tags: Vec<_> = packed
         .unwrap_or("")
         .split('\x1e')
         .filter_map(|t| {
-            let (name, via) = t.split_once('\x1f')?;
+            let mut parts = t.split('\x1f');
+            let (name, via, color) = (parts.next()?, parts.next()?, parts.next());
             Some(bring_core::api::FileTag {
                 name: name.to_owned(),
                 via: bring_core::api::TagVia::parse(via)?,
+                color: color.and_then(|c| c.parse().ok()),
             })
         })
         .collect();

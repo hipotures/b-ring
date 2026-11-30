@@ -120,6 +120,10 @@ impl TagVia {
 pub struct FileTag {
     pub name: String,
     pub via: TagVia,
+    /// The tag's color, 0..7 (one of the eight chart colors), given by the
+    /// Ring; none from a Ring older than tag colors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
 }
 
 /// Longest tag name, in bytes.

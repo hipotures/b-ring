@@ -37,15 +37,23 @@ import themechanics.compose.tmHardShadow
 /** Longest tag name the Ring takes. */
 const val TAG_MAX_LEN = 120
 
+/** Tags' colors as the Ring gave them (0..7, the first eight tags all differ), by lowercased name. */
+private val tagColors = androidx.compose.runtime.mutableStateMapOf<String, Int>()
+
+fun learnTagColors(colors: List<io.github.hipotures.bring.ffi.TagColor>) {
+    colors.forEach { tagColors[it.name.lowercase()] = it.color.toInt() }
+}
+
 /**
- * A tag's color, one of the 8 chart colors, from the first part of its name (people/Anna and
- * people/Tom share one); the desktop page picks the same (String.hashCode there too).
+ * A tag's color, one of the 8 chart colors: the Ring's, else (a tag it has not colored yet) one
+ * from its name; the desktop page picks the same (String.hashCode there too).
  */
 @Composable
 fun tagColor(name: String): androidx.compose.ui.graphics.Color {
     val c = Tm.colors
     val palette = listOf(c.chart1, c.chart2, c.chart3, c.chart4, c.chart5, c.chart6, c.chart7, c.chart8)
-    return palette[Math.floorMod(name.substringBefore('/').lowercase().hashCode(), 8)]
+    val key = name.lowercase()
+    return palette[(tagColors[key] ?: Math.floorMod(key.hashCode(), 8)).coerceIn(0, 7)]
 }
 
 /** Where a file's tag comes from, for its chip: by hand shows nothing. */

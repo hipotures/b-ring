@@ -184,6 +184,8 @@ pub(super) struct BrowseDto {
     /// Tags of the matches (of the subtree when not searching), most used
     /// first: `[tag, count]`.
     tags: Vec<(String, u64)>,
+    /// Every tag's color the Ring gave it (0..7): `[tag, color]`.
+    tag_colors: Vec<(String, u8)>,
     /// A type, extension or name was asked for: `files` are matches from the
     /// whole subtree and there are no `folders`.
     found: bool,
@@ -313,6 +315,7 @@ pub(super) async fn browse(
         let (query, found) = filter.query(sort, q.offset, limit)?;
         let (state, dir) = (query.state, query.dir.clone());
         let page = app.moon.find_files_for(r.ring_id.clone(), query.clone())?;
+        let tag_colors = app.moon.tag_colors_for(r.ring_id.clone())?;
         // The type and tag counts are always for the whole subtree (the
         // chips search it); a plain folder page only lists its own files.
         let (kinds, exts, tags) = if found {
@@ -371,6 +374,7 @@ pub(super) async fn browse(
             kinds: pairs(kinds),
             exts: pairs(exts),
             tags: pairs(tags),
+            tag_colors: tag_colors.into_iter().map(|t| (t.name, t.color)).collect(),
             found,
             recent,
         }))

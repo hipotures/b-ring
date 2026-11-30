@@ -28,6 +28,7 @@ import io.github.hipotures.bring.sync.SyncScheduler
 import io.github.hipotures.bring.sync.SyncWorker
 import io.github.hipotures.bring.sync.onUnmeteredWifi
 import io.github.hipotures.bring.ui.ThemeChoice
+import io.github.hipotures.bring.ui.learnTagColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -183,6 +184,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             if (withQueue || cur.tags == null) {
+                runCatching { moon.tagColorsFor(id) }.getOrNull()?.let { learnTagColors(it) }
                 publish(cur.copy(tags = runCatching { moon.tagsFor(id) }.getOrDefault(emptyList())), "tags")
             }
             if (withQueue || !sameDir || cur.counts == null) {

@@ -148,17 +148,17 @@ pub fn rules(conn: &Connection) -> Result<Vec<TagRuleInfo>, TagError> {
 /// Tags of one file, as sent in the index (`off` left out).
 pub fn of_file(conn: &Connection, file_id: i64) -> Result<Vec<FileTag>, DbError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT t.name, ft.via FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
+        "SELECT t.name, ft.via, t.color FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
          WHERE ft.file_id = ?1 AND ft.via <> 'off' ORDER BY t.name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([file_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (name, via) = row?;
+        let (name, via, color) = row?;
         if let Some(via) = TagVia::parse(&via) {
-            out.push(FileTag { name, via });
+            out.push(FileTag { name, via, color: u8::try_from(color).ok() });
         }
     }
     Ok(out)

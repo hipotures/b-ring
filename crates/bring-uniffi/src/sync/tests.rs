@@ -550,6 +550,7 @@ fn index_entries_bring_their_tags() {
     e.tags = vec![bring_core::api::FileTag {
         name: "beach".into(),
         via: bring_core::api::TagVia::Folder,
+        color: Some(5),
     }];
     apply_index_entry(&c, RING_1, &e).unwrap();
     let tags = |c: &Connection| -> Vec<(String, String)> {
@@ -560,6 +561,8 @@ fn index_entries_bring_their_tags() {
             .unwrap()
     };
     assert_eq!(tags(&c), [("beach".to_owned(), "folder".to_owned())]);
+    let color: Option<i64> = c.query_row("SELECT color FROM entry_tags", [], |r| r.get(0)).unwrap();
+    assert_eq!(color, Some(5));
     e.tags.clear();
     e.seq += 1;
     apply_index_entry(&c, RING_1, &e).unwrap();
@@ -567,6 +570,7 @@ fn index_entries_bring_their_tags() {
     e.tags = vec![bring_core::api::FileTag {
         name: "x".into(),
         via: bring_core::api::TagVia::User,
+        color: None,
     }];
     apply_index_entry(&c, RING_1, &e).unwrap();
     apply_index_entry(&c, RING_1, &remote(1, "DCIM/a.jpg", b"", true)).unwrap();

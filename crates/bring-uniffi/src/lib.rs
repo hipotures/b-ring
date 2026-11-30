@@ -184,6 +184,13 @@ pub struct EntryTag {
     pub via: TagVia,
 }
 
+/// A tag's color as its Ring gave it: 0..7, one of the eight chart colors.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TagColor {
+    pub name: String,
+    pub color: u8,
+}
+
 /// A tagged folder or a rule of a Ring.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TagRule {
@@ -618,8 +625,9 @@ impl Moon {
             let tx = db.transaction()?;
             {
                 let mut stmt = tx.prepare_cached(if add {
-                    "INSERT INTO entry_tags (entry_id, tag, via)
-                     SELECT id, ?3, 'user' FROM entries WHERE ring_id = ?1 AND remote_file_id = ?2
+                    "INSERT INTO entry_tags (entry_id, tag, via, color)
+                     SELECT id, ?3, 'user', (SELECT max(color) FROM entry_tags WHERE tag = ?3)
+                     FROM entries WHERE ring_id = ?1 AND remote_file_id = ?2
                      ON CONFLICT (entry_id, tag) DO UPDATE SET via = 'user'"
                 } else {
                     "DELETE FROM entry_tags WHERE tag = ?3 AND entry_id IN
@@ -1561,6 +1569,25 @@ impl Moon {
             Ok(FacetCount {
                 value: r.get(0)?,
                 files: r.get::<_, i64>(1)?.max(0) as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The color (0..7) of each tag of `ring_id` the Ring has given one.
+    pub fn tag_colors_for(&self, ring_id: String) -> Result<Vec<TagColor>, MoonError> {
+        let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
+            return Ok(Vec::new());
+        };
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT t.tag, max(t.color) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
+             WHERE e.ring_id = ?1 AND t.color IS NOT NULL GROUP BY t.tag",
+        )?;
+        let rows = stmt.query_map([ring.id], |r| {
+            Ok(TagColor {
+                name: r.get(0)?,
+                color: r.get::<_, i64>(1)?.clamp(0, 7) as u8,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

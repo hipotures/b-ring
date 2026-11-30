@@ -204,7 +204,7 @@ fn migration_gives_existing_files_source_tags() {
     )
     .unwrap();
     db::migrate(&mut c, Role::Ring).unwrap();
-    assert_eq!(latest, 6);
+    assert_eq!(latest, 7);
     assert_eq!(tags(&c, 1), [t("source/Screenshot", TagVia::Source)]);
     assert!(seq(&c, 1) >= 3, "re-sent above every old seq");
     assert_eq!(seq(&c, 2), 2);
@@ -212,4 +212,21 @@ fn migration_gives_existing_files_source_tags() {
         .query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| r.get(0))
         .unwrap();
     assert!(next > seq(&c, 1));
+}
+
+#[test]
+fn new_tags_take_the_least_used_color() {
+    let c = conn();
+    let color = |name: &str| -> i64 {
+        c.query_row("SELECT color FROM tags WHERE name = ?1", [name], |r| r.get(0)).unwrap()
+    };
+    for i in 0..9 {
+        c.execute("INSERT INTO tags (name, created_at) VALUES (?1, 0)", [format!("t{i}")]).unwrap();
+    }
+    let first: std::collections::BTreeSet<i64> = (0..8).map(|i| color(&format!("t{i}"))).collect();
+    assert_eq!(first.len(), 8, "the first eight tags all differ");
+    let freed = color("t3");
+    c.execute("DELETE FROM tags WHERE name = 't3'", []).unwrap();
+    c.execute("INSERT INTO tags (name, created_at) VALUES ('new', 0)", []).unwrap();
+    assert_eq!(color("new"), freed, "the color no tag has now");
 }

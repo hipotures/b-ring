@@ -841,13 +841,23 @@ const TAG_VIA = {
   source: "From where the file came from",
 };
 
-/* A tag's color, one of the 8 chart colors, from the first part of its name
-   (people/Anna and people/Tom share one); the Android app picks the same. */
+/* Tags' colors as the Ring gave them (0..7, the first eight tags all
+   differ), by lowercased name; filled from every folder page. */
+const TAG_COLORS = new Map();
+function learnTagColors(pairs) {
+  for (const [t, c] of pairs || []) TAG_COLORS.set(t.toLowerCase(), c);
+}
+/* A tag's color, one of the 8 chart colors: the Ring's, else (a tag it has
+   not colored yet) one from its name; the Android app picks the same. */
 function tagColor(name) {
-  const group = name.split("/")[0].toLowerCase();
-  let h = 0;
-  for (let i = 0; i < group.length; i++) h = (Math.imul(h, 31) + group.charCodeAt(i)) | 0;
-  return `var(--tm-chart-${(((h % 8) + 8) % 8) + 1})`;
+  const key = name.toLowerCase();
+  let c = TAG_COLORS.get(key);
+  if (c === undefined) {
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (Math.imul(h, 31) + key.charCodeAt(i)) | 0;
+    c = ((h % 8) + 8) % 8;
+  }
+  return `var(--tm-chart-${c + 1})`;
 }
 const tagDot = (name) => `<span class="bm-tag__dot" style="background:${tagColor(name)}" aria-hidden="true"></span>`;
 
@@ -1133,6 +1143,7 @@ function filesView(ringId, dir, open = null, show = null) {
       const d = await api("GET", `/api/rings/${ringId}/browse?${q}`);
       if (my !== seq) return;
       data = d;
+      learnTagColors(d.tag_colors);
       files = more ? files.concat(d.files) : d.files;
       render();
       if (show) {

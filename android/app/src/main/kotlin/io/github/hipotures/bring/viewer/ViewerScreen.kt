@@ -1,6 +1,7 @@
 package io.github.hipotures.bring.viewer
 
 import io.github.hipotures.bring.ui.TagChip
+import io.github.hipotures.bring.ui.learnTagColors
 import io.github.hipotures.bring.ui.TagDialog
 import io.github.hipotures.bring.ui.mark
 import androidx.compose.foundation.layout.FlowRow
@@ -332,6 +333,7 @@ private fun InfoBar(
     if (tagging) {
         val known by produceState(emptyList<String>()) {
             value = withContext(Dispatchers.IO) {
+                runCatching { context.bring.moon.tagColorsFor(e.ringId) }.getOrNull()?.let { learnTagColors(it) }
                 runCatching { context.bring.moon.tagsFor(e.ringId).map { it.value } }.getOrDefault(emptyList())
             }
         }

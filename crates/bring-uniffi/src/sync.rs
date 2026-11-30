@@ -549,10 +549,10 @@ fn set_entry_tags(
     c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [entry_id])?;
     if !tags.is_empty() {
         let mut ins = c.prepare_cached(
-            "INSERT OR REPLACE INTO entry_tags (entry_id, tag, via) VALUES (?1, ?2, ?3)",
+            "INSERT OR REPLACE INTO entry_tags (entry_id, tag, via, color) VALUES (?1, ?2, ?3, ?4)",
         )?;
         for t in tags {
-            ins.execute(params![entry_id, t.name, t.via.as_str()])?;
+            ins.execute(params![entry_id, t.name, t.via.as_str(), t.color])?;
         }
     }
     Ok(())
