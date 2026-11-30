@@ -2,22 +2,26 @@
 # Build & install bringd + bring CLI and safely restart the systemd user service.
 #
 # Usage:
-#   ./dist/update-ring.sh [--pull] [--force]
+#   ./dist/update-ring.sh [--pull] [--force] [--no-backup]
 #
-#   --pull   Run `git pull --ff-only` in the repository before building.
-#   --force  Restart bringd even if uploads are currently in progress.
+#   --pull       Run `git pull --ff-only` in the repository before building.
+#   --force      Restart bringd even if uploads are currently in progress.
+#   --no-backup  Skip the copy of ring.db made before the restart (the new
+#                bringd may migrate it; the 3 newest copies are kept).
 
 set -euo pipefail
 
 PULL=0
 FORCE=0
+BACKUP=1
 
 for arg in "$@"; do
     case "$arg" in
         --pull)  PULL=1 ;;
         --force) FORCE=1 ;;
+        --no-backup) BACKUP=0 ;;
         -h|--help)
-            sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -63,6 +67,45 @@ if [ ! -f "$UNIT_DST" ] || ! cmp -s "$UNIT_SRC" "$UNIT_DST"; then
 fi
 
 check_uploads
+
+# Where bringd keeps ring.db: `data_dir` from its config, else the default.
+ring_db() {
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/bring/bringd.toml" dir=""
+    if [ -f "$cfg" ]; then
+        dir="$(sed -nE 's/^[[:space:]]*data_dir[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' "$cfg" | head -n1)"
+    fi
+    dir="${dir:-${XDG_DATA_HOME:-$HOME/.local/share}/bring}"
+    case "$dir" in "~"|"~/"*) dir="$HOME${dir#\~}" ;; esac
+    printf '%s/ring.db\n' "$dir"
+}
+
+# A consistent copy of ring.db before the new bringd opens (and maybe
+# migrates) it. A plain `cp` of a database in use can copy a torn file, so:
+# SQLite's own backup while bringd runs, or, without sqlite3, a copy of the
+# files while bringd is stopped.
+backup_db() {
+    [ "$BACKUP" -eq 1 ] || return 0
+    local db out
+    db="$(ring_db)"
+    [ -f "$db" ] || { echo "==> No $db yet; nothing to back up."; return 0; }
+    out="$db.bak-$(date +%Y%m%d-%H%M%S)"
+    echo "==> Backing up $db -> $out..."
+    if command -v sqlite3 >/dev/null 2>&1; then
+        sqlite3 "$db" ".timeout 10000" ".backup '$out'"
+    else
+        # Started again by the restart below.
+        systemctl --user stop bringd.service 2>/dev/null || true
+        cp -p "$db" "$out"
+        for ext in -wal -shm; do
+            if [ -f "$db$ext" ]; then cp -p "$db$ext" "$out$ext"; fi
+        done
+    fi
+    # Keep the newest three.
+    ls -1t "$db".bak-* 2>/dev/null | grep -vE -- '-(wal|shm)$' | tail -n +4 | while read -r old; do
+        rm -f -- "$old" "$old-wal" "$old-shm"
+    done || true
+}
+backup_db
 
 echo "==> Restarting bringd.service..."
 if systemctl --user is-enabled bringd.service >/dev/null 2>&1; then
