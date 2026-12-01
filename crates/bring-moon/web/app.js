@@ -820,7 +820,7 @@ function schemasView(ringId) {
   const joinAlike = async () => {
     const list = (data?.schemas || []).filter((s) => s.state === "new" && s.closest?.very_like && s.closest.active
       && (kindShown === "all" || s.kind === kindShown));
-    if (!list.length || !await confirmDialog({ title: `Join ${plural(list.length, "schema", "schemas")}?`, confirm: "Join" })) return;
+    if (!list.length || !await confirmDialog({ title: `Merge ${plural(list.length, "similar schema", "similar schemas")}?`, confirm: "Merge" })) return;
     let n = 0, files = 0;
     for (const sc of list) {
       try {
@@ -828,7 +828,7 @@ function schemasView(ringId) {
         n++; files += r.requeued;
       } catch (err) { toast({ tone: "danger", title: "Not joined", body: err.message }); break; }
     }
-    if (n) toast({ tone: "success", title: `Joined ${plural(n, "schema", "schemas")} · ${plural(files, "file", "files")} to read` });
+    if (n) toast({ tone: "success", title: `Merged ${plural(n, "schema", "schemas")} · ${plural(files, "file", "files")} to read` });
     await load();
   };
   const choices = (panel) => [...panel.querySelectorAll("[data-field]")].map((sel) => ({ name: sel.dataset.field, target: sel.value || null }));
@@ -884,7 +884,7 @@ function schemasView(ringId) {
               const into = panel.querySelector("[data-merge-into]").value;
               if (!into) return;
               const r = await api("POST", `${base}/merge`, { into: Number(into) });
-              toast({ tone: "success", title: `Joined · ${plural(r.requeued, "file", "files")} to read` });
+              toast({ tone: "success", title: `Merged · ${plural(r.requeued, "file", "files")} to read` });
               break;
             }
             case "forget": {
@@ -967,8 +967,8 @@ function schemaPanel(sc, data, ringId, opt) {
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="all">All</button>
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="none">None</button>
       <span class="tm-toolbar__spacer"></span>
-      ${others.length ? `<select class="tm-select tm-input--sm" data-merge-into aria-label="Join into"><option value="">Join into…</option>${others.map((o) => `<option value="${o.id}" ${o.id === sc.closest?.id ? "selected" : ""}>${esc(o.name || `Schema ${o.id}`)}${o.state === "new" ? " (new)" : ""}</option>`).join("")}</select>
-        <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schema-act="merge">Join</button>` : ""}
+      ${others.length ? `<select class="tm-select tm-input--sm" data-merge-into aria-label="Merge into"><option value="">Merge into…</option>${others.map((o) => `<option value="${o.id}" ${o.id === sc.closest?.id ? "selected" : ""}>${esc(o.name || `Schema ${o.id}`)}${o.state === "new" ? " (new)" : ""}</option>`).join("")}</select>
+        <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schema-act="merge">Merge</button>` : ""}
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="forget">${icon("trash", "tm-icon--sm")}Forget</button>
     </footer>
   </section>`;
@@ -1005,7 +1005,7 @@ function schemasHtml(r, data, error, opt) {
   const fresh = shown.filter((s) => s.state === "new");
   const known = shown.filter((s) => s.state !== "new");
   const alike = fresh.filter((s) => s.closest?.very_like && s.closest.active).length;
-  const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike" data-tm-tip="Each new schema with most fields like an indexed one joins it (its Join, for all at once)">Join ${plural(alike, "new schema", "new schemas")} into indexed look-alikes</button></div>` : "";
+  const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike" data-tm-tip="Each new schema with most fields like an indexed one is merged into it">Merge similar schemas (${num(alike)})</button></div>` : "";
   const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data, r.ring_id, opt)).join("")}</div>` : "";
   return `${head}${bar}${joinAll}${group("New", fresh)}${group("Indexed", known)}`;
 }
