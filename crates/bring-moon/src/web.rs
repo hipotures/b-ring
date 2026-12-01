@@ -122,6 +122,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/device-name", post(rename_device))
         .route("/api/activity", get(activity))
         .route("/api/rings/{ring}/browse", get(files::browse))
+        .route("/api/rings/{ring}/fields", get(files::fields))
         .route("/api/rings/{ring}/thumbs/{thumb}", get(files::thumb))
         .route("/api/rings/{ring}/files/by-ring-id", get(files::by_ring_id))
         .route("/api/rings/{ring}/files/{id}/thumb", get(files::file_thumb))

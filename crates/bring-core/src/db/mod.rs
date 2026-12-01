@@ -46,6 +46,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0013_trash_and_switches.sql"),
     include_str!("moon/0014_notes.sql"),
     include_str!("moon/0015_search_text.sql"),
+    include_str!("moon/0016_entry_meta.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -178,6 +179,7 @@ mod tests {
             [
                 "device_folders",
                 "devices",
+                "file_meta",
                 "file_notes",
                 "file_tags",
                 "files",
@@ -221,6 +223,7 @@ mod tests {
                 "entries_fts_data",
                 "entries_fts_docsize",
                 "entries_fts_idx",
+                "entry_meta",
                 "entry_tags",
                 "outbox",
                 "ring_mounts",

@@ -443,7 +443,7 @@ impl Schemas {
         fields: &[(String, String)],
     ) -> Result<i64, DbError> {
         let mut c = self.db.lock();
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO meta_schemas (kind, name, created_at) VALUES (?1, ?2, ?3)",
             params![kind.as_str(), auto_name(kind, fields), now()],
@@ -674,7 +674,7 @@ impl MetaJob {
         let Some(last) = rows.last().map(|r| r.1) else {
             return Ok(0);
         };
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut removed = 0;
         for (id, _, deleted, kind, size, mtime_ns) in &rows {
             if *deleted || kind.as_deref() != Some(self.kind.as_str()) {
@@ -759,7 +759,7 @@ impl MetaJob {
                 )?
                 .query_map([after], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
-            let tx = c.transaction()?;
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for id in &ids {
                 sent += usize::from(send_meta(&tx, *id)?);
             }
@@ -927,7 +927,7 @@ impl MetaJob {
             extras,
         } = outcome;
         let mut c = self.conn();
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let sets: String = COLS.iter().map(|c| format!(", {c} = ?")).collect();
         let mut args: Vec<SqlValue> = vec![
             SqlValue::Text(status.to_owned()),
@@ -1493,8 +1493,15 @@ impl Meta {
             let spawned = std::thread::Builder::new()
                 .name(format!("bring-meta-send-{}", job.kind.as_str()))
                 .spawn(move || {
-                    if let Err(e) = job.send_all() {
-                        warn!(kind = job.kind.as_str(), error = %e, "cannot send metadata to the Moons");
+                    // It goes on where it stopped: a busy database only delays it.
+                    for wait in [5, 30, 120, 600] {
+                        match job.send_all() {
+                            Ok(()) => return,
+                            Err(e) => {
+                                warn!(kind = job.kind.as_str(), error = %e, "cannot send metadata to the Moons");
+                                std::thread::sleep(Duration::from_secs(wait));
+                            }
+                        }
                     }
                 });
             if let Err(e) = spawned {
@@ -1802,7 +1809,7 @@ impl Meta {
         let kind = {
             let mut c = self.db.lock();
             let kind = self.kind_of(&c, id)?;
-            let tx = c.transaction()?;
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for f in &d.fields {
                 tx.execute(
                     "UPDATE meta_schema_fields SET target = ?3, decided = 1
@@ -1885,7 +1892,7 @@ impl Meta {
             if a != b {
                 return Err(MetaError::Invalid("schemas of different kinds".into()));
             }
-            let tx = c.transaction()?;
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute(
                 "INSERT OR IGNORE INTO meta_schema_sigs (schema_id, sig)
                  SELECT ?2, sig FROM meta_schema_sigs WHERE schema_id = ?1",

@@ -605,6 +605,31 @@ fn set_entry_tags(
     Ok(())
 }
 
+/// Replaces an entry's metadata with what its Ring sent.
+pub(crate) fn set_entry_meta(
+    c: &Connection,
+    entry_id: i64,
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Result<(), MoonError> {
+    c.execute("DELETE FROM entry_meta WHERE entry_id = ?1", [entry_id])?;
+    let Some(meta) = meta else { return Ok(()) };
+    let mut ins = c.prepare_cached(
+        "INSERT OR REPLACE INTO entry_meta (entry_id, name, text, num) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (name, v) in meta {
+        let (text, num) = match v {
+            serde_json::Value::Number(n) => (n.to_string(), n.as_f64()),
+            serde_json::Value::String(s) => (s.trim().to_owned(), None),
+            serde_json::Value::Bool(b) => (b.to_string(), None),
+            _ => continue,
+        };
+        if !text.is_empty() {
+            ins.execute(params![entry_id, name, text, num])?;
+        }
+    }
+    Ok(())
+}
+
 /// Applies one index entry from a Ring. True when it brings a file this
 /// device did not know (or new content for a remote-only one).
 pub(crate) fn apply_index_entry(
@@ -632,6 +657,7 @@ pub(crate) fn apply_index_entry(
                     [r.id],
                 )?;
                 c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [r.id])?;
+                c.execute("DELETE FROM entry_meta WHERE entry_id = ?1", [r.id])?;
             }
             FileState::LocalOnly => {}
         }
@@ -663,7 +689,9 @@ pub(crate) fn apply_index_entry(
                     e.text
                 ],
             )?;
-            set_entry_tags(c, c.last_insert_rowid(), &e.tags)?;
+            let id = c.last_insert_rowid();
+            set_entry_tags(c, id, &e.tags)?;
+            set_entry_meta(c, id, e.meta.as_ref())?;
         }
         Some(r) => {
             match r.state {
@@ -679,6 +707,7 @@ pub(crate) fn apply_index_entry(
                     ],
                 )?;
                     set_entry_tags(c, r.id, &e.tags)?;
+                    set_entry_meta(c, r.id, e.meta.as_ref())?;
                 }
                 FileState::Synced if e.blake3.is_none() || e.blake3 == r.blake3 => {
                     c.execute(
@@ -699,6 +728,7 @@ pub(crate) fn apply_index_entry(
                         ],
                     )?;
                     set_entry_tags(c, r.id, &e.tags)?;
+                    set_entry_meta(c, r.id, e.meta.as_ref())?;
                 }
                 // The desktop replaced the version we have: same as a Ring-side
                 // delete of our version (§5.1). Ours stays local, not re-uploaded.
@@ -710,6 +740,7 @@ pub(crate) fn apply_index_entry(
                         [r.id],
                     )?;
                     c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [r.id])?;
+                    c.execute("DELETE FROM entry_meta WHERE entry_id = ?1", [r.id])?;
                 }
                 // A pending upload owns this path; its ACK resolves the clash
                 // (conflict name + cursor rewind).

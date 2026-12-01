@@ -386,6 +386,48 @@ pub struct FileQuery {
     pub sort: FileSort,
     pub offset: u32,
     pub limit: u32,
+    /// Metadata the files must have: each field named with one of the
+    /// values given for it.
+    #[uniffi(default)]
+    pub fields: Vec<FieldFilter>,
+    /// Sorts by this metadata field instead of `sort` (files without it
+    /// last): numbers by value, other values as text.
+    #[uniffi(default)]
+    pub sort_field: Option<String>,
+    #[uniffi(default)]
+    pub sort_desc: bool,
+}
+
+/// One value of a metadata field a file must have.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FieldFilter {
+    pub name: String,
+    pub value: String,
+}
+
+/// A metadata field the matches have, and how many of them.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FieldInfo {
+    pub name: String,
+    pub files: u64,
+    /// Some value is a number.
+    pub numeric: bool,
+}
+
+/// A metadata field of the matches with its values; the matches are found
+/// without the field's own filter, so its other values stay to pick.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FieldFacet {
+    pub name: String,
+    pub files: u64,
+    pub numeric: bool,
+    /// Different values.
+    pub distinct: u64,
+    /// The most used values first (at most the limit asked for).
+    pub values: Vec<FacetCount>,
+    /// Smallest and largest: numbers by value, otherwise as text.
+    pub min: Option<String>,
+    pub max: Option<String>,
 }
 
 /// How many files have one value of a facet (a type or an extension).
@@ -396,7 +438,7 @@ pub struct FacetCount {
 }
 
 /// One page of [`Moon::find_files_for`] with the counts for its filters.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FoundFiles {
     pub files: Vec<Entry>,
     /// All matches, not just this page.
@@ -407,6 +449,8 @@ pub struct FoundFiles {
     pub exts: Vec<FacetCount>,
     /// The tags of the matches, most used first (at most 100).
     pub tags: Vec<FacetCount>,
+    /// Metadata fields of the matches, most files first (first page only).
+    pub fields: Vec<FieldInfo>,
 }
 
 /// File counts under a folder (subfolders included) per state.
@@ -822,6 +866,18 @@ fn find_condition(
     with_ext: bool,
     hide: bool,
 ) -> (String, Vec<rusqlite::types::Value>) {
+    find_condition_but(ring, q, with_kind, with_ext, hide, None)
+}
+
+/// [`find_condition`] without the filter of the metadata field `skip`.
+fn find_condition_but(
+    ring: &store::RingRow,
+    q: &FileQuery,
+    with_kind: bool,
+    with_ext: bool,
+    hide: bool,
+    skip: Option<&str>,
+) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let mut cond = vec!["e.ring_id = ?".to_owned(), "e.suppressed = 0".to_owned()];
     if hide {
@@ -896,6 +952,25 @@ fn find_condition(
     {
         cond.push("e.id NOT IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".into());
         args.push(Value::Text(t.to_owned()));
+    }
+    // Values of one field: any of them; fields: all of them.
+    let mut by_field: Vec<(&str, Vec<&str>)> = Vec::new();
+    for f in &q.fields {
+        if Some(f.name.as_str()) == skip {
+            continue;
+        }
+        match by_field.iter_mut().find(|(n, _)| *n == f.name) {
+            Some((_, vals)) => vals.push(&f.value),
+            None => by_field.push((&f.name, vec![&f.value])),
+        }
+    }
+    for (name, vals) in by_field {
+        cond.push(format!(
+            "e.id IN (SELECT entry_id FROM entry_meta WHERE name = ? AND text IN ({}))",
+            vec!["?"; vals.len()].join(", ")
+        ));
+        args.push(Value::Text(name.to_owned()));
+        args.extend(vals.into_iter().map(|v| Value::Text(v.to_owned())));
     }
     (cond.join(" AND "), args)
 }
@@ -1753,6 +1828,7 @@ impl Moon {
                 kinds: Vec::new(),
                 exts: Vec::new(),
                 tags: Vec::new(),
+                fields: Vec::new(),
             });
         };
         let facet = |column: &str,
@@ -1784,18 +1860,38 @@ impl Moon {
             sql_refs(&args).as_slice(),
             |r| r.get(0),
         )?;
-        let order = match q.sort {
-            FileSort::Newest => "e.mtime_ns DESC, e.ring_path",
-            FileSort::Oldest => "e.mtime_ns, e.ring_path",
-            FileSort::NameAsc => "e.name COLLATE NOCASE, e.ring_path",
-            FileSort::NameDesc => "e.name COLLATE NOCASE DESC, e.ring_path DESC",
-            FileSort::Largest => "e.size DESC, e.ring_path",
-            FileSort::Smallest => "e.size, e.ring_path",
-            FileSort::Type => "e.kind, e.ext, e.name COLLATE NOCASE, e.ring_path",
-            // NULL (not on the Ring, or an old Ring) sorts last.
-            FileSort::Added => "e.added_at DESC, e.remote_file_id DESC, e.id DESC",
-        };
         let mut page_args = args.clone();
+        let order = match &q.sort_field {
+            Some(name) => {
+                let dir = if q.sort_desc { "DESC" } else { "" };
+                let pick = |col: &str| {
+                    format!(
+                        "(SELECT m.{col} FROM entry_meta m WHERE m.entry_id = e.id AND m.name = ?)"
+                    )
+                };
+                for _ in 0..3 {
+                    page_args.push(rusqlite::types::Value::Text(name.clone()));
+                }
+                format!(
+                    "{} IS NULL, {} {dir}, {} {dir}, e.ring_path",
+                    pick("text"),
+                    pick("num"),
+                    pick("text")
+                )
+            }
+            None => match q.sort {
+                FileSort::Newest => "e.mtime_ns DESC, e.ring_path",
+                FileSort::Oldest => "e.mtime_ns, e.ring_path",
+                FileSort::NameAsc => "e.name COLLATE NOCASE, e.ring_path",
+                FileSort::NameDesc => "e.name COLLATE NOCASE DESC, e.ring_path DESC",
+                FileSort::Largest => "e.size DESC, e.ring_path",
+                FileSort::Smallest => "e.size, e.ring_path",
+                FileSort::Type => "e.kind, e.ext, e.name COLLATE NOCASE, e.ring_path",
+                // NULL (not on the Ring, or an old Ring) sorts last.
+                FileSort::Added => "e.added_at DESC, e.remote_file_id DESC, e.id DESC",
+            }
+            .to_owned(),
+        };
         page_args.push(rusqlite::types::Value::Integer(q.limit.into()));
         page_args.push(rusqlite::types::Value::Integer(q.offset.into()));
         let files = self.query_entries_tail(
@@ -1827,13 +1923,120 @@ impl Moon {
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
+        let fields = if q.offset == 0 {
+            let (c, a) = find_condition(&ring, &q, true, true, self.hides_hidden());
+            let db = self.db();
+            let mut stmt = db.prepare(&format!(
+                "SELECT m.name, count(*), count(m.num) FROM entry_meta m JOIN entries e ON e.id = m.entry_id
+                 WHERE {c} GROUP BY m.name ORDER BY count(*) DESC, m.name"
+            ))?;
+            let rows = stmt.query_map(sql_refs(&a).as_slice(), |r| {
+                Ok(FieldInfo {
+                    name: r.get(0)?,
+                    files: r.get::<_, i64>(1)?.max(0) as u64,
+                    numeric: r.get::<_, i64>(2)? > 0,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
         Ok(FoundFiles {
             files,
             total: total.max(0) as u64,
             kinds,
             exts,
             tags,
+            fields,
         })
+    }
+
+    /// The metadata fields of what `q` finds, each with its most used
+    /// values (at most `limit`) among the files found without that field's
+    /// own filter; fields filtered on come too.
+    pub fn field_facets_for(
+        &self,
+        ring_id: String,
+        q: FileQuery,
+        limit: u32,
+    ) -> Result<Vec<FieldFacet>, MoonError> {
+        let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
+            return Ok(Vec::new());
+        };
+        let hide = self.hides_hidden();
+        let mut names: Vec<String> = {
+            let (c, a) = find_condition(&ring, &q, true, true, hide);
+            let db = self.db();
+            let mut stmt = db.prepare(&format!(
+                "SELECT m.name FROM entry_meta m JOIN entries e ON e.id = m.entry_id
+                 WHERE {c} GROUP BY m.name ORDER BY count(*) DESC, m.name"
+            ))?;
+            stmt.query_map(sql_refs(&a).as_slice(), |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for f in &q.fields {
+            if !names.contains(&f.name) {
+                names.push(f.name.clone());
+            }
+        }
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let (c, mut a) = find_condition_but(&ring, &q, true, true, hide, Some(&name));
+            a.insert(0, rusqlite::types::Value::Text(name.clone()));
+            let db = self.db();
+            let from = format!(
+                "FROM entry_meta m JOIN entries e ON e.id = m.entry_id WHERE m.name = ? AND {c}"
+            );
+            let (files, numeric, distinct, nmin, nmax, tmin, tmax) = db.query_row(
+                &format!(
+                    "SELECT count(*), count(m.num), count(DISTINCT m.text), min(m.num), max(m.num),
+                            min(m.text), max(m.text) {from}"
+                ),
+                sql_refs(&a).as_slice(),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<f64>>(3)?,
+                        r.get::<_, Option<f64>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                    ))
+                },
+            )?;
+            let mut a2 = a.clone();
+            a2.push(rusqlite::types::Value::Integer(limit.into()));
+            let mut stmt = db.prepare(&format!(
+                "SELECT m.text, count(*) {from} GROUP BY m.text ORDER BY count(*) DESC, m.text LIMIT ?"
+            ))?;
+            let values = stmt
+                .query_map(sql_refs(&a2).as_slice(), |r| {
+                    Ok(FacetCount {
+                        value: r.get(0)?,
+                        files: r.get::<_, i64>(1)?.max(0) as u64,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let num_text = |v: f64| {
+                if v.fract() == 0.0 && v.abs() < 1e15 {
+                    format!("{}", v as i64)
+                } else {
+                    format!("{v}")
+                }
+            };
+            let numeric = numeric > 0;
+            out.push(FieldFacet {
+                name,
+                files: files.max(0) as u64,
+                numeric,
+                distinct: distinct.max(0) as u64,
+                values,
+                min: if numeric { nmin.map(num_text) } else { tmin },
+                max: if numeric { nmax.map(num_text) } else { tmax },
+            });
+        }
+        Ok(out)
     }
 
     /// Shows hidden files (on every Ring) until `until_ms` (unix ms); 0 hides them now.
@@ -2116,7 +2319,11 @@ impl Moon {
         q: FileQuery,
         tag: String,
     ) -> Result<TagChange, MoonError> {
-        if q.state.is_some() || !q.tags.is_empty() || !q.without_tags.is_empty() {
+        if q.state.is_some()
+            || !q.tags.is_empty()
+            || !q.without_tags.is_empty()
+            || !q.fields.is_empty()
+        {
             return Err(MoonError::invalid(
                 "a rule can look only at the folder, the type, the extension and the name",
             ));
@@ -2644,6 +2851,9 @@ mod browse_tests {
             sort: FileSort::Newest,
             offset: 0,
             limit: 50,
+            fields: Vec::new(),
+            sort_field: None,
+            sort_desc: false,
         };
         let paths = |f: &FoundFiles| {
             f.files
@@ -2710,6 +2920,141 @@ mod browse_tests {
     }
 
     #[test]
+    fn find_filters_and_sorts_by_metadata_fields() {
+        let (_d, m, rid) = moon_with_files();
+        {
+            let db = m.db();
+            db.execute_batch(
+                "INSERT INTO entries (id, ring_id, ring_path, size, mtime_ns, state)
+                 VALUES (40, 1, 'M/a.jpg', 1, 4, 'synced'),
+                        (41, 1, 'M/b.jpg', 1, 3, 'synced'),
+                        (42, 1, 'M/c.jpg', 1, 2, 'synced'),
+                        (43, 1, 'M/d.mp4', 1, 1, 'synced');
+                 INSERT INTO entry_tags (entry_id, tag, via) VALUES (40, 'mine', 'user'), (41, 'mine', 'user');",
+            )
+            .unwrap();
+            for (id, name, v) in [
+                (40, "make", "Canon"),
+                (40, "iso", "800"),
+                (40, "taken_at", "2024-05-01 10:00:00"),
+                (41, "make", "Canon"),
+                (41, "iso", "100"),
+                (41, "taken_at", "2025-01-01 10:00:00"),
+                (42, "make", "samsung"),
+                (42, "iso", "3200"),
+                (43, "duration_ms", "61000"),
+            ] {
+                let meta = serde_json::Map::from_iter([(
+                    name.to_owned(),
+                    v.parse::<i64>().map_or_else(|_| v.into(), Into::into),
+                )]);
+                let old: Vec<(String, String)> = db
+                    .prepare("SELECT name, text FROM entry_meta WHERE entry_id = ?1")
+                    .unwrap()
+                    .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                let mut all = meta;
+                for (n, t) in old {
+                    all.insert(n, t.parse::<i64>().map_or_else(|_| t.into(), Into::into));
+                }
+                crate::sync::set_entry_meta(&db, id, Some(&all)).unwrap();
+            }
+        }
+        let q = |fields: &[(&str, &str)], tags: &[&str], sort: Option<(&str, bool)>| FileQuery {
+            dir: "M".into(),
+            deep: true,
+            state: None,
+            kind: None,
+            ext: None,
+            name: None,
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            without_tags: Vec::new(),
+            trash: false,
+            sort: FileSort::Newest,
+            offset: 0,
+            limit: 50,
+            fields: fields
+                .iter()
+                .map(|(n, v)| FieldFilter {
+                    name: (*n).into(),
+                    value: (*v).into(),
+                })
+                .collect(),
+            sort_field: sort.map(|s| s.0.to_owned()),
+            sort_desc: sort.is_some_and(|s| s.1),
+        };
+        fn names(r: &FoundFiles) -> Vec<&str> {
+            r.files.iter().map(|e| e.ring_path.as_str()).collect()
+        }
+
+        // Fields of what is shown only: the tag leaves the video out.
+        let r = m
+            .find_files_for(rid.clone(), q(&[], &["mine"], None))
+            .unwrap();
+        let f: Vec<_> = r
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.files, f.numeric))
+            .collect();
+        assert_eq!(
+            f,
+            [("iso", 2, true), ("make", 2, false), ("taken_at", 2, false)]
+        );
+
+        // A filter; two values of one field are either.
+        let r = m
+            .find_files_for(rid.clone(), q(&[("make", "Canon")], &[], None))
+            .unwrap();
+        assert_eq!(names(&r), ["M/a.jpg", "M/b.jpg"]);
+        let r = m
+            .find_files_for(
+                rid.clone(),
+                q(
+                    &[("make", "Canon"), ("make", "samsung"), ("iso", "100")],
+                    &[],
+                    None,
+                ),
+            )
+            .unwrap();
+        assert_eq!(names(&r), ["M/b.jpg"]);
+
+        // Numbers sort as numbers; files without the field come last.
+        let r = m
+            .find_files_for(rid.clone(), q(&[], &[], Some(("iso", false))))
+            .unwrap();
+        assert_eq!(names(&r), ["M/b.jpg", "M/a.jpg", "M/c.jpg", "M/d.mp4"]);
+        let r = m
+            .find_files_for(rid.clone(), q(&[], &[], Some(("iso", true))))
+            .unwrap();
+        assert_eq!(names(&r), ["M/c.jpg", "M/a.jpg", "M/b.jpg", "M/d.mp4"]);
+        let r = m
+            .find_files_for(rid.clone(), q(&[], &[], Some(("taken_at", true))))
+            .unwrap();
+        assert_eq!(&names(&r)[..2], ["M/b.jpg", "M/a.jpg"]);
+
+        // Values: a field's own filter does not hide its other values, the
+        // others' do.
+        let facets = m
+            .field_facets_for(rid.clone(), q(&[("make", "Canon")], &[], None), 10)
+            .unwrap();
+        let make = facets.iter().find(|f| f.name == "make").unwrap();
+        let vals: Vec<_> = make
+            .values
+            .iter()
+            .map(|v| (v.value.as_str(), v.files))
+            .collect();
+        assert_eq!(vals, [("Canon", 2), ("samsung", 1)]);
+        let iso = facets.iter().find(|f| f.name == "iso").unwrap();
+        assert_eq!(
+            (iso.min.as_deref(), iso.max.as_deref(), iso.distinct),
+            (Some("100"), Some("800"), 2)
+        );
+        assert!(facets.iter().all(|f| f.name != "duration_ms"));
+    }
+
+    #[test]
     fn find_filters_by_tags_and_entries_carry_them() {
         let (_d, m, rid) = moon_with_files();
         {
@@ -2738,6 +3083,9 @@ mod browse_tests {
             sort: FileSort::Newest,
             offset: 0,
             limit: 50,
+            fields: Vec::new(),
+            sort_field: None,
+            sort_desc: false,
         };
         let names = |r: FoundFiles| r.files.into_iter().map(|e| e.ring_path).collect::<Vec<_>>();
         assert_eq!(

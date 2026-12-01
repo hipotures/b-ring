@@ -254,6 +254,15 @@ html, .tm-main { scrollbar-gutter: stable; }
 /* The picked type and its extensions, framed together. */
 .bm-chipgroup { display: inline-flex; flex-wrap: wrap; gap: var(--tm-space-1); padding: 3px; margin: -4px 0; border: 1px dashed var(--tm-line-2); border-radius: var(--tm-radius-1); background: var(--tm-sunken); }
 .bm-sort { width: auto; }
+.bm-sortbox { display: inline-flex; gap: var(--tm-space-1); }
+/* Metadata fields of what is shown: name, values, sort. */
+.bm-fields { margin-block: var(--tm-space-2); }
+.bm-fields__head { margin-bottom: var(--tm-space-2); }
+.bm-fields__list { max-height: 50vh; overflow-y: auto; }
+.bm-fields__row { display: grid; grid-template-columns: minmax(7rem, 11rem) 1fr auto; align-items: center; gap: var(--tm-space-2); }
+.bm-fields__vals { min-width: 0; }
+.bm-chip--field { font-weight: 500; }
+@media (max-width: 40rem) { .bm-fields__row { grid-template-columns: 1fr auto; } .bm-fields__vals { grid-column: 1 / -1; grid-row: 2; } }
 .bm-kinds { display: flex; flex-direction: column; gap: var(--tm-space-2); margin-block: var(--tm-space-2) var(--tm-space-3); }
 .bm-kinds:empty { display: none; }
 .bm-chips { display: flex; flex-wrap: wrap; gap: var(--tm-space-1-5); }

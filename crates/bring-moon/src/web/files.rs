@@ -20,7 +20,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bring_uniffi::{
-    Entry, EntryState, FacetCount, FileQuery, FileSort, FolderSummary, StateCounts, TagVia,
+    Entry, EntryState, FacetCount, FieldFacet, FieldFilter, FieldInfo, FileQuery, FileSort,
+    FolderSummary, StateCounts, TagVia,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -53,8 +54,11 @@ pub(super) struct BrowseQuery {
     ext: Option<String>,
     /// Words in the file name.
     q: Option<String>,
-    /// `newest` (default), `oldest`, `name`, `name-desc`, `largest`, `smallest`, `type`.
+    /// `newest` (default), `oldest`, `name`, `name-desc`, `largest`, `smallest`, `type`,
+    /// or `field:<name>` (a metadata field, smallest first unless `desc`).
     sort: Option<String>,
+    #[serde(default)]
+    desc: bool,
     /// Order of the list at the top of a Ring: `added` (default, when the
     /// files reached the Ring) or `newest` (the files' own dates).
     recent: Option<String>,
@@ -62,9 +66,27 @@ pub(super) struct BrowseQuery {
     tags: Option<String>,
     /// Tags the files must not have, one per line.
     not: Option<String>,
+    /// Metadata the files must have, `name=value` per line.
+    fields: Option<String>,
     /// Only the files in the Ring's Trash.
     #[serde(default)]
     trash: bool,
+}
+
+impl BrowseQuery {
+    fn filter(&self) -> Filter {
+        Filter {
+            dir: self.dir.clone(),
+            state: self.state.clone(),
+            kind: self.kind.clone(),
+            ext: self.ext.clone(),
+            q: self.q.clone(),
+            tags: self.tags.clone(),
+            not: self.not.clone(),
+            fields: self.fields.clone(),
+            trash: self.trash,
+        }
+    }
 }
 
 /// What the page filters by (also the body of the tag-all requests).
@@ -78,6 +100,9 @@ pub(super) struct Filter {
     pub q: Option<String>,
     pub tags: Option<String>,
     pub not: Option<String>,
+    /// Metadata the files must have, `name=value` per line (values of one
+    /// field: any of them).
+    pub fields: Option<String>,
     /// Only the files in the Trash (all of the Ring).
     #[serde(default)]
     pub trash: bool,
@@ -107,11 +132,22 @@ impl Filter {
         let name = self.q.clone().filter(|s| !s.trim().is_empty());
         let tags = lines(self.tags.as_deref());
         let without_tags = lines(self.not.as_deref());
+        let fields: Vec<FieldFilter> = lines(self.fields.as_deref())
+            .into_iter()
+            .filter_map(|l| {
+                let (n, v) = l.split_once('=')?;
+                Some(FieldFilter {
+                    name: n.trim().to_owned(),
+                    value: v.trim().to_owned(),
+                })
+            })
+            .collect();
         let found = self.trash
             || kind.is_some()
             || name.is_some()
             || !tags.is_empty()
-            || !without_tags.is_empty();
+            || !without_tags.is_empty()
+            || !fields.is_empty();
         Ok((
             FileQuery {
                 dir: if self.trash {
@@ -130,6 +166,9 @@ impl Filter {
                 sort,
                 offset,
                 limit,
+                fields,
+                sort_field: None,
+                sort_desc: false,
             },
             found,
         ))
@@ -215,6 +254,9 @@ pub(super) struct BrowseDto {
     tags: Vec<(String, u64)>,
     /// Every tag's color the Ring gave it (0..7): `[tag, color]`.
     tag_colors: Vec<(String, u8)>,
+    /// Metadata fields of the matches (of the subtree when not searching),
+    /// most files first.
+    fields: Vec<FieldDto>,
     /// A type, extension or name was asked for: `files` are matches from the
     /// whole subtree and there are no `folders`.
     found: bool,
@@ -224,10 +266,61 @@ pub(super) struct BrowseDto {
     trash_count: u64,
 }
 
+#[derive(Serialize)]
+pub(super) struct FieldDto {
+    name: String,
+    files: u64,
+    numeric: bool,
+}
+
+impl From<FieldInfo> for FieldDto {
+    fn from(f: FieldInfo) -> Self {
+        Self {
+            name: f.name,
+            files: f.files,
+            numeric: f.numeric,
+        }
+    }
+}
+
+/// A field with its most used values: `values` are `[value, count]`.
+#[derive(Serialize)]
+pub(super) struct FieldFacetDto {
+    name: String,
+    files: u64,
+    numeric: bool,
+    distinct: u64,
+    values: Vec<(String, u64)>,
+    min: Option<String>,
+    max: Option<String>,
+}
+
+impl From<FieldFacet> for FieldFacetDto {
+    fn from(f: FieldFacet) -> Self {
+        Self {
+            name: f.name,
+            files: f.files,
+            numeric: f.numeric,
+            distinct: f.distinct,
+            values: pairs(f.values),
+            min: f.min,
+            max: f.max,
+        }
+    }
+}
+
 /// How many "recently added" files the top of a Ring shows.
 const RECENT: u32 = 9;
 
-fn parse_sort(s: Option<&str>) -> Result<FileSort, ApiError> {
+/// The sort asked for: a metadata field's name, or one of the fixed ones.
+fn parse_sort(s: Option<&str>) -> Result<(FileSort, Option<String>), ApiError> {
+    if let Some(name) = s.and_then(|s| s.strip_prefix("field:")) {
+        return Ok((FileSort::Newest, Some(name.to_owned())));
+    }
+    Ok((parse_fixed_sort(s)?, None))
+}
+
+fn parse_fixed_sort(s: Option<&str>) -> Result<FileSort, ApiError> {
     Ok(match s.unwrap_or("newest") {
         "" | "newest" => FileSort::Newest,
         "oldest" => FileSort::Oldest,
@@ -336,26 +429,19 @@ pub(super) async fn browse(
     let app = web.app.clone();
     blocking(move || {
         let r = app.pick_ring(Some(&ring))?;
-        let sort = parse_sort(q.sort.as_deref())?;
+        let (sort, sort_field) = parse_sort(q.sort.as_deref())?;
         let limit = q.limit.unwrap_or(200).clamp(1, MAX_PAGE);
-        let filter = Filter {
-            dir: q.dir.clone(),
-            state: q.state.clone(),
-            kind: q.kind.clone(),
-            ext: q.ext.clone(),
-            q: q.q.clone(),
-            tags: q.tags.clone(),
-            not: q.not.clone(),
-            trash: q.trash,
-        };
-        let (query, found) = filter.query(sort, q.offset, limit)?;
+        let filter = q.filter();
+        let (mut query, found) = filter.query(sort, q.offset, limit)?;
+        query.sort_field = sort_field;
+        query.sort_desc = q.desc;
         let (state, dir) = (query.state, query.dir.clone());
         let page = app.moon.find_files_for(r.ring_id.clone(), query.clone())?;
         let tag_colors = app.moon.tag_colors_for(r.ring_id.clone())?;
         // The type and tag counts are always for the whole subtree (the
         // chips search it); a plain folder page only lists its own files.
-        let (kinds, exts, tags) = if found {
-            (page.kinds, page.exts, page.tags)
+        let (kinds, exts, tags, fields) = if found {
+            (page.kinds, page.exts, page.tags, page.fields)
         } else {
             let deep = app.moon.find_files_for(
                 r.ring_id.clone(),
@@ -365,7 +451,7 @@ pub(super) async fn browse(
                     ..query.clone()
                 },
             )?;
-            (deep.kinds, deep.exts, deep.tags)
+            (deep.kinds, deep.exts, deep.tags, deep.fields)
         };
         let folders = if found {
             Vec::new()
@@ -415,10 +501,31 @@ pub(super) async fn browse(
             exts: pairs(exts),
             tags: pairs(tags),
             tag_colors: tag_colors.into_iter().map(|t| (t.name, t.color)).collect(),
+            fields: fields.into_iter().map(FieldDto::from).collect(),
             found,
             recent,
             trash_count,
         }))
+    })
+    .await
+}
+
+/// The metadata fields of what the filter finds, each with its most used
+/// values among the files found without that field's own filter.
+pub(super) async fn fields(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+    Query(req): Query<BrowseQuery>,
+) -> ApiResult<Vec<FieldFacetDto>> {
+    let app = web.app.clone();
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        let (mut q, _) = req.filter().query(FileSort::Newest, 0, 0)?;
+        q.deep = true;
+        // `limit`: values per field at most.
+        let limit = req.limit.unwrap_or(12).clamp(1, 200);
+        let facets = app.moon.field_facets_for(r.ring_id, q, limit)?;
+        Ok(Json(facets.into_iter().map(FieldFacetDto::from).collect()))
     })
     .await
 }

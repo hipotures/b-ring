@@ -33,6 +33,9 @@ const PATHS = {
   chevronRight: "M6 3.5l4.5 4.5L6 12.5",
   chevronLeft: "M10 3.5L5.5 8l4.5 4.5",
   up: "M8 13V3M4 7l4-4 4 4",
+  down: "M8 3v10M4 9l4 4 4-4",
+  sort: "M5 2.5v11M2.5 11l2.5 2.5 2.5-2.5M11 13.5v-11M8.5 5l2.5-2.5 2.5 2.5",
+  fields: "M2 4h12M4 8h8M6 12h4",
   home: "M2 7.5L8 2l6 5.5M3.5 6.5v7h9v-7",
   copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3",
   check: "M3 8.5l3 3 7-7",
@@ -1861,7 +1864,28 @@ const FILTER_TIP = {
 const PAGE = 200;
 /* File types the daemon tells apart (entries.kind), in chip order. */
 const KINDS = [["image", "Photos"], ["video", "Videos"], ["audio", "Audio"], ["document", "Docs"], ["archive", "Archives"], ["other", "Other"]];
-const SORTS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["largest", "Largest first"], ["smallest", "Smallest first"], ["type", "Type"], ["added", "Recently added"]];
+/* Sorts with the way each starts (true: largest/newest first); `null`: one way only. */
+const SORTS = [["date", "Date", true], ["taken", "Taken", true], ["name", "Name", false], ["size", "Size", true], ["type", "Type", null], ["added", "Added", null]];
+/* The sort and its direction as the browse API takes them. */
+function sortParam(sort, desc) {
+  if (sort.startsWith("field:")) return { sort, desc };
+  return {
+    date: { sort: desc ? "newest" : "oldest" },
+    taken: { sort: "field:taken_at", desc },
+    name: { sort: desc ? "name-desc" : "name" },
+    size: { sort: desc ? "largest" : "smallest" },
+    type: { sort: "type" },
+    added: { sort: "added" },
+  }[sort] || { sort: "newest" };
+}
+/* Sorts saved by earlier versions. */
+const OLD_SORTS = { newest: ["date", true], oldest: ["date", false], "name-desc": ["name", true], largest: ["size", true], smallest: ["size", false] };
+const fieldLabel = (n) => META_LABEL[n] || n;
+/* Metadata values as shown: dates without seconds, long durations in minutes. */
+function fieldValue(name, v) {
+  if (name === "duration_ms" && /^\d+$/.test(v)) { const s = Math.round(+v / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+  return v;
+}
 /* Browsers show these themselves; anything else (HEIC, RAW…) only as a thumbnail. */
 const SHOWABLE = /^image\/(jpeg|png|gif|webp|avif|bmp)$/;
 const pref = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
@@ -1964,8 +1988,18 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
   // own dates (both matter: a file copied in today may be days old).
   let recentBy = pref("bm-recent", "added") === "newest" ? "newest" : "added";
   let layout = pref("bm-layout", "grid");
-  let sort = pref("bm-sort", "newest");
-  if (!SORTS.some(([id]) => id === sort)) sort = "newest";
+  let sort = pref("bm-sort", "date");
+  let sortDesc = pref("bm-sort-desc", "") ? pref("bm-sort-desc", "1") === "1" : true;
+  if (OLD_SORTS[sort]) [sort, sortDesc] = OLD_SORTS[sort];
+  if (!sort.startsWith("field:") && !SORTS.some(([id]) => id === sort)) sort = "date";
+  // Metadata the files must have: field → values (any of them).
+  const fieldSel = new Map();
+  let fieldsOpen = false;
+  let fieldFacets = null;
+  let fieldFind = "";
+  let fieldsSeq = 0;
+  const fieldLines = () => [...fieldSel].flatMap(([n, vs]) => [...vs].map((v) => `${n}=${v}`)).join("\n");
+  const fieldCount = () => [...fieldSel.values()].reduce((n, vs) => n + vs.size, 0);
   // Type, extension and name: any of them lists matches from the whole
   // subtree instead of the folder.
   let kindSel = "";
@@ -1978,7 +2012,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
   let allTags = false;
   // Tag chips in the order they had before a tag was picked.
   let tagOrder = [];
-  const finding = () => !!(inTrash || kindSel || words || tagsIn.size || tagsOut.size);
+  const finding = () => !!(inTrash || kindSel || words || tagsIn.size || tagsOut.size || fieldSel.size);
   // The Ring's switches (Ring settings): tags shown, a Trash.
   const showTags = () => ringById(ringId)?.show_tags !== false;
   const showTrash = () => ringById(ringId)?.show_trash !== false;
@@ -1990,6 +2024,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     q: words || null,
     tags: [...tagsIn].join("\n") || null,
     not: [...tagsOut].join("\n") || null,
+    fields: fieldLines() || null,
     trash: inTrash,
   });
   let loading = false;
@@ -2005,12 +2040,15 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     const offset = more ? files.length : 0;
     const q = new URLSearchParams({ dir, offset, limit: PAGE });
     if (filter !== "all") q.set("state", filter);
-    if (sort !== "newest") q.set("sort", sort);
+    const sp = sortParam(sort, sortDesc);
+    if (sp.sort !== "newest") q.set("sort", sp.sort);
+    if (sp.desc) q.set("desc", "true");
     if (kindSel) q.set("kind", kindSel);
     if (kindSel && extSel !== null) q.set("ext", extSel);
     if (words) q.set("q", words);
     if (tagsIn.size) q.set("tags", [...tagsIn].join("\n"));
     if (tagsOut.size) q.set("not", [...tagsOut].join("\n"));
+    if (fieldSel.size) q.set("fields", fieldLines());
     if (recentBy !== "added") q.set("recent", recentBy);
     if (inTrash) q.set("trash", "true");
     try {
@@ -2023,6 +2061,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       learnTagColors(d.tag_colors);
       files = more ? files.concat(d.files) : d.files;
       render();
+      if (!more && fieldsOpen) loadFields();
       if (show) {
         const j = files.findIndex((f) => f.name === show);
         if (j >= 0) { show = null; pickOut(j); }
@@ -2067,6 +2106,105 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     });
   }
 
+  /* Sort list, its direction, and the metadata fields of what is shown. */
+  function sortControls() {
+    const field = sort.startsWith("field:") ? sort.slice(6) : null;
+    const opts = SORTS.map(([id, label]) => [id, label]).concat(field ? [[sort, fieldLabel(field)]] : []);
+    const way = sort.startsWith("field:") ? true : SORTS.find(([id]) => id === sort)?.[2] ?? null;
+    return `<span class="bm-sortbox"><select class="tm-select tm-input--sm bm-sort" id="fv-sort" aria-label="Sort files">${opts.map(([id, label]) => `<option value="${esc(id)}" ${id === sort ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
+      <button type="button" class="tm-btn tm-btn--outline tm-btn--icon tm-btn--sm" id="fv-dir" ${way === null ? "disabled" : ""} aria-label="${sortDesc ? "Descending" : "Ascending"}" data-tm-tip="${sortDesc ? "Descending" : "Ascending"}">${icon(sortDesc ? "down" : "up", "tm-icon--sm")}</button></span>
+      <button type="button" class="tm-btn tm-btn--outline tm-btn--sm bm-iconcount" id="fv-fields" aria-expanded="${fieldsOpen}" hidden>${icon("fields", "tm-icon--sm")}Fields<span class="tm-badge tm-badge--count" id="fv-fields-n" hidden></span></button>`;
+  }
+  function renderSort() {
+    const box = $(".bm-sortbox", root);
+    if (!box) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = sortControls();
+    box.replaceWith(tmp.firstElementChild);
+    renderFieldsButton();
+  }
+  function setSort(id, desc) {
+    sort = id;
+    sortDesc = desc;
+    setPref("bm-sort", sort);
+    setPref("bm-sort-desc", sortDesc ? "1" : "0");
+    renderSort();
+    load();
+  }
+  function renderFieldsButton() {
+    const b = $("#fv-fields", root);
+    if (!b) return;
+    const n = fieldCount();
+    b.hidden = !n && !fieldsOpen && !data?.fields?.length;
+    b.setAttribute("aria-expanded", String(fieldsOpen));
+    b.classList.toggle("tm-btn--active", fieldsOpen);
+    const badge = $("#fv-fields-n", root);
+    badge.textContent = n ? num(n) : "";
+    badge.hidden = !n;
+  }
+  function pickField(name, value) {
+    const vs = fieldSel.get(name) || new Set();
+    if (vs.has(value)) vs.delete(value); else vs.add(value);
+    if (vs.size) fieldSel.set(name, vs); else fieldSel.delete(name);
+    load();
+  }
+  async function loadFields() {
+    const my = ++fieldsSeq;
+    const q = new URLSearchParams({ dir, limit: 12 });
+    if (filter !== "all") q.set("state", filter);
+    if (kindSel) q.set("kind", kindSel);
+    if (kindSel && extSel !== null) q.set("ext", extSel);
+    if (words) q.set("q", words);
+    if (tagsIn.size) q.set("tags", [...tagsIn].join("\n"));
+    if (tagsOut.size) q.set("not", [...tagsOut].join("\n"));
+    if (fieldSel.size) q.set("fields", fieldLines());
+    if (inTrash) q.set("trash", "true");
+    try {
+      const f = await api("GET", `/api/rings/${ringId}/fields?${q}`);
+      if (my !== fieldsSeq || !fieldsOpen) return;
+      fieldFacets = f;
+    } catch (e) {
+      if (my !== fieldsSeq) return;
+      fieldFacets = { error: e.message };
+    }
+    renderFieldPanel();
+  }
+  /* The fields panel: each field of what is shown, its most used values
+     (or its range when nearly every file has its own), and sorting by it. */
+  function renderFieldPanel() {
+    const box = $("#fv-fieldpanel", root);
+    if (!box) return;
+    if (!fieldsOpen) { box.innerHTML = ""; return; }
+    const head = `<div class="bm-fields__head"><div class="tm-input-group bm-search"><span class="tm-affix">${icon("search", "tm-icon--sm")}</span>
+      <input class="tm-input tm-input--sm" type="search" id="fv-fieldfind" placeholder="Fields" aria-label="Find a field" autocomplete="off" value="${esc(fieldFind)}"></div></div>`;
+    let rows;
+    if (!fieldFacets) rows = `<div class="tm-skeleton bm-skel bm-skel--sm"></div>`;
+    else if (fieldFacets.error) rows = `<p class="tm-meta" role="alert">${esc(fieldFacets.error)}</p>`;
+    else {
+      const want = fieldFind.trim().toLowerCase();
+      const shown = fieldFacets.filter((f) => !want || f.name.toLowerCase().includes(want) || fieldLabel(f.name).toLowerCase().includes(want));
+      rows = shown.length ? `<ul class="tm-list bm-fields__list">${shown.map(fieldRow).join("")}</ul>` : `<p class="tm-meta">—</p>`;
+    }
+    const html = `<section class="tm-panel bm-fields" aria-label="Fields"><div class="tm-panel__body">${head}${rows}</div></section>`;
+    // Keep the field search being typed in.
+    const typingIn = document.activeElement?.id === "fv-fieldfind";
+    const caretAt = typingIn ? document.activeElement.selectionStart : null;
+    box.innerHTML = html;
+    if (typingIn) { const i = $("#fv-fieldfind", root); i.focus(); i.setSelectionRange(caretAt, caretAt); }
+  }
+  function fieldRow(f) {
+    const picked = fieldSel.get(f.name) || new Set();
+    const sorted = sort === `field:${f.name}` || (sort === "taken" && f.name === "taken_at");
+    // Nearly a value per file (dates, sizes): its range says more than its values.
+    const many = f.distinct > f.values.length && (/^\d{4}-\d\d-\d\d/.test(f.min || "") || f.values.every(([, c]) => c <= 2));
+    const vals = many && !picked.size
+      ? `<span class="tm-meta tm-num">${esc(fieldValue(f.name, f.min ?? ""))} – ${esc(fieldValue(f.name, f.max ?? ""))}</span>`
+      : `<div class="bm-chips">${f.values.map(([v, c]) => `<button type="button" class="tm-chip tm-chip--toggle" data-field="${esc(f.name)}" data-value="${esc(v)}" aria-pressed="${picked.has(v)}">${esc(fieldValue(f.name, v))} <span class="tm-num tm-meta">${num(c)}</span></button>`).join("")}${f.distinct > f.values.length ? `<span class="tm-meta tm-num">+${num(f.distinct - f.values.length)}</span>` : ""}</div>`;
+    return `<li class="tm-row bm-fields__row"><span class="bm-fields__name tm-truncate" title="${esc(f.name)}">${esc(fieldLabel(f.name))} <span class="tm-num tm-meta">${num(f.files)}</span></span>
+      <div class="bm-fields__vals">${vals}</div>
+      <button type="button" class="tm-btn tm-btn--${sorted ? "outline" : "ghost"} tm-btn--icon tm-btn--sm" data-sortfield="${esc(f.name)}" aria-pressed="${sorted}" aria-label="Sort by ${esc(fieldLabel(f.name))}" data-tm-tip="Sort by ${esc(fieldLabel(f.name))}">${icon(sorted ? (sortDesc ? "down" : "up") : "sort", "tm-icon--sm")}</button></li>`;
+  }
+
   function head(r) {
     const parts = dir ? dir.split("/") : [];
     // The root is labelled "All files", not the Ring's name: a Ring named like
@@ -2084,12 +2222,13 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         <div class="tm-input-group bm-search"><span class="tm-affix">${icon("search", "tm-icon--sm")}</span>
           <input class="tm-input tm-input--sm" type="search" id="fv-q" placeholder="Search names in the Trash" aria-label="Search file names in the Trash" autocomplete="off"></div>
         <span class="tm-toolbar__spacer"></span>
-        <select class="tm-select tm-input--sm bm-sort" id="fv-sort" aria-label="Sort files">${SORTS.map(([id, label]) => `<option value="${id}" ${id === sort ? "selected" : ""}>${label}</option>`).join("")}</select>
+        ${sortControls()}
         <fieldset class="tm-segmented tm-segmented--sm" aria-label="Layout"><legend class="tm-sr-only">Layout</legend>
           <label class="tm-segmented__option" data-tm-tip="Thumbnails"><input type="radio" name="fv-layout" value="grid" ${layout === "grid" ? "checked" : ""}>${icon("grid", "tm-icon--sm")}<span class="tm-sr-only">Thumbnails</span></label>
           <label class="tm-segmented__option" data-tm-tip="List"><input type="radio" name="fv-layout" value="list" ${layout === "list" ? "checked" : ""}>${icon("list", "tm-icon--sm")}<span class="tm-sr-only">List</span></label>
         </fieldset>
       </div>
+      <div id="fv-fieldpanel"></div>
       <div id="fv-kinds" class="bm-kinds"></div>
       <div id="fv-tags" class="bm-kinds"></div>
       <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div>`;
@@ -2110,13 +2249,14 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
           <input class="tm-input tm-input--sm" type="search" id="fv-q" placeholder="Search names here and below" aria-label="Search file names in this folder and its subfolders" autocomplete="off"></div>
         <span class="tm-toolbar__spacer"></span>
         <select class="tm-select tm-input--sm bm-sort" id="fv-state" aria-label="Where the files are" data-tm-tip="Where the files are: on this computer, on the Ring, or both">${FILTERS.map(([id, label]) => `<option value="${id}" ${id === filter ? "selected" : ""}>${label}</option>`).join("")}</select>
-        <select class="tm-select tm-input--sm bm-sort" id="fv-sort" aria-label="Sort files">${SORTS.map(([id, label]) => `<option value="${id}" ${id === sort ? "selected" : ""}>${label}</option>`).join("")}</select>
+        ${sortControls()}
         <fieldset class="tm-segmented tm-segmented--sm" aria-label="Layout"><legend class="tm-sr-only">Layout</legend>
           <label class="tm-segmented__option" data-tm-tip="Thumbnails"><input type="radio" name="fv-layout" value="grid" ${layout === "grid" ? "checked" : ""}>${icon("grid", "tm-icon--sm")}<span class="tm-sr-only">Thumbnails</span></label>
           <label class="tm-segmented__option" data-tm-tip="List"><input type="radio" name="fv-layout" value="list" ${layout === "list" ? "checked" : ""}>${icon("list", "tm-icon--sm")}<span class="tm-sr-only">List</span></label>
         </fieldset>
       </div>
       <div id="fv-libs"></div>
+      <div id="fv-fieldpanel"></div>
       <div id="fv-kinds" class="bm-kinds"></div>
       <div id="fv-tags" class="bm-kinds"></div>
       <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div>`;
@@ -2131,6 +2271,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     }
     renderKinds();
     renderTags();
+    renderFieldsButton();
     const tn = $("#fv-trash-n", root);
     if (tn) {
       tn.textContent = data.trash_count ? num(data.trash_count) : "";
@@ -2163,7 +2304,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
           <span class="tm-meta tm-truncate">in ${esc(f.dir.includes("/") ? f.dir.slice(0, f.dir.lastIndexOf("/")) : r?.name || "")} · ${plural(f.files, "file", "files")}</span>
           <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="restore-folder" data-rule="${f.id}" data-dir="${esc(f.dir)}">Restore</button></div></li>`).join("")}</ul>`
       : "";
-    const empty = inTrash && !files.length && !binFolders?.length && !kindSel && !words && !tagsIn.size && !tagsOut.size
+    const empty = inTrash && !files.length && !binFolders?.length && !kindSel && !words && !tagsIn.size && !tagsOut.size && !fieldSel.size
       ? `<div class="tm-state"><div class="tm-state__icon">${icon("trash")}</div><h2 class="tm-state__title">The Trash is empty</h2>
           <p class="tm-state__body">Files moved to the Trash show up here, with the folder each is in.</p></div>`
       : inTrash && binFolders?.length && !files.length ? ""
@@ -2225,7 +2366,8 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
      what the next clicks do is the "Tag filter" setting (tagPick). */
   function renderTags() {
     const box = $("#fv-tags", root);
-    if (!showTags()) { box.innerHTML = ""; return; }
+    const picked = [...fieldSel].flatMap(([n, vs]) => [...vs].map((v) => `<span class="tm-chip bm-tag bm-chip--field" aria-pressed="true">${esc(fieldLabel(n))}: ${esc(fieldValue(n, v))}<button type="button" class="bm-tag__x" data-unfield="${esc(n)}" data-value="${esc(v)}" aria-label="Remove ${esc(fieldLabel(n))}: ${esc(v)}">${icon("x", "tm-icon--sm")}</button></span>`)).join("");
+    if (!showTags()) { const html = picked ? `<div class="bm-chips" role="group" aria-label="Fields">${picked}</div>` : ""; if (box.innerHTML !== html) box.innerHTML = html; return; }
     const counts = new Map(data.tags);
     // The order stays as it was before any tag was picked, so picking one
     // moves nothing: tags without matches now stay in place, dimmed.
@@ -2242,8 +2384,8 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       const tip = on ? (tagPick() === "one" ? "Let it go" : "Only files without it") : off ? "Let it go" : none ? "No matches with this tag" : "Only files with this tag";
       return `<button type="button" class="tm-chip tm-chip--toggle${off ? " bm-chip--not" : ""}${none ? " bm-chip--none" : ""}" data-tag="${esc(t)}" aria-pressed="${on || off}" data-tm-tip="${esc(tagLabel(t) === t ? tip : `${t} · ${tip}`)}">${tagDot(t)}${off ? "not " : ""}${esc(tagLabel(t))}${counts.has(t) && !off ? ` <span class="tm-num tm-meta">${num(counts.get(t))}</span>` : ""}</button>`;
     };
-    const html = shown.length
-      ? `<div class="bm-chips" role="group" aria-label="Tags">${shown.map(chip).join("")}${hidden > 0 || allTags && order.length > LIMIT
+    const html = shown.length || picked
+      ? `<div class="bm-chips" role="group" aria-label="Tags">${picked}${shown.map(chip).join("")}${hidden > 0 || allTags && order.length > LIMIT
         ? `<button type="button" class="tm-chip" data-act="all-tags">${allTags ? "Fewer" : `${num(hidden)} more`}</button>` : ""}</div>`
       : "";
     if (box.innerHTML !== html) box.innerHTML = html;
@@ -2286,6 +2428,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     const n = plural(data.total_files, "file", "files");
     const why = filter !== "all" ? "not with “where the files are” set"
       : tagsIn.size || tagsOut.size ? "not with tags picked"
+      : fieldSel.size ? "not with fields picked"
       : words.split(/\s+/).filter(Boolean).length > 1 ? "only with one word of the name"
       : "";
     const a = await askTag({
@@ -2423,7 +2566,10 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         if (e.target.id === "fv-state") { filter = e.target.value; setPref("bm-filter", filter); load(); }
         if (e.target.name === "fv-layout") { layout = e.target.value; setPref("bm-layout", layout); render(); }
         if (e.target.name === "fv-recent") { recentBy = e.target.value; setPref("bm-recent", recentBy); load(); }
-        if (e.target.id === "fv-sort") { sort = e.target.value; setPref("bm-sort", sort); load(); }
+        if (e.target.id === "fv-sort") {
+          const id = e.target.value;
+          setSort(id, id.startsWith("field:") ? sortDesc : SORTS.find(([s]) => s === id)?.[2] ?? true);
+        }
       });
       root.addEventListener("contextmenu", (e) => {
         const b = e.target.closest("[data-i], [data-r]");
@@ -2441,6 +2587,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         });
       });
       root.addEventListener("input", (e) => {
+        if (e.target.id === "fv-fieldfind") { fieldFind = e.target.value; renderFieldPanel(); return; }
         if (e.target.id !== "fv-q") return;
         clearTimeout(typing);
         typing = setTimeout(() => {
@@ -2465,6 +2612,24 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         }
       });
       root.addEventListener("click", (e) => {
+        if (e.target.closest("#fv-dir")) return setSort(sort, !sortDesc);
+        if (e.target.closest("#fv-fields")) {
+          fieldsOpen = !fieldsOpen;
+          fieldFacets = null;
+          renderFieldsButton();
+          renderFieldPanel();
+          if (fieldsOpen) loadFields();
+          return;
+        }
+        const fv = e.target.closest("[data-field]");
+        if (fv) return pickField(fv.dataset.field, fv.dataset.value);
+        const fx = e.target.closest("[data-unfield]");
+        if (fx) return pickField(fx.dataset.unfield, fx.dataset.value);
+        const sf = e.target.closest("[data-sortfield]");
+        if (sf) {
+          const id = sf.dataset.sortfield === "taken_at" ? "taken" : `field:${sf.dataset.sortfield}`;
+          return setSort(id, sort === id ? !sortDesc : id === "taken");
+        }
         const t = e.target.closest("[data-tag]");
         if (t) {
           const name = t.dataset.tag;
@@ -2505,7 +2670,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
             .finally(() => load());
         }
         if (b.dataset.act === "clear") {
-          kindSel = ""; extSel = null; words = ""; tagsIn.clear(); tagsOut.clear();
+          kindSel = ""; extSel = null; words = ""; tagsIn.clear(); tagsOut.clear(); fieldSel.clear();
           const box = $("#fv-q", root); if (box) box.value = "";
           load();
         } else if (b.dataset.act === "add-folder") { const r = ringById(ringId); if (r) addFolder(r); }
