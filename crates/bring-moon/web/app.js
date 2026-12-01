@@ -940,17 +940,16 @@ function schemaPanel(sc, data, ringId, opt) {
   const { sampleFiles, examples } = opt;
   const ex = examples.get(sc.id);
   const files = sampleFiles.get(sc.id);
-  // "—", "As is" (the field under its own name), then the common fields.
-  const opt = (t, cur) => `<option value="${t.id}" ${t.id === cur ? "selected" : ""}>${esc(t.label)}</option>`;
-  const asIs = data.targets.filter((t) => t.id === "extra");
+  // "—", the field kept under its own name, then the common fields.
+  const opt = (id, label, cur) => `<option value="${id}" ${id === cur ? "selected" : ""}>${esc(label)}</option>`;
   const common = data.targets.filter((t) => t.id !== "extra");
-  const opts = (cur) => `<option value="">—</option>${asIs.map((t) => opt(t, cur)).join("")}<optgroup label="Common field">${common.map((t) => opt(t, cur)).join("")}</optgroup>`;
+  const opts = (cur, name) => `<option value="">—</option><optgroup label="Own field">${opt("extra", `Keep as “${name}”`, cur)}</optgroup><optgroup label="Common field">${common.map((t) => opt(t.id, t.label, cur)).join("")}</optgroup>`;
   const rows = sc.fields.map((f) => {
     const cur = f.target ?? (f.decided ? null : f.suggested);
     return `<tr class="${cur ? "" : "bm-schema__off"}">
       <td class="tm-mono tm-table__primary">${esc(f.name)}${!f.decided && sc.state === "active" ? ' <span class="tm-badge tm-badge--warning">new</span>' : ""}</td>
       <td class="bm-schema__sample" data-sample-of="${esc(f.name)}">${exampleCell(ex ? ex.values.get(f.name) : f.sample)}</td>
-      <td><select class="tm-select tm-input--sm" data-field="${esc(f.name)}" aria-label="${esc(f.name)}">${opts(cur)}</select></td></tr>`;
+      <td><select class="tm-select tm-input--sm" data-field="${esc(f.name)}" aria-label="${esc(f.name)}">${opts(cur, f.name)}</select></td></tr>`;
   }).join("");
   const others = data.schemas.filter((o) => o.kind === sc.kind && o.id !== sc.id);
   const picked = sc.fields.filter((f) => f.target ?? (f.decided ? null : f.suggested)).length;
