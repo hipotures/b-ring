@@ -395,7 +395,10 @@ window.addEventListener("hashchange", () => { if (state.status) route(); });
 function replaceKeepingFocus(root, html) {
   const a = document.activeElement;
   const key = root.contains(a) && a.dataset.act ? `[data-act="${a.dataset.act}"]${a.dataset.id ? `[data-id="${a.dataset.id}"]` : ""}` : null;
+  // What is being typed or picked and not saved yet stays.
+  const kept = unsavedControls(root);
   root.innerHTML = html;
+  restoreControls(root, kept);
   if (key) $(key, root)?.focus({ preventScroll: true });
 }
 
@@ -1122,7 +1125,7 @@ function schemasView(ringId) {
 function controlKey(el) {
   const scope = el.closest("[data-schema], [data-group]");
   const at = [...el.attributes].filter((a) => a.name.startsWith("data-") && a.name !== "data-tm-tip").map((a) => `${a.name}=${a.value}`).join("&");
-  return `${scope ? `${scope.dataset.schema ?? ""}/${scope.dataset.group ?? ""}` : ""}|${el.name || ""}|${at}`;
+  return `${scope ? `${scope.dataset.schema ?? ""}/${scope.dataset.group ?? ""}` : ""}|${el.id}|${el.name || ""}|${at}`;
 }
 function unsavedControls(root) {
   const kept = new Map();
@@ -1132,9 +1135,13 @@ function unsavedControls(root) {
     if (el.type === "checkbox") { if (el.checked !== el.defaultChecked) v = el.checked; }
     else if (el.tagName === "SELECT") { const d = [...el.options].find((o) => o.defaultSelected) || el.options[0]; if (d && el.value !== d.value) v = el.value; }
     else if (el.value !== el.defaultValue) v = el.value;
-    if (v !== undefined) kept.set(controlKey(el), { v, focused: el === document.activeElement });
+    const focused = el === document.activeElement;
+    if (v !== undefined || focused) kept.set(controlKey(el), { v: v ?? (el.type === "checkbox" ? el.checked : el.value), focused, sel: focused ? caret(el) : null });
   }
   return kept;
+}
+function caret(el) {
+  try { return el.selectionStart == null ? null : [el.selectionStart, el.selectionEnd]; } catch { return null; }
 }
 function restoreControls(root, kept) {
   if (!kept.size) return;
@@ -1145,7 +1152,10 @@ function restoreControls(root, kept) {
     else if (el.tagName === "SELECT") { if ([...el.options].some((o) => o.value === k.v)) el.value = k.v; else continue; }
     else el.value = k.v;
     if (el.matches("[data-field]")) pickShown(el);
-    if (k.focused) el.focus({ preventScroll: true });
+    if (k.focused) {
+      el.focus({ preventScroll: true });
+      if (k.sel) try { el.setSelectionRange(...k.sel); } catch { /* not a text field */ }
+    }
   }
 }
 
