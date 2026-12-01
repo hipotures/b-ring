@@ -779,10 +779,12 @@ const META_LABEL = {
   lat: "Latitude", lon: "Longitude", iso: "ISO", exposure: "Exposure", fnumber: "F-number", focal_mm: "Focal length (mm)",
   title: "Title", artist: "Artist", album: "Album", album_artist: "Album artist", track: "Track", year: "Year", genre: "Genre",
   duration_ms: "Duration (ms)", codec: "Codec", fps: "FPS", bitrate: "Bitrate",
+  description: "Description",
 };
 
 function metaHtml(m, ringId) {
-  if (!m.kind) return "";
+  const notes = m.notes?.length ? `<dl class="bm-kv bm-kv--stack">${m.notes.map((r) => `<dt>${esc(META_LABEL[r.name] || r.name)}</dt><dd class="bm-kv__text bm-note"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>` : "";
+  if (!m.kind) return notes ? `<h2 class="tm-label">Metadata</h2>${notes}` : "";
   const ix = m.indexed;
   const kv = (rows, label = (n) => n) => `<dl class="bm-kv bm-kv--stack">${rows.map((r) => `<dt>${esc(label(r.name))}</dt><dd class="tm-wrap-anywhere"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>`;
   const value = (r) => r.name === "taken_at" && /^\d+$/.test(r.value) ? { ...r, value: fmtDate(Number(r.value), true) } : r;
@@ -796,6 +798,7 @@ function metaHtml(m, ringId) {
   return `<h2 class="tm-label">Metadata</h2>
     <p class="tm-meta bm-meta-state">${esc(state)}${schema}</p>
     ${err ? `<p class="tm-meta tm-text-danger">${esc(err)}</p>` : ""}
+    ${notes}
     ${ix?.values?.length ? kv(ix.values.map(value), (n) => META_LABEL[n] || n) : ""}
     ${place}
     ${ix?.extras?.length ? kv(ix.extras) : ""}
@@ -829,6 +832,13 @@ function schemasView(ringId) {
   let root;
   let data = null;
   let error = null;
+  /* Files of a reset or merged schema are read again in the background:
+     look again a few times while their new schemas show up. */
+  let settleTimers = [];
+  const settle = () => {
+    settleTimers.forEach(clearTimeout);
+    settleTimers = [2000, 5000, 10000, 20000, 40000].map((ms) => setTimeout(() => { if (root?.isConnected) load(); }, ms));
+  };
   const render = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
@@ -1019,12 +1029,16 @@ function schemasView(ringId) {
               if (!into) return;
               const r = await api("POST", `${base}/merge`, { into: Number(into) });
               toast({ tone: "success", title: `Merged · ${plural(r.requeued, "file", "files")} to read` });
+              settle();
               break;
             }
             case "forget": {
-              if (!await confirmDialog({ title: "Reset this schema?", confirm: "Reset", danger: true })) return;
+              const sc = data?.schemas?.find((x) => String(x.id) === String(id));
+              const n = sc ? ` · ${plural(sc.files, "file", "files")}` : "";
+              if (!await confirmDialog({ title: `Drop its choices and joins${n}?`, confirm: "Reset", danger: true })) return;
               await api("DELETE", base);
               toast({ tone: "success", title: "Reset" });
+              settle();
               break;
             }
             case "all": case "none": {

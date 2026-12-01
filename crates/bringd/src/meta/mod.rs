@@ -1114,6 +1114,9 @@ pub struct FileMeta {
     /// Everything the file says, read now.
     pub all: Vec<NamedValue>,
     pub read_error: Option<String>,
+    /// Set by metadata patches (`description`, `title`), kept next to the
+    /// file, not in it.
+    pub notes: Vec<NamedValue>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1680,6 +1683,10 @@ impl Meta {
             let path = crate::library::disk_path(&c, root, &row)?;
             (row, path)
         };
+        let notes: Vec<NamedValue> = crate::notes::of_file(&self.db.lock(), file_id)?
+            .into_iter()
+            .map(|(name, value)| NamedValue { name, value })
+            .collect();
         let kind: Option<Kind> = {
             let c = self.db.lock();
             c.query_row("SELECT kind FROM files WHERE id = ?1", [row.id], |r| {
@@ -1694,6 +1701,7 @@ impl Meta {
                 schema_name: None,
                 all: Vec::new(),
                 read_error: None,
+                notes,
             }));
         };
         let job = self.job(kind);
@@ -1744,6 +1752,7 @@ impl Meta {
             schema_name,
             all,
             read_error,
+            notes,
         }))
     }
 }
