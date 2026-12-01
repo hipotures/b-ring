@@ -840,6 +840,12 @@ function schemasView(ringId) {
       root.addEventListener("change", async (e) => {
         if (e.target.matches("[data-schemas-sort]")) { sortBy = e.target.value; setPref("bm-schemas-sort", sortBy); return render(); }
         if (e.target.matches('input[name="sc-kind"]')) { kindShown = e.target.value; setPref("bm-schemas-kind", kindShown); return render(); }
+        if (e.target.matches("[data-keep]")) {
+          const sel = e.target.parentElement.querySelector("[data-field]");
+          sel.value = e.target.checked ? "extra" : "";
+          return pickShown(sel);
+        }
+        if (e.target.matches("[data-field]")) return pickShown(e.target);
         if (e.target.matches('input[name="sc-state"]')) { stateShown = e.target.value; setPref("bm-schemas-state", stateShown); return render(); }
         // Name and description are kept as typed; a new schema stays new.
         const label = e.target.closest("[data-schema-name], [data-schema-desc]");
@@ -896,6 +902,7 @@ function schemasView(ringId) {
             case "all": case "none": {
               for (const sel of panel.querySelectorAll("[data-field]")) {
                 sel.value = b.dataset.schemaAct === "all" ? (sel.value || "extra") : "";
+                pickShown(sel);
               }
               return;
             }
@@ -922,6 +929,13 @@ function schemaFilesHtml(ringId, sc, files, on) {
   }).join("")}</ul>${more}`;
 }
 
+/* A field's checkbox and row follow its choice. */
+function pickShown(sel) {
+  const keep = sel.parentElement.querySelector("[data-keep]");
+  if (keep) keep.checked = sel.value === "extra";
+  sel.closest("tr")?.classList.toggle("bm-schema__off", !sel.value);
+}
+
 /* Shows one file's values in the Example column and marks the file. */
 function paintExample(panel, files, ex) {
   for (const td of panel.querySelectorAll("[data-sample-of]")) td.innerHTML = exampleCell(ex.values.get(td.dataset.sampleOf));
@@ -940,17 +954,17 @@ function schemaPanel(sc, data, ringId, opt) {
   const { sampleFiles, examples } = opt;
   const ex = examples.get(sc.id);
   const files = sampleFiles.get(sc.id);
-  // "—", the field kept under its own name, then the common fields.
   const option = (id, label, cur) => `<option value="${id}" ${id === cur ? "selected" : ""}>${esc(label)}</option>`;
   const common = data.targets.filter((t) => t.id !== "extra");
-  // A line no one can pick (Firefox draws no <hr> in a select).
-  const opts = (cur, name) => `<option value="">—</option>${option("extra", `Keep as “${name}”`, cur)}<option disabled aria-hidden="true">──────────</option>${common.map((t) => option(t.id, t.label, cur)).join("")}`;
+  // The field under its own name is set by the checkbox (a hidden option
+  // shows it); the list offers the common fields.
+  const opts = (cur, name) => `<option value="">—</option><option value="extra" hidden ${cur === "extra" ? "selected" : ""}>${esc(name)}</option>${common.map((t) => option(t.id, t.label, cur)).join("")}`;
   const rows = sc.fields.map((f) => {
     const cur = f.target ?? (f.decided ? null : f.suggested);
     return `<tr class="${cur ? "" : "bm-schema__off"}">
       <td class="tm-mono tm-table__primary">${esc(f.name)}${!f.decided && sc.state === "active" ? ' <span class="tm-badge tm-badge--warning">new</span>' : ""}</td>
       <td class="bm-schema__sample" data-sample-of="${esc(f.name)}">${exampleCell(ex ? ex.values.get(f.name) : f.sample)}</td>
-      <td><select class="tm-select tm-input--sm" data-field="${esc(f.name)}" aria-label="${esc(f.name)}">${opts(cur, f.name)}</select></td></tr>`;
+      <td><span class="bm-schema__pick"><input type="checkbox" class="tm-check" data-keep aria-label="Keep ${esc(f.name)}" ${cur === "extra" ? "checked" : ""}><select class="tm-select tm-input--sm" data-field="${esc(f.name)}" aria-label="${esc(f.name)}">${opts(cur, f.name)}</select></span></td></tr>`;
   }).join("");
   const others = data.schemas.filter((o) => o.kind === sc.kind && o.id !== sc.id);
   const picked = sc.fields.filter((f) => f.target ?? (f.decided ? null : f.suggested)).length;

@@ -329,7 +329,10 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-schema__off td:first-child, .bm-schema__off .bm-schema__sample { color: var(--tm-text-3); }
 .bm-schema__foot { display: flex; align-items: center; gap: var(--tm-space-2); flex-wrap: wrap; }
 .bm-schema__foot .tm-toolbar__spacer { flex: 1; }
-.bm-schema__foot .tm-select, .bm-schema td .tm-select { width: auto; min-width: 10rem; max-width: 16rem; }
+.bm-schema__foot .tm-select { width: auto; min-width: 10rem; max-width: 16rem; }
+/* One width for every Index as list; a long field name is cut, not widened. */
+.bm-schema td .tm-select { width: 12rem; min-width: 0; text-overflow: ellipsis; }
+.bm-schema__pick { display: inline-flex; align-items: center; gap: var(--tm-space-2); }
 .bm-schema__group { margin: var(--tm-space-5) 0 var(--tm-space-2); }
 @media (max-width: 600px) {
   .bm-job__state { width: auto; }
