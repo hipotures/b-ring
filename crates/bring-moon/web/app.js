@@ -758,13 +758,48 @@ function schemasView(ringId) {
   const render = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
-    root.innerHTML = schemasHtml(r, data, error, { sampleFiles, examples, kindShown, sortBy, stateShown });
+    root.innerHTML = schemasHtml(r, data, error, { sampleFiles, examples, kindShown, sortBy, stateShown, grouped, threshold, groupEdits });
     watchSamples();
   };
   // Which schemas are shown and in what order (kept per browser).
   let kindShown = pref("bm-schemas-kind", "all");
   let sortBy = pref("bm-schemas-sort", "files");
   let stateShown = pref("bm-schemas-state", "new");
+  // Similar schemas shown as groups to merge: the threshold, and per group
+  // (by its first main's id) what the owner changed: { main, off: Set, name }.
+  let grouped = pref("bm-schemas-grouped", "0") === "1";
+  let threshold = Number(pref("bm-schemas-threshold", "80")) || 80;
+  const groupEdits = new Map();
+  const edit = (key) => {
+    if (!groupEdits.has(key)) groupEdits.set(key, { off: new Set() });
+    return groupEdits.get(key);
+  };
+  const mergeGroups = async (keys) => {
+    const all = similarGroups(data.schemas.filter((s) => kindShown === "all" || s.kind === kindShown), threshold, groupEdits);
+    const todo = all.filter((g) => keys.includes(g.key)).map((g) => ({ ...g, from: g.members.filter((s) => s !== g.main && !g.off.has(s.id)) }))
+      .filter((g) => g.from.length);
+    const n = todo.reduce((a, g) => a + g.from.length, 0);
+    if (!n) return;
+    const title = todo.length === 1
+      ? `Merge ${plural(n, "schema", "schemas")} into “${todo[0].name || `Schema ${todo[0].main.id}`}”?`
+      : `Merge ${plural(n, "schema", "schemas")} in ${num(todo.length)} groups?`;
+    if (!await confirmDialog({ title, confirm: "Merge" })) return;
+    let merged = 0, files = 0;
+    try {
+      for (const g of todo) {
+        for (const s of g.from) {
+          const r = await api("POST", `/api/rings/${ringId}/ring-api/meta/schemas/${s.id}/merge`, { into: g.main.id });
+          merged++; files += r.requeued;
+        }
+        if ((g.name || null) !== (g.main.name || null)) {
+          await api("PATCH", `/api/rings/${ringId}/ring-api/meta/schemas/${g.main.id}`, { name: g.name || null, description: g.main.description || null });
+        }
+        groupEdits.delete(g.key);
+      }
+    } catch (err) { toast({ tone: "danger", title: "Not merged", body: err.message }); }
+    if (merged) toast({ tone: "success", title: `Merged ${plural(merged, "schema", "schemas")} · ${plural(files, "file", "files")} to read` });
+    await load();
+  };
   // Example values from one of a schema's files: id -> { i, values: Map }.
   const examples = new Map();
   const showExample = async (panel, step) => {
@@ -816,21 +851,6 @@ function schemasView(ringId) {
     catch (err) { error = err.message; }
     if (root?.isConnected) render();
   };
-  // Every new schema very like a decided one joins it.
-  const joinAlike = async () => {
-    const list = (data?.schemas || []).filter((s) => s.state === "new" && s.closest?.very_like && s.closest.active
-      && (kindShown === "all" || s.kind === kindShown));
-    if (!list.length || !await confirmDialog({ title: `Merge ${plural(list.length, "similar schema", "similar schemas")}?`, confirm: "Merge" })) return;
-    let n = 0, files = 0;
-    for (const sc of list) {
-      try {
-        const r = await api("POST", `/api/rings/${ringId}/ring-api/meta/schemas/${sc.id}/merge`, { into: sc.closest.id });
-        n++; files += r.requeued;
-      } catch (err) { toast({ tone: "danger", title: "Not joined", body: err.message }); break; }
-    }
-    if (n) toast({ tone: "success", title: `Merged ${plural(n, "schema", "schemas")} · ${plural(files, "file", "files")} to read` });
-    await load();
-  };
   const choices = (panel) => [...panel.querySelectorAll("[data-field]")].map((sel) => ({ name: sel.dataset.field, target: sel.value || null }));
   return {
     mount(main) {
@@ -840,6 +860,17 @@ function schemasView(ringId) {
       root.addEventListener("change", async (e) => {
         if (e.target.matches("[data-schemas-sort]")) { sortBy = e.target.value; setPref("bm-schemas-sort", sortBy); return render(); }
         if (e.target.matches('input[name="sc-kind"]')) { kindShown = e.target.value; setPref("bm-schemas-kind", kindShown); return render(); }
+        if (e.target.matches("[data-grouped]")) { grouped = e.target.checked; setPref("bm-schemas-grouped", grouped ? "1" : "0"); return render(); }
+        if (e.target.matches("[data-threshold]")) { threshold = Number(e.target.value); setPref("bm-schemas-threshold", String(threshold)); groupEdits.clear(); return render(); }
+        const g = e.target.closest("[data-group]");
+        if (g && e.target.matches("[data-group-main]")) { edit(Number(g.dataset.group)).main = Number(e.target.value); return render(); }
+        if (g && e.target.matches("[data-group-member]")) {
+          const ed = edit(Number(g.dataset.group));
+          const id = Number(e.target.value);
+          if (e.target.checked) ed.off.delete(id); else ed.off.add(id);
+          return render();
+        }
+        if (g && e.target.matches("[data-group-name]")) { edit(Number(g.dataset.group)).name = e.target.value.trim(); return; }
         if (e.target.matches("[data-keep]")) {
           const sel = e.target.parentElement.querySelector("[data-field]");
           sel.value = e.target.checked ? "extra" : "";
@@ -862,7 +893,11 @@ function schemasView(ringId) {
         } catch (err) { toast({ tone: "danger", title: "Not saved", body: err.message }); }
       });
       root.addEventListener("click", async (e) => {
-        if (e.target.closest('[data-schemas-act="join-alike"]')) return joinAlike();
+        const mg = e.target.closest("[data-group-merge]");
+        if (mg) return mergeGroups([Number(mg.closest("[data-group]").dataset.group)]);
+        if (e.target.closest("[data-groups-merge-all]")) {
+          return mergeGroups([...root.querySelectorAll("[data-group]")].map((g) => Number(g.dataset.group)));
+        }
         const ex = e.target.closest("[data-example]");
         if (ex) return showExample(ex.closest("[data-schema]"), Number(ex.dataset.example));
         const open = e.target.closest("[data-sample]");
@@ -1016,16 +1051,87 @@ function schemasHtml(r, data, error, opt) {
   const STATE_LABEL = { new: "New", active: "Indexed", all: "All" };
   const bar = `<div class="tm-toolbar bm-schema__bar">
       <fieldset class="tm-segmented tm-segmented--sm" aria-label="Kind"><legend class="tm-sr-only">Kind</legend>${kinds.map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-kind" value="${k}" ${k === kindShown ? "checked" : ""}>${k === "all" ? "All" : KIND_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${counts[k]}</span></label>`).join("")}</fieldset>
-      <fieldset class="tm-segmented tm-segmented--sm" aria-label="State"><legend class="tm-sr-only">State</legend>${["new", "active", "all"].map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-state" value="${k}" ${k === stateShown ? "checked" : ""}>${STATE_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${states[k]}</span></label>`).join("")}</fieldset>
+      ${opt.grouped ? "" : `<fieldset class="tm-segmented tm-segmented--sm" aria-label="State"><legend class="tm-sr-only">State</legend>${["new", "active", "all"].map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-state" value="${k}" ${k === stateShown ? "checked" : ""}>${STATE_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${states[k]}</span></label>`).join("")}</fieldset>`}
+      <label class="bm-schema__sort"><input type="checkbox" class="tm-switch" role="switch" data-grouped ${opt.grouped ? "checked" : ""}><span>Group similar</span></label>
+      ${opt.grouped ? `<label class="tm-meta bm-schema__sort">Fields alike <select class="tm-select tm-input--sm" data-threshold aria-label="Fields alike">${[50, 60, 70, 80, 90, 100].map((v) => `<option value="${v}" ${v === opt.threshold ? "selected" : ""}>${v}%</option>`).join("")}</select></label>` : ""}
       <span class="tm-toolbar__spacer"></span>
-      <label class="tm-meta bm-schema__sort">Sort <select class="tm-select tm-input--sm" data-schemas-sort aria-label="Sort"><option value="files" ${opt.sortBy !== "name" ? "selected" : ""}>Most files</option><option value="name" ${opt.sortBy === "name" ? "selected" : ""}>Name</option></select></label>
+      ${opt.grouped ? "" : `<label class="tm-meta bm-schema__sort">Sort <select class="tm-select tm-input--sm" data-schemas-sort aria-label="Sort"><option value="files" ${opt.sortBy !== "name" ? "selected" : ""}>Most files</option><option value="name" ${opt.sortBy === "name" ? "selected" : ""}>Name</option></select></label>`}
     </div>`;
+  if (opt.grouped) return `${head}${bar}${groupsHtml(ofKind, opt)}`;
   const fresh = shown.filter((s) => s.state === "new");
   const known = shown.filter((s) => s.state !== "new");
-  const alike = fresh.filter((s) => s.closest?.very_like && s.closest.active).length;
-  const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike" data-tm-tip="Each new schema with most fields like an indexed one is merged into it">Merge similar schemas (${num(alike)})</button></div>` : "";
   const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data, r.ring_id, opt)).join("")}</div>` : "";
-  return `${head}${bar}${joinAll}${group("New", fresh)}${group("Indexed", known)}`;
+  return `${head}${bar}${group("New", fresh)}${group("Indexed", known)}`;
+}
+
+/* Field names alike: shared / all names of the two. */
+function fieldsAlike(a, b) {
+  let shared = 0;
+  for (const n of a) if (b.has(n)) shared++;
+  const all = a.size + b.size - shared;
+  return { shared, all, pct: all ? Math.round((100 * shared) / all) : 100 };
+}
+
+/* Schemas of one kind in groups: each is compared with its group's main
+   only (no chains). The main is an indexed one, else the one with most
+   files; the owner may pick another, leave members out and rename. */
+function similarGroups(list, threshold, edits) {
+  const names = new Map(list.map((s) => [s.id, new Set(s.fields.map((f) => f.name))]));
+  const rank = (a, b) => (a.state === "new") - (b.state === "new") || b.files - a.files || a.id - b.id;
+  const left = [...list].sort(rank);
+  const taken = new Set();
+  const groups = [];
+  for (const head of left) {
+    if (taken.has(head.id)) continue;
+    taken.add(head.id);
+    const members = [head];
+    for (const o of left) {
+      if (taken.has(o.id) || o.kind !== head.kind) continue;
+      if (fieldsAlike(names.get(head.id), names.get(o.id)).pct >= threshold) { members.push(o); taken.add(o.id); }
+    }
+    if (members.length < 2) continue;
+    const ed = edits.get(head.id) || { off: new Set() };
+    const main = members.find((s) => s.id === ed.main) || head;
+    const off = new Set([...ed.off].filter((id) => id !== main.id));
+    const like = new Map(members.map((s) => [s.id, fieldsAlike(names.get(s.id), names.get(main.id))]));
+    groups.push({ key: head.id, members, main, off, like, name: ed.name ?? main.name ?? "" });
+  }
+  return groups.sort((a, b) => b.members.reduce((n, s) => n + s.files, 0) - a.members.reduce((n, s) => n + s.files, 0));
+}
+
+function groupsHtml(list, opt) {
+  const groups = similarGroups(list, opt.threshold, opt.groupEdits);
+  const merging = groups.reduce((n, g) => n + g.members.filter((s) => s !== g.main && !g.off.has(s.id)).length, 0);
+  const label = (s) => esc(s.name || `Schema ${s.id}`);
+  const summary = `<p class="bm-schema__bulk"><strong class="tm-num">${num(list.length)}</strong> schemas → <strong class="tm-num">${num(list.length - merging)}</strong> after merging
+    ${groups.length > 1 && merging ? `<button class="tm-btn tm-btn--outline tm-btn--sm bm-ml" type="button" data-groups-merge-all>Merge all groups (${num(groups.length)})</button>` : ""}</p>`;
+  if (!groups.length) return `${summary}<p class="tm-meta">No schemas this alike.</p>`;
+  return `${summary}<div class="bm-grid">${groups.map((g) => {
+    const names = [...new Set(g.members.map((s) => s.name).filter(Boolean))];
+    const files = g.members.reduce((n, s) => n + s.files, 0);
+    const n = g.members.filter((s) => s !== g.main && !g.off.has(s.id)).length;
+    const rows = g.members.map((s) => {
+      const isMain = s === g.main;
+      const l = g.like.get(s.id);
+      return `<tr class="${!isMain && g.off.has(s.id) ? "bm-schema__off" : ""}">
+        <td><input type="checkbox" class="tm-check" data-group-member value="${s.id}" aria-label="Merge ${label(s)}" ${isMain || !g.off.has(s.id) ? "checked" : ""} ${isMain ? "disabled" : ""}></td>
+        <td><input type="radio" class="tm-radio" name="main-${g.key}" data-group-main value="${s.id}" aria-label="Keep ${label(s)}" ${isMain ? "checked" : ""}></td>
+        <td class="tm-table__primary">${label(s)}${s.state === "new" ? ' <span class="tm-badge tm-badge--warning">New</span>' : ' <span class="tm-badge">Indexed</span>'}${s.description ? ` <span class="tm-meta">${esc(s.description)}</span>` : ""}</td>
+        <td class="tm-num">${num(s.files)}</td>
+        <td class="tm-num tm-meta">${isMain ? "main" : `${l.shared} of ${l.all} · ${l.pct}%`}</td></tr>`;
+    }).join("");
+    return `<section class="tm-panel bm-span" data-group="${g.key}" aria-label="Group ${label(g.main)}">
+      <header class="tm-panel__head bm-schema__head">
+        <input class="tm-input tm-input--sm bm-schema__name" data-group-name list="gn-${g.key}" value="${esc(g.name)}" placeholder="Schema ${g.main.id}" aria-label="Name after merging" maxlength="80">
+        <datalist id="gn-${g.key}">${names.map((x) => `<option value="${esc(x)}"></option>`).join("")}</datalist>
+        <span class="tm-badge">${esc(KIND_LABEL[g.main.kind] || g.main.kind)}</span>
+        <span class="tm-panel__meta">${plural(g.members.length, "schema", "schemas")} · ${plural(files, "file", "files")}</span>
+      </header>
+      <div class="tm-panel__body tm-panel__body--flush"><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table bm-sgroup">
+        <thead><tr><th>Merge</th><th>Keep</th><th>Schema</th><th>Files</th><th>Fields alike</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+      <footer class="tm-panel__foot bm-schema__foot"><button class="tm-btn tm-btn--primary tm-btn--sm" type="button" data-group-merge ${n ? "" : "disabled"}>Merge ${plural(n, "schema", "schemas")} into this</button></footer>
+    </section>`;
+  }).join("")}</div>`;
 }
 
 const TRIGGER = { start: "Start", files: "Files changed", timer: "Timer", manual: "Manual" };

@@ -363,3 +363,8 @@ html, .tm-main { scrollbar-gutter: stable; }
   .bm-schema__side { border-left: 0; border-top: 1px solid var(--tm-line-1); }
   .bm-schema__files { position: static; max-height: 16rem; }
 }
+
+.bm-sgroup td:nth-child(-n+2), .bm-sgroup th:nth-child(-n+2) { width: 3.5rem; }
+.bm-sgroup td:nth-child(n+4), .bm-sgroup th:nth-child(n+4) { width: 9rem; white-space: nowrap; }
+.bm-ml { margin-left: var(--tm-space-3); }
+.bm-schema__sort { white-space: nowrap; }
