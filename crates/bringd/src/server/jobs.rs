@@ -26,17 +26,19 @@ pub struct JobsResponse {
     pub view: JobsView,
     /// Metadata schemas waiting for a decision.
     pub new_schemas: u64,
+    /// Schemas of each kind (`image`, `video`, `audio`).
+    pub schemas: std::collections::HashMap<String, crate::meta::SchemaCount>,
 }
 
 async fn respond(state: &AppState, view: Option<JobsView>) -> Result<Json<JobsResponse>, ApiError> {
     let (jobs, meta) = (state.jobs.clone(), state.meta.clone());
-    let (view, new_schemas) = tokio::task::spawn_blocking(move || {
+    let (view, new_schemas, schemas) = tokio::task::spawn_blocking(move || {
         let view = view.unwrap_or_else(|| jobs.view());
-        meta.new_schemas().map(|n| (view, n))
+        Ok::<_, bring_core::db::DbError>((view, meta.new_schemas()?, meta.schema_counts()?))
     })
     .await
     .map_err(ApiError::internal)??;
-    Ok(Json(JobsResponse { view, new_schemas }))
+    Ok(Json(JobsResponse { view, new_schemas, schemas }))
 }
 
 /// `GET /jobs`
@@ -176,6 +178,18 @@ pub async fn merge(
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(serde_json::json!({ "requeued": n })))
+}
+
+/// `POST /meta/schemas/{id}/seen` — newer fields stop being new.
+pub async fn seen(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let meta = state.meta.clone();
+    tokio::task::spawn_blocking(move || meta.seen(id))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /meta/schemas/{id}`

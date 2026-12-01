@@ -1195,6 +1195,13 @@ pub struct Target {
     pub label: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct SchemaCount {
+    pub all: u64,
+    pub new: u64,
+    pub new_fields: u64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct SchemasView {
     pub schemas: Vec<SchemaView>,
@@ -1355,6 +1362,41 @@ impl Meta {
             |r| r.get(0),
         )?;
         Ok(n as u64)
+    }
+
+    /// Schemas of each kind: all, waiting for a decision (not ignored), and
+    /// those decided whose newer fields the owner has not seen.
+    pub fn schema_counts(&self) -> Result<HashMap<String, SchemaCount>, DbError> {
+        let c = self.db.lock();
+        let mut out: HashMap<String, SchemaCount> = HashMap::new();
+        let mut st = c.prepare_cached(
+            "SELECT s.kind, count(*),
+               sum(s.state = 'new' AND s.ignored = 0),
+               sum(s.state != 'new' AND EXISTS (SELECT 1 FROM meta_schema_fields f
+                 WHERE f.schema_id = s.id AND f.decided = 0))
+             FROM meta_schemas s GROUP BY s.kind",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        })?;
+        for row in rows {
+            let (kind, all, fresh, fields) = row?;
+            out.insert(kind, SchemaCount { all: all as u64, new: fresh as u64, new_fields: fields as u64 });
+        }
+        Ok(out)
+    }
+
+    /// The owner has seen the newer fields of a decided schema: they stop
+    /// being new and stay off (no file is read again).
+    pub fn seen(&self, id: i64) -> Result<usize, MetaError> {
+        let c = self.db.lock();
+        self.kind_of(&c, id)?;
+        let n = c.execute(
+            "UPDATE meta_schema_fields SET decided = 1 WHERE schema_id = ?1 AND decided = 0
+               AND EXISTS (SELECT 1 FROM meta_schemas WHERE id = ?1 AND state != 'new')",
+            [id],
+        )?;
+        Ok(n)
     }
 
     pub fn schemas(&self) -> Result<SchemasView, MetaError> {

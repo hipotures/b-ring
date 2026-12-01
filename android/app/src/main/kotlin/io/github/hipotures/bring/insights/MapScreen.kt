@@ -5,6 +5,14 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -112,8 +120,24 @@ private val ESRI = object : OnlineTileSourceBase(
  * down to single files. A group that cannot split (taken in one spot) lists
  * its files below the map; a single file opens.
  */
-/** The files below the map: a tapped group, or a picked area ([picked]). */
-private class Spot(val ids: LongArray, val files: List<Entry>?, val picked: Boolean)
+/** The files below the map: a tapped group, or a picked area ([picked]); Ring file ids. */
+private class Spot(val all: LongArray, val picked: Boolean)
+
+/** Loaded files of the spot's picked dates: [offset] ids asked so far. */
+private class SpotFiles(val key: Any, val files: List<Entry>, val offset: Int, val done: Boolean)
+
+/** Dates picked in a spot: a year (or [NO_DATE]), a month 1..12, a day 1..31. */
+private data class SpotDates(val y: Int? = null, val m: Int? = null, val d: Int? = null)
+
+private const val NO_DATE = -1
+private const val SPOT_PAGE = 300
+/** A place with more files than this offers a picker of their dates. */
+private const val SPOT_PICK = 300
+
+private fun ymd(t: Long): IntArray {
+    val d = java.time.LocalDateTime.ofEpochSecond(t, 0, java.time.ZoneOffset.UTC)
+    return intArrayOf(d.year, d.monthValue, d.dayOfMonth)
+}
 
 @Composable
 fun MapScreen(
@@ -132,6 +156,9 @@ fun MapScreen(
     var data by remember(ringId) { mutableStateOf<PointsData?>(null) }
     var failed by remember(ringId) { mutableStateOf(false) }
     var spot by remember(ringId) { mutableStateOf<Spot?>(null) }
+    var dates by remember(ringId) { mutableStateOf(SpotDates()) }
+    var oldest by rememberSaveable { mutableStateOf(false) }
+    var loaded by remember(ringId) { mutableStateOf<SpotFiles?>(null) }
     var picking by remember { mutableStateOf(false) }
     var askTag by remember { mutableStateOf(false) }
     var askTrash by remember { mutableStateOf(false) }
@@ -143,44 +170,75 @@ fun MapScreen(
         failed = d == null
     }
     val nf = remember { NumberFormat.getIntegerInstance() }
-
-    fun openIds(ids: LongArray, picked: Boolean = false) {
-        spot = Spot(ids, null, picked)
-        if (ids.isEmpty()) {
-            spot = Spot(ids, emptyList(), picked)
-            return
-        }
-        scope.launch {
-            val entries = RingMeta.entries(context, ringId, ids.copyOf(min(ids.size, LIST_MAX)))
-            if (spot?.ids !== ids) return@launch
-            if (!picked && ids.size == 1 && entries.size == 1) {
-                spot = null
-                onOpen(longArrayOf(entries[0].id), entries[0].id)
-            } else {
-                spot = Spot(ids, entries, picked)
+    val timeOf = remember(data) {
+        val d = data
+        val m = HashMap<Long, Long>()
+        if (d != null) for (i in d.ids.indices) m[d.ids[i]] = d.t[i]
+        m
+    }
+    // The spot's files of the picked dates, in the picked order (no date last).
+    val sel = remember(spot, dates, oldest, timeOf) {
+        val sp = spot ?: return@remember LongArray(0)
+        val (y, m, d) = dates
+        val keep = sp.all.filter { id ->
+            val t = timeOf[id] ?: NO_TIME
+            when {
+                y == null -> true
+                y == NO_DATE -> t == NO_TIME
+                t == NO_TIME -> false
+                else -> ymd(t).let { it[0] == y && (m == null || it[1] == m) && (d == null || it[2] == d) }
             }
         }
+        keep.sortedWith(compareBy<Long> { (timeOf[it] ?: NO_TIME) == NO_TIME }.thenBy { if (oldest) timeOf[it] ?: 0 else -(timeOf[it] ?: 0) })
+            .toLongArray()
+    }
+    val grid = rememberLazyGridState()
+    val nearEnd by remember {
+        derivedStateOf {
+            val info = grid.layoutInfo
+            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 8
+        }
+    }
+    LaunchedEffect(sel, nearEnd, loaded) {
+        if (spot == null) return@LaunchedEffect
+        val have = loaded?.takeIf { it.key === sel }
+        if (have != null && (have.done || !nearEnd)) return@LaunchedEffect
+        val offset = have?.offset ?: 0
+        val part = sel.copyOfRange(offset, min(sel.size, offset + SPOT_PAGE))
+        val files = if (part.isEmpty()) emptyList() else RingMeta.entries(context, ringId, part)
+        if (have == null && !spot!!.picked && sel.size == 1 && files.size == 1) {
+            spot = null
+            onOpen(longArrayOf(files[0].id), files[0].id)
+            return@LaunchedEffect
+        }
+        loaded = SpotFiles(sel, (have?.files ?: emptyList()) + files, offset + part.size, offset + part.size >= sel.size)
+    }
+
+    fun openIds(ids: LongArray, picked: Boolean = false) {
+        dates = SpotDates()
+        loaded = null
+        spot = Spot(ids, picked)
     }
     // After a change files may have left the map (Trash, hidden).
     val done: () -> Unit = {
         spot = null
         scope.launch { RingMeta.points(context, ringId)?.let { data = it } }
     }
-    val s = spot
-    if (askTag && s != null) {
+    val chosen = sel
+    if (askTag && chosen.isNotEmpty()) {
         TagDialog(
-            title = "Tag ${nf.format(s.ids.size)} ${if (s.ids.size == 1) "file" else "files"}",
+            title = "Tag ${nf.format(chosen.size)} ${if (chosen.size == 1) "file" else "files"}",
             known = knownTags,
-            onTag = { tag -> askTag = false; onTag(s.ids.toList(), tag, done) },
+            onTag = { tag -> askTag = false; onTag(chosen.toList(), tag, done) },
             onDismiss = { askTag = false },
         )
     }
-    if (askTrash && s != null) {
+    if (askTrash && chosen.isNotEmpty()) {
         ConfirmDialog(
-            title = "Move ${nf.format(s.ids.size)} files to the Trash?",
+            title = "Move ${nf.format(chosen.size)} files to the Trash?",
             text = null,
             action = "Move to Trash",
-            onConfirm = { askTrash = false; onTag(s.ids.toList(), TRASH_TAG, done) },
+            onConfirm = { askTrash = false; onTag(chosen.toList(), TRASH_TAG, done) },
             onDismiss = { askTrash = false },
         )
     }
@@ -215,21 +273,27 @@ fun MapScreen(
                         onView = { view = it },
                         onGroup = { openIds(it) },
                         onPick = { ids -> picking = false; openIds(ids, picked = true) },
+                        onClearArea = { if (spot?.picked == true) spot = null },
                     )
                 }
                 spot?.let { sp ->
-                    val total = sp.ids.size
-                    val files = sp.files
+                    val got = loaded?.takeIf { it.key === sel }
+                    val files = got?.files
+                    val total = sel.size
                     HorizontalDivider(thickness = TmDimens.bw2, color = Tm.colors.line2)
-                    Column(Modifier.fillMaxWidth().fillMaxHeight(0.45f).padding(horizontal = TmDimens.space4)) {
+                    Column(Modifier.fillMaxWidth().fillMaxHeight(0.5f).padding(horizontal = TmDimens.space4)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(if (sp.picked) "Picked" else "In this place", style = MaterialTheme.typography.titleSmall, color = Tm.colors.text)
+                                val missing = (got?.offset ?: 0) - (files?.size ?: 0)
                                 Text(
-                                    if (files != null && files.size < min(total, LIST_MAX)) "${nf.format(files.size)} of ${nf.format(total)} on this device" else nf.format(total),
+                                    if (missing > 0) "${nf.format(total - missing)} of ${nf.format(total)} on this device" else nf.format(total),
                                     style = Tm.text.numeric,
                                     color = Tm.colors.text2,
                                 )
+                            }
+                            if (sp.all.size > 1) {
+                                TextButton(onClick = { oldest = !oldest }) { Text(if (oldest) "Oldest first" else "Newest first") }
                             }
                             TextButton(onClick = { spot = null }) { Text("Close") }
                         }
@@ -239,26 +303,36 @@ fun MapScreen(
                                 horizontalArrangement = Arrangement.spacedBy(TmDimens.space2),
                             ) {
                                 if (showTags) SharpButton("Tag…", { askTag = true })
-                                SharpButton("Hide", { onTag(sp.ids.toList(), HIDDEN_TAG, done) })
+                                SharpButton("Hide", { onTag(chosen.toList(), HIDDEN_TAG, done) })
                                 if (showTrash) {
                                     SharpButton("Trash", {
                                         if (context.bring.prefs.asksBeforeTrash(total)) askTrash = true
-                                        else onTag(sp.ids.toList(), TRASH_TAG, done)
+                                        else onTag(chosen.toList(), TRASH_TAG, done)
                                     }, danger = true)
                                 }
                             }
                         }
-                        if (files == null) {
-                            Box(Modifier.fillMaxWidth().padding(TmDimens.space4), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        } else if (files.isEmpty() && total > 0) {
-                            Text("Not on this device's list", style = MaterialTheme.typography.bodyMedium, color = Tm.colors.text2)
-                        } else {
-                            val ids = remember(files) { files.map { it.id }.toLongArray() }
-                            LazyVerticalGrid(
-                                GridCells.Adaptive(88.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
+                        LazyVerticalGrid(
+                            GridCells.Adaptive(88.dp),
+                            state = grid,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (sp.all.size > SPOT_PICK) {
+                                item(key = "pick", span = { GridItemSpan(maxLineSpan) }) {
+                                    SpotPicker(sp.all, timeOf, dates) { dates = it; loaded = null }
+                                }
+                            }
+                            if (files == null) {
+                                item(key = "wait", span = { GridItemSpan(maxLineSpan) }) {
+                                    Box(Modifier.fillMaxWidth().padding(TmDimens.space4), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                                }
+                            } else if (files.isEmpty() && total > 0 && got.done) {
+                                item(key = "none", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text("Not on this device's list", style = MaterialTheme.typography.bodyMedium, color = Tm.colors.text2)
+                                }
+                            } else {
+                                val ids = files.map { it.id }.toLongArray()
                                 items(files, key = { it.id }) { e -> FileTile(e) { onOpen(ids, e.id) } }
                             }
                         }
@@ -268,6 +342,96 @@ fun MapScreen(
         }
     }
 }
+
+/** Years with twelve month cells (shaded by count), then the picked month's days. */
+@Composable
+private fun SpotPicker(all: LongArray, timeOf: Map<Long, Long>, dates: SpotDates, onPick: (SpotDates) -> Unit) {
+    val byMonth = remember(all) {
+        val m = HashMap<Int, Int>()
+        for (id in all) {
+            val t = timeOf[id] ?: NO_TIME
+            val k = if (t == NO_TIME) NO_DATE else ymd(t).let { it[0] * 100 + it[1] }
+            m[k] = (m[k] ?: 0) + 1
+        }
+        m
+    }
+    val none = byMonth[NO_DATE] ?: 0
+    val years = remember(byMonth) { byMonth.keys.filter { it != NO_DATE }.map { it / 100 }.distinct().sortedDescending() }
+    val levels = remember(byMonth) { quartiles(byMonth.filterKeys { it != NO_DATE }.values) }
+    val nf = remember { NumberFormat.getIntegerInstance() }
+    Column(Modifier.fillMaxWidth().padding(bottom = TmDimens.space2), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
+            SharpButton("All dates", { onPick(SpotDates()) }, primary = dates.y == null)
+            if (none > 0) SharpButton("No date · ${nf.format(none)}", { onPick(SpotDates(NO_DATE)) }, primary = dates.y == NO_DATE)
+        }
+        years.forEach { y ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    "$y",
+                    style = Tm.text.numeric,
+                    color = if (dates.y == y && dates.m == null) Tm.colors.accent else Tm.colors.text2,
+                    modifier = Modifier.width(44.dp).clickable { onPick(SpotDates(y)) },
+                )
+                for (m in 1..12) {
+                    val n = byMonth[y * 100 + m] ?: 0
+                    val on = dates.y == y && dates.m == m
+                    Box(
+                        Modifier.weight(1f).height(18.dp)
+                            .background(shade(level(n, levels)))
+                            .border(if (on) 2.dp else TmDimens.bw1, if (on) Tm.colors.text else Tm.colors.line3)
+                            .then(if (n > 0) Modifier.clickable { onPick(if (on) SpotDates(y) else SpotDates(y, m)) } else Modifier),
+                    )
+                }
+            }
+        }
+        val y = dates.y
+        val m = dates.m
+        if (y != null && y != NO_DATE && m != null) {
+            val byDay = remember(all, y, m) {
+                val c = IntArray(32)
+                for (id in all) {
+                    val t = timeOf[id] ?: NO_TIME
+                    if (t == NO_TIME) continue
+                    val d = ymd(t)
+                    if (d[0] == y && d[1] == m) c[d[2]]++
+                }
+                c
+            }
+            val dl = remember(byDay) { quartiles(byDay.filter { it > 0 }) }
+            val dim = java.time.YearMonth.of(y, m).lengthOfMonth()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (d in 1..dim) {
+                    val n = byDay[d]
+                    val on = dates.d == d
+                    Box(
+                        Modifier.width(30.dp).height(26.dp)
+                            .background(shade(level(n, dl)))
+                            .border(if (on) 2.dp else TmDimens.bw1, if (on) Tm.colors.text else Tm.colors.line3)
+                            .then(if (n > 0) Modifier.clickable { onPick(SpotDates(y, m, if (on) null else d)) } else Modifier),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("$d", style = Tm.text.numeric, color = Tm.colors.text2) }
+                }
+            }
+        }
+    }
+}
+
+private fun quartiles(v: Collection<Int>): IntArray {
+    val s = v.sorted()
+    return IntArray(3) { i -> s.getOrElse((0.25 * (i + 1) * (s.size - 1)).toInt()) { 0 } }
+}
+
+private fun level(n: Int, q: IntArray) = when {
+    n == 0 -> 0
+    n <= q[0] -> 1
+    n <= q[1] -> 2
+    n <= q[2] -> 3
+    else -> 4
+}
+
+@Composable
+private fun shade(level: Int): androidx.compose.ui.graphics.Color =
+    if (level == 0) Tm.colors.sunken else Tm.colors.accent.copy(alpha = 0.25f * level)
 
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -282,6 +446,7 @@ private fun ClusterMap(
     onView: (DoubleArray) -> Unit,
     onGroup: (LongArray) -> Unit,
     onPick: (LongArray) -> Unit,
+    onClearArea: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -309,6 +474,7 @@ private fun ClusterMap(
     val overlay = remember(map) { ClusterOverlay(density, accent, onAccent) }
     overlay.onGroup = onGroup
     overlay.onPick = onPick
+    overlay.onClearArea = onClearArea
     overlay.picking = picking
     LaunchedEffect(showArea) {
         if (!showArea) overlay.area = null
@@ -376,6 +542,7 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
 
     var onGroup: (LongArray) -> Unit = {}
     var onPick: (LongArray) -> Unit = {}
+    var onClearArea: () -> Unit = {}
     /** A drag picks an area instead of moving the map. */
     var picking = false
     /** The picked (or being picked) area: north, east, south, west. */
@@ -571,7 +738,15 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
             val dx = e.x - p[0]
             val dy = e.y - p[1]
             dx * dx + dy * dy <= (p[2] + 6 * density).let { it * it }
-        }?.first ?: return false
+        }?.first
+        if (hit == null) {
+            // A tap beside the groups lets the picked area go.
+            if (area == null) return false
+            area = null
+            onClearArea()
+            map.invalidate()
+            return true
+        }
         val m = hit.members
         if (m.size == 1) {
             onGroup(longArrayOf(ids[m[0]]))

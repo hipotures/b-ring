@@ -489,6 +489,12 @@ function ringView(ringId) {
       root.addEventListener("click", async (e) => {
         const pause = e.target.closest("[data-job-pause]");
         if (pause) return setJobs({ jobs: { [pause.dataset.jobPause]: { paused: pause.dataset.paused !== "true" } } });
+        const pauseAll = e.target.closest("[data-job-pause-all]");
+        if (pauseAll && jobs) {
+          const paused = pauseAll.dataset.jobPauseAll === "true";
+          return setJobs({ jobs: Object.fromEntries(jobs.jobs.map((j) => [j.id, { paused }])) });
+        }
+        if (e.target.closest("[data-job-more-all]") && jobs) return allErrorsDialog(ringId, jobs.jobs, loadJobs);
         const more = e.target.closest("[data-job-more]");
         if (more) return jobDialog(ringId, jobs?.jobs.find((j) => j.id === more.dataset.jobMore), loadJobs);
         const del = e.target.closest("[data-del-rule]");
@@ -643,15 +649,22 @@ const JOB_STATE = {
   idle: ["complete", "Idle"],
 };
 
-function jobLine(j) {
+function jobLine(j, ringId, counts) {
   const parts = [];
+  const kind = j.id.startsWith("meta-") ? j.id.slice(5) : null;
+  const sc = kind && counts?.[kind];
+  const link = (text, state) => `<a href="${schemasHref(ringId)}" data-sc-kind="${esc(kind)}" data-sc-state="${state}">${text}</a>`;
   if (j.id === "hash") {
     parts.push(`${num(j.done)} done`);
     if (j.pending) parts.push(`${num(j.pending)} queued`);
   } else {
     const all = j.done + j.pending + j.waiting + j.errors;
     parts.push(`${num(j.done)} / ${num(all)}`);
-    if (j.waiting) parts.push(`${num(j.waiting)} wait for a schema`);
+    if (j.waiting) parts.push(link(`${num(j.waiting)} wait for a schema`, "new"));
+    if (sc?.all) {
+      const extra = [sc.new ? `${num(sc.new)} new` : "", sc.new_fields ? `${num(sc.new_fields)} with new fields` : ""].filter(Boolean);
+      parts.push(link(`${plural(sc.all, "schema", "schemas")}${extra.length ? ` (${extra.join(", ")})` : ""}`, sc.new ? "new" : "all"));
+    }
   }
   if (j.per_minute) parts.push(`${num(j.per_minute)}/min`);
   if (j.errors) parts.push(`<span class="tm-text-danger">${plural(j.errors, "error", "errors")}</span>`);
@@ -668,7 +681,7 @@ function jobsPanel(r, jobs) {
     const [mk, label] = JOB_STATE[j.state] || ["none", j.state];
     return `<li class="tm-row bm-job">
       <span class="bm-job__state">${status(mk, label, true)}</span>
-      <span class="bm-folder__text"><span class="tm-truncate">${esc(j.title)}</span><span class="tm-meta tm-truncate">${jobLine(j)}</span></span>
+      <span class="bm-folder__text"><span class="tm-truncate">${esc(j.title)}</span><span class="tm-meta tm-truncate">${jobLine(j, r.ring_id, jobs.schemas)}</span></span>
       <input class="tm-input tm-input--sm tm-input--mono bm-job__workers" type="number" min="1" max="${jobs.max_slots}" value="${j.workers}" data-job-workers="${esc(j.id)}" aria-label="Workers for ${esc(j.title)}" data-tm-tip="Workers">
       <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-pause="${esc(j.id)}" data-paused="${j.paused}" aria-label="${j.paused ? "Resume" : "Pause"}" data-tm-tip="${j.paused ? "Resume" : "Pause"}">${icon(j.paused ? "play" : "pause")}</button>
       <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-more="${esc(j.id)}" aria-label="Errors and more" data-tm-tip="Errors and more">${icon("more")}</button>
@@ -680,11 +693,43 @@ function jobsPanel(r, jobs) {
     : "";
   return `<section class="tm-panel bm-span" aria-labelledby="h-jobs">
     <header class="tm-panel__head"><h2 class="tm-panel__title" id="h-jobs">Jobs</h2>
-      <span class="tm-panel__meta bm-jobs__slots"><a href="${schemasHref(r.ring_id)}">Schemas</a>
-        <label for="jobs-slots">Workers in all</label><input class="tm-input tm-input--sm tm-input--mono bm-job__workers" id="jobs-slots" type="number" min="1" max="${jobs.max_slots}" value="${jobs.slots}"></span></header>
+      <span class="tm-panel__meta bm-jobs__slots"><a class="tm-btn tm-btn--secondary tm-btn--sm" href="${schemasHref(r.ring_id)}" data-sc-kind="all" data-sc-state="all">Schemas</a>
+        <label for="jobs-slots">Workers in all</label><input class="tm-input tm-input--sm tm-input--mono bm-job__workers" id="jobs-slots" type="number" min="1" max="${jobs.max_slots}" value="${jobs.slots}">
+        ${(() => { const run = jobs.jobs.some((j) => !j.paused); return `<button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-pause-all="${run}" aria-label="${run ? "Pause all" : "Resume all"}" data-tm-tip="${run ? "Pause all" : "Resume all"}">${icon(run ? "pause" : "play")}</button>`; })()}
+        <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-more-all aria-label="All errors" data-tm-tip="All errors">${icon("more")}</button></span></header>
     ${fresh}
     <div class="tm-panel__body tm-panel__body--flush"><ul class="tm-list">${rows}</ul></div>
   </section>`;
+}
+
+/* Errors of every job in one list, newest first; Retry retries them all. */
+async function allErrorsDialog(ringId, jobs, reload) {
+  const base = (j) => `/api/rings/${ringId}/ring-api/jobs/${encodeURIComponent(j.id)}`;
+  let errors = [];
+  try {
+    const per = await Promise.all(jobs.map((j) => api("GET", `${base(j)}/errors?limit=200`).then((l) => l.map((e) => ({ ...e, job: j.title })))));
+    errors = per.flat().sort((a, b) => (b.at || 0) - (a.at || 0));
+  } catch (err) { toast({ tone: "danger", title: "Errors cannot be read", body: err.message }); }
+  const list = errors.length
+    ? `<ul class="tm-list bm-errors">${errors.map((e) => `<li class="tm-row bm-run"><span class="bm-run__text"><span class="tm-mono tm-truncate" data-tm-tip="${esc(e.label)}">${esc(e.label)}</span><span class="tm-meta tm-text-danger">${esc(e.message)}</span><span class="tm-meta">${esc(e.job)} · ${esc(clock(e.at))}</span></span></li>`).join("")}</ul>`
+    : `<p class="tm-meta">No errors.</p>`;
+  const d = dialog(`<form method="dialog">
+    <div class="tm-dialog__head"><h2 class="tm-dialog__title">All jobs</h2>
+      <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" value="cancel" formnovalidate aria-label="Close">${icon("plus", "bm-x")}</button></div>
+    <div class="tm-dialog__body">${list}</div>
+    <div class="tm-dialog__foot">
+      ${errors.length ? `<button class="tm-btn tm-btn--outline" type="button" data-do="retry">Retry errors</button>` : ""}
+      <button class="tm-btn tm-btn--primary" value="cancel">Close</button></div>
+  </form>`, { wide: true });
+  d.addEventListener("click", async (e) => {
+    if (!e.target.closest("[data-do=retry]")) return;
+    let n = 0;
+    try { for (const j of jobs.filter((j) => j.errors)) n += (await api("POST", `${base(j)}/retry`)).retried; }
+    catch (err) { return toast({ tone: "danger", title: "Not retried", body: err.message }); }
+    toast({ tone: "success", title: `${plural(n, "file", "files")} to retry` });
+    d.close();
+    reload();
+  });
 }
 
 async function jobDialog(ringId, job, reload) {
@@ -755,6 +800,14 @@ function metaHtml(m, ringId) {
 /* ---------- Metadata schemas view ------------------------------------- */
 
 const KIND_LABEL = { image: "Photos", video: "Videos", audio: "Audio" };
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest?.("a[data-sc-kind]");
+  if (!a) return;
+  setPref("bm-schemas-kind", a.dataset.scKind);
+  setPref("bm-schemas-state", a.dataset.scState);
+  setPref("bm-schemas-grouped", "0");
+}, true);
 
 function schemasView(ringId) {
   let root;
@@ -855,6 +908,12 @@ function schemasView(ringId) {
     try { data = await api("GET", `/api/rings/${ringId}/ring-api/meta/schemas`); error = null; }
     catch (err) { error = err.message; }
     if (root?.isConnected) render();
+    // Newer fields of decided schemas are new for this look only.
+    for (const sc of data?.schemas || []) {
+      if (sc.state !== "new" && sc.fields.some((f) => !f.decided)) {
+        api("POST", `/api/rings/${ringId}/ring-api/meta/schemas/${sc.id}/seen`).catch(() => {});
+      }
+    }
   };
   const choices = (panel) => [...panel.querySelectorAll("[data-field]")].map((sel) => ({ name: sel.dataset.field, target: sel.value || null }));
   return {

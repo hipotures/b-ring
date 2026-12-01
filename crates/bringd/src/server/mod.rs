@@ -92,6 +92,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(jobs::decide).patch(jobs::label).delete(jobs::forget),
         )
         .route("/api/v1/meta/schemas/{id}/merge", post(jobs::merge))
+        .route("/api/v1/meta/schemas/{id}/seen", post(jobs::seen))
         .route("/api/v1/meta/schemas/ignore", post(jobs::ignore))
         .route("/api/v1/meta/calendar", get(jobs::calendar))
         .route("/api/v1/meta/day", get(jobs::day))

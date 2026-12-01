@@ -317,7 +317,8 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-job { display: flex; align-items: center; gap: var(--tm-space-3); padding-inline: var(--tm-panel-pad); min-height: 3.25rem; min-width: 0; }
 .bm-job__state { flex: none; width: 5.5rem; }
 .bm-job__workers { width: 3.75rem; min-width: 0; flex: none; }
-.bm-jobs__slots { display: flex; align-items: center; gap: var(--tm-space-2); }
+.bm-jobs__slots { display: flex; align-items: center; gap: var(--tm-space-3); }
+.bm-jobs__slots label { margin-left: var(--tm-space-2); }
 .bm-jobs__alert { margin: var(--tm-space-3) var(--tm-panel-pad) 0; }
 .bm-errors { max-height: 60vh; overflow: auto; }
 .bm-schema__head { gap: var(--tm-space-2); flex-wrap: wrap; justify-content: flex-start; }

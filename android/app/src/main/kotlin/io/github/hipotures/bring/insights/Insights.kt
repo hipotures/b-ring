@@ -42,7 +42,16 @@ class CalendarData(val days: List<Pair<String, IntArray>>, val undated: IntArray
 }
 
 /** Files with a place, as columns. */
-class PointsData(val ids: LongArray, val lat: DoubleArray, val lon: DoubleArray, val kind: IntArray)
+class PointsData(
+    val ids: LongArray,
+    val lat: DoubleArray,
+    val lon: DoubleArray,
+    val kind: IntArray,
+    /** When taken: seconds of the local capture time read as UTC, [NO_TIME] when not known. */
+    val t: LongArray,
+)
+
+const val NO_TIME = Long.MIN_VALUE
 
 /** Calls to the Ring's metadata (through the Moon); null when the Ring cannot be reached. */
 object RingMeta {
@@ -81,12 +90,14 @@ object RingMeta {
             val lat = o.getJSONArray("lat")
             val lon = o.getJSONArray("lon")
             val kind = o.getJSONArray("kind")
+            val t = o.optJSONArray("t")
             val n = ids.length()
             PointsData(
                 LongArray(n) { ids.getLong(it) },
                 DoubleArray(n) { lat.getDouble(it) },
                 DoubleArray(n) { lon.getDouble(it) },
                 IntArray(n) { kind.getInt(it) },
+                LongArray(n) { if (t == null || t.isNull(it)) NO_TIME else t.getLong(it) },
             )
         }.getOrNull()
     }
