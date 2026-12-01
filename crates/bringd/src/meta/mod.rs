@@ -1087,14 +1087,21 @@ impl Job for MetaJob {
         let mut counts = Counts::default();
         let res: Result<(), rusqlite::Error> = (|| {
             let c = self.conn();
-            let mut stmt =
-                c.prepare_cached("SELECT status, count(*) FROM m.items GROUP BY status")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            // Files of an ignored schema wait too, but nobody is asked.
+            let mut stmt = c.prepare_cached(
+                "SELECT i.status, COALESCE(s.ignored, 0), count(*) FROM m.items i
+                 LEFT JOIN meta_schemas s ON s.id = i.schema_id
+                 GROUP BY 1, 2",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, i64>(2)?))
+            })?;
             for row in rows {
-                let (status, n) = row?;
+                let (status, ignored, n) = row?;
                 let n = n as u64;
                 match status.as_str() {
                     "pending" => counts.pending += n,
+                    "waiting" if ignored => counts.ignored += n,
                     "waiting" => counts.waiting += n,
                     "error" => counts.errors += n,
                     _ => counts.done += n,
@@ -1716,6 +1723,9 @@ impl Meta {
             n
         };
         self.schemas.invalidate();
+        for j in &self.jobs {
+            j.forget_counts();
+        }
         Ok(n)
     }
 

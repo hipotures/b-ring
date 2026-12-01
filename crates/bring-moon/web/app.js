@@ -658,9 +658,10 @@ function jobLine(j, ringId, counts) {
     parts.push(`${num(j.done)} done`);
     if (j.pending) parts.push(`${num(j.pending)} queued`);
   } else {
-    const all = j.done + j.pending + j.waiting + j.errors;
+    const all = j.done + j.pending + j.waiting + (j.ignored || 0) + j.errors;
     parts.push(`${num(j.done)} / ${num(all)}`);
     if (j.waiting) parts.push(link(`${num(j.waiting)} wait for a schema`, "new"));
+    if (j.ignored) parts.push(link(`${num(j.ignored)} in ignored schemas`, "ignored"));
     if (sc?.all) {
       const extra = [sc.new ? `${num(sc.new)} new` : "", sc.new_fields ? `${num(sc.new_fields)} with new fields` : ""].filter(Boolean);
       parts.push(link(`${plural(sc.all, "schema", "schemas")}${extra.length ? ` (${extra.join(", ")})` : ""}`, sc.new ? "new" : "all"));
@@ -754,7 +755,7 @@ async function jobDialog(ringId, job, reload) {
     const b = e.target.closest("[data-do]");
     if (!b) return;
     if (b.dataset.do === "rebuild") {
-      const all = job.done + job.pending + job.waiting + job.errors;
+      const all = job.done + job.pending + job.waiting + (job.ignored || 0) + job.errors;
       if (!await confirmDialog({ title: `Read ${plural(all, "file", "files")} again?`, confirm: "Read again", danger: true })) return;
       try { await api("POST", `${base}/rebuild`); toast({ tone: "success", title: "Reading again" }); }
       catch (err) { return toast({ tone: "danger", title: "Not started", body: err.message }); }

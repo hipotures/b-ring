@@ -788,8 +788,12 @@ fn an_ignored_schema_is_not_asked_about_and_comes_back() {
     e.drain();
     assert_eq!(e.meta.new_schemas().unwrap(), 1);
     let sid = e.meta.schemas().unwrap().schemas[0].id;
+    let job = e.meta.job(Kind::Image);
+    assert_eq!((job.counts().waiting, job.counts().ignored), (1, 0));
     assert_eq!(e.meta.ignore(&[sid], true).unwrap(), 1);
     assert_eq!(e.meta.new_schemas().unwrap(), 0);
+    // Its files are not counted as waiting for a decision any more.
+    assert_eq!((job.counts().waiting, job.counts().ignored), (0, 1));
     assert!(e.meta.schemas().unwrap().schemas[0].ignored);
     assert_eq!(e.meta.ignore(&[sid], false).unwrap(), 1);
     assert_eq!(e.meta.new_schemas().unwrap(), 1);

@@ -44,6 +44,7 @@ private data class JobRow(
     val pending: Long,
     val done: Long,
     val waiting: Long,
+    val ignored: Long,
     val errors: Long,
     val perMinute: Long,
 )
@@ -63,6 +64,7 @@ private fun parseJobs(text: String): JobsInfo {
             pending = j.optLong("pending"),
             done = j.optLong("done"),
             waiting = j.optLong("waiting"),
+            ignored = j.optLong("ignored"),
             errors = j.optLong("errors"),
             perMinute = j.optLong("per_minute"),
         )
@@ -77,8 +79,9 @@ private fun JobRow.line(): String = buildList {
         add("${nf.format(done)} done")
         if (pending > 0) add("${nf.format(pending)} queued")
     } else {
-        add("${nf.format(done)} / ${nf.format(done + pending + waiting + errors)}")
+        add("${nf.format(done)} / ${nf.format(done + pending + waiting + ignored + errors)}")
         if (waiting > 0) add("${nf.format(waiting)} wait")
+        if (ignored > 0) add("${nf.format(ignored)} ignored")
     }
     if (perMinute > 0) add("${nf.format(perMinute)}/min")
     if (errors > 0) add("${nf.format(errors)} ${if (errors == 1L) "error" else "errors"}")

@@ -155,6 +155,7 @@ impl Job for HashJob {
             done: q.done,
             errors: q.errors.len() as u64,
             waiting: 0,
+            ignored: 0,
         }
     }
     fn errors(&self, limit: usize) -> Vec<ErrorRow> {

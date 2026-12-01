@@ -70,6 +70,8 @@ pub struct Counts {
     pub errors: u64,
     /// Units waiting for a decision (e.g. a new metadata schema).
     pub waiting: u64,
+    /// Units the owner set aside (files of an ignored metadata schema).
+    pub ignored: u64,
 }
 
 /// A failed unit.
