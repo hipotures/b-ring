@@ -758,12 +758,13 @@ function schemasView(ringId) {
   const render = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
-    root.innerHTML = schemasHtml(r, data, error, { sampleFiles, examples, kindShown, sortBy });
+    root.innerHTML = schemasHtml(r, data, error, { sampleFiles, examples, kindShown, sortBy, stateShown });
     watchSamples();
   };
   // Which schemas are shown and in what order (kept per browser).
   let kindShown = pref("bm-schemas-kind", "all");
   let sortBy = pref("bm-schemas-sort", "files");
+  let stateShown = pref("bm-schemas-state", "new");
   // Example values from one of a schema's files: id -> { i, values: Map }.
   const examples = new Map();
   const showExample = async (panel, step) => {
@@ -817,7 +818,8 @@ function schemasView(ringId) {
   };
   // Every new schema very like a decided one joins it.
   const joinAlike = async () => {
-    const list = (data?.schemas || []).filter((s) => s.state === "new" && s.closest?.very_like && s.closest.active);
+    const list = (data?.schemas || []).filter((s) => s.state === "new" && s.closest?.very_like && s.closest.active
+      && (kindShown === "all" || s.kind === kindShown));
     if (!list.length || !await confirmDialog({ title: `Join ${plural(list.length, "schema", "schemas")}?`, confirm: "Join" })) return;
     let n = 0, files = 0;
     for (const sc of list) {
@@ -838,6 +840,7 @@ function schemasView(ringId) {
       root.addEventListener("change", async (e) => {
         if (e.target.matches("[data-schemas-sort]")) { sortBy = e.target.value; setPref("bm-schemas-sort", sortBy); return render(); }
         if (e.target.matches('input[name="sc-kind"]')) { kindShown = e.target.value; setPref("bm-schemas-kind", kindShown); return render(); }
+        if (e.target.matches('input[name="sc-state"]')) { stateShown = e.target.value; setPref("bm-schemas-state", stateShown); return render(); }
         // Name and description are kept as typed; a new schema stays new.
         const label = e.target.closest("[data-schema-name], [data-schema-desc]");
         if (!label) return;
@@ -988,16 +991,21 @@ function schemasHtml(r, data, error, opt) {
   const order = opt.sortBy === "name"
     ? (a, b) => label(a).localeCompare(label(b), undefined, { numeric: true }) || a.id - b.id
     : (a, b) => b.files - a.files || a.id - b.id;
-  const shown = data.schemas.filter((s) => kindShown === "all" || s.kind === kindShown).sort(order);
+  const ofKind = data.schemas.filter((s) => kindShown === "all" || s.kind === kindShown);
+  const states = { new: ofKind.filter((s) => s.state === "new").length, active: ofKind.filter((s) => s.state !== "new").length, all: ofKind.length };
+  const stateShown = states[opt.stateShown] !== undefined ? opt.stateShown : "new";
+  const shown = ofKind.filter((s) => stateShown === "all" || (stateShown === "new") === (s.state === "new")).sort(order);
+  const STATE_LABEL = { new: "New", active: "Indexed", all: "All" };
   const bar = `<div class="tm-toolbar bm-schema__bar">
       <fieldset class="tm-segmented tm-segmented--sm" aria-label="Kind"><legend class="tm-sr-only">Kind</legend>${kinds.map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-kind" value="${k}" ${k === kindShown ? "checked" : ""}>${k === "all" ? "All" : KIND_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${counts[k]}</span></label>`).join("")}</fieldset>
+      <fieldset class="tm-segmented tm-segmented--sm" aria-label="State"><legend class="tm-sr-only">State</legend>${["new", "active", "all"].map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-state" value="${k}" ${k === stateShown ? "checked" : ""}>${STATE_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${states[k]}</span></label>`).join("")}</fieldset>
       <span class="tm-toolbar__spacer"></span>
       <label class="tm-meta bm-schema__sort">Sort <select class="tm-select tm-input--sm" data-schemas-sort aria-label="Sort"><option value="files" ${opt.sortBy !== "name" ? "selected" : ""}>Most files</option><option value="name" ${opt.sortBy === "name" ? "selected" : ""}>Name</option></select></label>
     </div>`;
   const fresh = shown.filter((s) => s.state === "new");
   const known = shown.filter((s) => s.state !== "new");
   const alike = fresh.filter((s) => s.closest?.very_like && s.closest.active).length;
-  const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike">Join ${plural(alike, "very like schema", "very like schemas")}</button></div>` : "";
+  const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike" data-tm-tip="Each new schema with most fields like an indexed one joins it (its Join, for all at once)">Join ${plural(alike, "new schema", "new schemas")} into indexed look-alikes</button></div>` : "";
   const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data, r.ring_id, opt)).join("")}</div>` : "";
   return `${head}${bar}${joinAll}${group("New", fresh)}${group("Indexed", known)}`;
 }
