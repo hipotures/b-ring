@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -180,6 +182,9 @@ fun RingBar(
     /** The Ring's Trash, with how many files it holds; null when the Ring has it off. */
     onTrash: (() -> Unit)? = null,
     trashCount: Long? = null,
+    /** Files taken per day, and where they were taken. */
+    onCalendar: (() -> Unit)? = null,
+    onMap: (() -> Unit)? = null,
 ) {
     val c = Tm.colors
     val whenText = when {
@@ -263,6 +268,8 @@ fun RingBar(
                     if ((trashCount ?: 0) > 0) Text("$trashCount", style = Tm.text.numeric, color = c.text2)
                 }
             }
+            if (onCalendar != null) ActionIcon(Icons.Outlined.DateRange, "Calendar", onCalendar)
+            if (onMap != null) ActionIcon(Icons.Outlined.Place, "Map", onMap)
             ActionIcon(Icons.Outlined.Refresh, "Sync now", onSync, enabled = !sync.running)
             ActionIcon(SlidersGlyph, "Ring settings", onRingSettings)
         }

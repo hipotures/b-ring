@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { HOME, VIEW, SETTINGS, RING_SETTINGS, ACTIVITY, ADD_RING }
+private enum class Screen { HOME, VIEW, SETTINGS, RING_SETTINGS, ACTIVITY, ADD_RING, CALENDAR, MAP }
 
 @Composable
 private fun App(openActivity: MutableStateFlow<Boolean>, vm: AppViewModel = viewModel()) {
@@ -119,6 +119,16 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     }
     var viewing by rememberSaveable { mutableStateOf<Long?>(null) }
     var viewingAll by rememberSaveable { mutableStateOf<LongArray?>(null) }
+    // Where the viewer goes back to: the files, the Calendar or the Map.
+    var viewFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
+    val openFrom: (Screen) -> (LongArray, Long) -> Unit = { from ->
+        { ids, id ->
+            viewing = id
+            viewingAll = ids
+            viewFrom = from
+            screen = Screen.VIEW
+        }
+    }
     val home = rememberSaveableStateHolder()
     var pickingFolder by rememberSaveable { mutableStateOf(false) }
     val route by vm.route.collectAsStateWithLifecycle()
@@ -173,6 +183,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
 
     BackHandler(enabled = screen != Screen.HOME || dir.isNotEmpty() || inTrash) {
         when {
+            screen == Screen.VIEW -> screen = viewFrom
             screen != Screen.HOME -> screen = Screen.HOME
             inTrash -> inTrash = false
             else -> dir = parentOf(dir)
@@ -218,6 +229,8 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         multiRing = multiRing,
                         onTrash = if (active.showTrash) ({ inTrash = !inTrash }) else null,
                         trashCount = browse?.trashCount,
+                        onCalendar = { screen = Screen.CALENDAR },
+                        onMap = { screen = Screen.MAP },
                     )
                     selection?.let {
                         io.github.hipotures.bring.browser.SelectionActionRow(it, Modifier.matchParentSize())
@@ -229,6 +242,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         onDir = { dir = it },
                         onShow = vm::showDir,
                         onOpen = {
+                            viewFrom = Screen.HOME
                             viewing = it.id
                             // The files listed in this folder, for next / previous.
                             viewingAll = browse?.files?.map { f -> f.id }?.toLongArray()
@@ -280,7 +294,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                 }
             }
             Screen.VIEW -> {
-                TopStrip("", route, sync, onBack = { screen = Screen.HOME })
+                TopStrip("", route, sync, onBack = { screen = viewFrom })
                 viewing?.let {
                     val ids = viewingAll?.toList()?.takeIf { all -> it in all } ?: listOf(it)
                     ViewerPager(
@@ -303,6 +317,18 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                     browse?.queued,
                     activeRingName = p.rings.firstOrNull { it.ringId == p.activeRingId }?.name.orEmpty(),
                 )
+            }
+            Screen.CALENDAR -> {
+                TopStrip("Calendar · ${active.name}", route = route, sync = sync, onBack = { screen = Screen.HOME })
+                home.SaveableStateProvider("calendar") {
+                    io.github.hipotures.bring.insights.CalendarScreen(active.ringId, openFrom(Screen.CALENDAR))
+                }
+            }
+            Screen.MAP -> {
+                TopStrip("Map · ${active.name}", route = route, sync = sync, onBack = { screen = Screen.HOME })
+                home.SaveableStateProvider("map") {
+                    io.github.hipotures.bring.insights.MapScreen(active.ringId, openFrom(Screen.MAP))
+                }
             }
             Screen.SETTINGS -> {
                 TopStrip("Settings", route = null, sync = sync, onBack = { screen = Screen.HOME })

@@ -130,6 +130,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.zxing.embedded)
+    implementation(libs.osmdroid)
     // UniFFI bindings call into the .so through JNA; the AAR carries the
     // Android jnidispatch.
     implementation("${libs.jna.get()}@aar")
