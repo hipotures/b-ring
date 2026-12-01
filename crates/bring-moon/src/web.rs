@@ -42,7 +42,9 @@ mod assets {
 }
 
 /// Content security policy for every response: only this daemon's own files.
-const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
+/// Map tiles (OpenStreetMap, Esri imagery) are the one outside source, as
+/// images only.
+const CSP: &str = "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org https://server.arcgisonline.com; style-src 'self' 'unsafe-inline'; \
                    frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /// Name of the session cookie.

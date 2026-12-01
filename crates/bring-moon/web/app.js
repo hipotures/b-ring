@@ -361,6 +361,7 @@ function route() {
   if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/)) && ringById(m[1])) next = ringView(m[1]);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/schemas$/)) && ringById(m[1])) next = schemasView(m[1]);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/calendar$/)) && ringById(m[1])) next = calendarView(m[1]);
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/map$/)) && ringById(m[1])) next = mapView(m[1]);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/trash$/)) && ringById(m[1])) next = filesView(m[1], "", null, null, true);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) {
     const qs = new URLSearchParams(query);
@@ -1365,6 +1366,7 @@ const filesHref = (ringId, dir = "") => (dir ? `#/ring/${ringId}/files/${encodeD
 const settingsHref = (ringId) => `#/ring/${ringId}/settings`;
 const trashHref = (ringId) => `#/ring/${ringId}/trash`;
 const calendarHref = (ringId) => `#/ring/${ringId}/calendar`;
+const mapHref = (ringId) => `#/ring/${ringId}/map`;
 const schemasHref = (ringId) => `#/ring/${ringId}/schemas`;
 /* The Ring folder of a file ("" at the top). */
 const fileDir = (f) => f.ring_path.slice(0, Math.max(0, f.ring_path.length - f.name.length - 1));
@@ -1909,6 +1911,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : `<p class="tm-meta-row" id="fv-meta">${ringMeta(r)}</p>`}</div>
       <div class="bm-actions">
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${calendarHref(ringId)}" aria-label="Calendar of ${esc(r.name)}" data-tm-tip="Calendar">${icon("calendar")}</a>
+        <a class="tm-btn tm-btn--outline tm-btn--icon" href="${mapHref(ringId)}" aria-label="Map of ${esc(r.name)}" data-tm-tip="Map">${icon("pin")}</a>
         ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--icon bm-iconcount" href="${trashHref(ringId)}" id="fv-trash" aria-label="Trash of ${esc(r.name)}" data-tm-tip="Trash">${icon("trash")}<span class="tm-badge tm-badge--count" id="fv-trash-n" hidden></span></a>` : ""}
         ${parts.length && r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
@@ -3350,6 +3353,221 @@ function calDayHtml(r, day, k) {
   const n = day.files && day.total > day.files.length ? ` · ${num(day.files.length)} of ${num(day.total)} here` : day.total ? ` · ${num(day.total)}` : "";
   return `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>${esc(title)}</strong><span class="tm-meta tm-num">${n.replace(/^ · /, "")}</span><span class="tm-toolbar__spacer"></span>
     <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-cal-close aria-label="Close" data-tm-tip="Close">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
+}
+
+/* ---------- Map view -------------------------------------------------- */
+
+/* Where files were taken: groups with a count that split as the map zooms
+   in (Supercluster), down to single files. A group that cannot split (all
+   taken in one spot) opens its files below the map. Leaflet and
+   Supercluster are loaded with the page, not with the app. */
+let mapLibs = null;
+function loadMapLibs() {
+  if (mapLibs) return mapLibs;
+  const css = document.createElement("link");
+  css.rel = "stylesheet";
+  css.href = "vendor/leaflet/leaflet.css";
+  document.head.append(css);
+  const script = (src) => new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = ok;
+    s.onerror = () => fail(new Error(`Could not load ${src}`));
+    document.head.append(s);
+  });
+  mapLibs = Promise.all([script("vendor/leaflet/leaflet.js"), script("vendor/supercluster/supercluster.min.js")])
+    .catch((err) => { mapLibs = null; throw err; });
+  return mapLibs;
+}
+
+const MAP_LAYERS = {
+  map: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png", '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors', 19],
+  sat: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", "Imagery &copy; Esri, Maxar, Earthstar Geographics", 19],
+};
+const MAP_MAX = 19;
+const MAP_LIST = 1000;
+
+function mapView(ringId) {
+  let root;
+  let data = null;
+  let error = null;
+  let kind = pref("bm-map-kind", "all");
+  let layerId = pref("bm-map-layer", "map");
+  let map = null;
+  let tiles = null;
+  let markers = null;
+  let index = null;
+  let spot = null; // { ids, files, error } of the open group
+  const viewKey = `bm-map-view-${ringId}`;
+  const slot = () => CAL_KINDS.find((k) => k[0] === kind)?.[2] ?? -1;
+
+  const head = () => {
+    const r = ringById(ringId);
+    return `<header class="tm-page-head"><div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">Files on ${esc(r.name)}</div>
+      <h1 class="tm-page-title">Map</h1></div></header>`;
+  };
+  const toolbar = (n) => `<div class="tm-toolbar">
+    <fieldset class="tm-segmented tm-segmented--sm" aria-label="Kind"><legend class="tm-sr-only">Kind</legend>
+      ${CAL_KINDS.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="map-kind" value="${id}" ${id === kind ? "checked" : ""}>${label}</label>`).join("")}
+    </fieldset>
+    <fieldset class="tm-segmented tm-segmented--sm" aria-label="Map"><legend class="tm-sr-only">Map</legend>
+      <label class="tm-segmented__option"><input type="radio" name="map-layer" value="map" ${layerId === "map" ? "checked" : ""}>Map</label>
+      <label class="tm-segmented__option"><input type="radio" name="map-layer" value="sat" ${layerId === "sat" ? "checked" : ""}>Satellite</label>
+    </fieldset>
+    <span class="tm-toolbar__spacer"></span>
+    <span class="tm-meta tm-num" id="map-n">${n == null ? "" : `${num(n)} with a place`}</span>
+  </div>`;
+
+  const setLayer = () => {
+    const [url, attribution, maxNativeZoom] = MAP_LAYERS[layerId] || MAP_LAYERS.map;
+    if (tiles) tiles.remove();
+    tiles = L.tileLayer(url, { attribution, maxNativeZoom, maxZoom: MAP_MAX, referrerPolicy: "origin", crossOrigin: false }).addTo(map);
+  };
+  const build = () => {
+    const k = slot();
+    const features = [];
+    for (let i = 0; i < data.ids.length; i++) {
+      if (k >= 0 && data.kind[i] !== k) continue;
+      features.push({ type: "Feature", properties: { id: data.ids[i] }, geometry: { type: "Point", coordinates: [data.lon[i], data.lat[i]] } });
+    }
+    index = new Supercluster({ radius: 60, maxZoom: MAP_MAX - 1 });
+    index.load(features);
+    const n = root.querySelector("#map-n");
+    if (n) n.textContent = `${num(features.length)} with a place`;
+    return features;
+  };
+  const paint = () => {
+    if (!map || !index) return;
+    const b = map.getBounds();
+    const z = Math.round(map.getZoom());
+    const items = index.getClusters([b.getWest() - 1, Math.max(-85, b.getSouth() - 1), b.getEast() + 1, Math.min(85, b.getNorth() + 1)], z);
+    markers.clearLayers();
+    for (const f of items) {
+      const [lon, lat] = f.geometry.coordinates;
+      const n = f.properties.cluster ? f.properties.point_count : 1;
+      const size = n === 1 ? 14 : Math.round(26 + Math.min(26, Math.log10(n) * 9));
+      const html = n === 1 ? "" : `<span>${n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n}</span>`;
+      const m = L.marker([lat, lon], {
+        icon: L.divIcon({ className: `bm-map__pt${n === 1 ? " bm-map__pt--one" : ""}`, html, iconSize: [size, size] }),
+        keyboard: true, title: n === 1 ? "1 file" : `${num(n)} files`,
+      });
+      m.on("click", () => openGroup(f));
+      markers.addLayer(m);
+    }
+  };
+  const openGroup = (f) => {
+    if (f.properties.cluster) {
+      const zoom = index.getClusterExpansionZoom(f.properties.cluster_id);
+      if (zoom <= MAP_MAX - 1 && zoom > map.getZoom()) {
+        map.flyTo([f.geometry.coordinates[1], f.geometry.coordinates[0]], zoom, { duration: 0.5 });
+        return;
+      }
+      const ids = index.getLeaves(f.properties.cluster_id, Infinity).map((x) => x.properties.id);
+      return openSpot(ids);
+    }
+    openSpot([f.properties.id]);
+  };
+  const openSpot = async (ids) => {
+    spot = { ids, files: null };
+    paintSpot();
+    try {
+      const want = ids.slice(0, MAP_LIST);
+      const files = [];
+      for (let i = 0; i < want.length; i += 500) {
+        files.push(...await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${want.slice(i, i + 500).join(",")}`));
+      }
+      if (spot?.ids !== ids) return;
+      spot.files = files;
+      if (files.length === 1 && ids.length === 1) {
+        spot = null;
+        paintSpot();
+        viewer(ringId, files, 0, { has: () => false, load: async () => files, changed: () => {} });
+        return;
+      }
+    } catch (err) {
+      if (spot?.ids !== ids) return;
+      spot.files = [];
+      spot.error = err.message;
+    }
+    paintSpot();
+  };
+  const paintSpot = () => {
+    const el = root?.querySelector("#map-spot");
+    if (!el) return;
+    if (!spot) { el.innerHTML = ""; return; }
+    const r = ringById(ringId);
+    let body;
+    if (spot.error) body = `<p class="tm-meta tm-text-danger bm-pad">${esc(spot.error)}</p>`;
+    else if (!spot.files) body = `<div class="tm-skeleton bm-schema__wait"></div>`;
+    else if (!spot.files.length) body = `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
+    else body = `<ul class="bm-cal__files">${spot.files.map((f, i) => {
+      const t = thumbUrl(r.ring_id, f);
+      return `<li><button type="button" class="bm-cal__file" data-map-file="${i}" data-tm-tip="${esc(f.ring_path)}" aria-label="${esc(f.name)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon(f.kind === "video" ? "video" : f.kind === "image" ? "image" : "file")}</span>`}</button></li>`;
+    }).join("")}</ul>`;
+    const shown = spot.files && spot.files.length < spot.ids.length ? `${num(spot.files.length)} of ${num(spot.ids.length)} here` : `${num(spot.ids.length)} ${spot.ids.length === 1 ? "file" : "files"}`;
+    el.innerHTML = `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>In this place</strong><span class="tm-meta tm-num">${shown}</span><span class="tm-toolbar__spacer"></span>
+      <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-map-close aria-label="Close" data-tm-tip="Close">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+
+  const start = async () => {
+    try {
+      const [points] = await Promise.all([api("GET", `/api/rings/${ringId}/ring-api/meta/points`), loadMapLibs()]);
+      data = points;
+    } catch (err) { error = err.message; }
+    if (!root?.isConnected) return;
+    if (error) {
+      root.querySelector("#map-box").outerHTML = `<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body">${esc(error)}</div></div>`;
+      return;
+    }
+    const box = root.querySelector("#map-box");
+    box.classList.remove("tm-skeleton");
+    map = L.map(box, { worldCopyJump: true, maxZoom: MAP_MAX, minZoom: 2 });
+    setLayer();
+    markers = L.layerGroup().addTo(map);
+    const features = build();
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(viewKey) || "null"); } catch { /* private mode */ }
+    if (saved) map.setView([saved.lat, saved.lon], saved.z);
+    else if (features.length) {
+      const lats = features.map((f) => f.geometry.coordinates[1]);
+      const lons = features.map((f) => f.geometry.coordinates[0]);
+      map.fitBounds([[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]], { padding: [30, 30], maxZoom: 15 });
+    } else map.setView([30, 10], 2);
+    map.on("moveend", () => {
+      paint();
+      const c = map.getCenter();
+      try { localStorage.setItem(viewKey, JSON.stringify({ lat: c.lat, lon: c.lng, z: map.getZoom() })); } catch { /* private mode */ }
+    });
+    paint();
+  };
+
+  return {
+    mount(main) {
+      root = document.createElement("div");
+      root.className = "bm-page";
+      main.append(root);
+      root.innerHTML = `${head()}${toolbar(null)}<div id="map-box" class="bm-map tm-skeleton"></div><div id="map-spot"></div>`;
+      root.addEventListener("change", (e) => {
+        if (e.target.matches('input[name="map-kind"]')) {
+          kind = e.target.value; setPref("bm-map-kind", kind);
+          spot = null; paintSpot();
+          if (data && map) { build(); paint(); }
+        } else if (e.target.matches('input[name="map-layer"]')) {
+          layerId = e.target.value; setPref("bm-map-layer", layerId);
+          if (map) setLayer();
+        }
+      });
+      root.addEventListener("click", (e) => {
+        const f = e.target.closest("[data-map-file]");
+        if (f && spot?.files) viewer(ringId, spot.files.slice(), Number(f.dataset.mapFile), { has: () => false, load: async () => spot.files, changed: () => {} });
+        if (e.target.closest("[data-map-close]")) { spot = null; paintSpot(); }
+      });
+      start();
+    },
+    update() {},
+    leave() { map?.remove(); map = null; },
+  };
 }
 
 /* ---------- Activity view --------------------------------------------- */

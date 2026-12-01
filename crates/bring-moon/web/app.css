@@ -401,3 +401,15 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 .bm-cal__file .bm-schema__noimg { display: grid; place-items: center; width: 100%; height: 100%; }
 .bm-cal__file:hover { outline: 2px solid var(--tm-accent); outline-offset: -2px; }
 @media (min-width: 1200px) { .bm-cal__grid { --c: 14px; } }
+
+/* ---------- Map ---------- */
+.bm-map { height: calc(100vh - 15rem); min-height: 22rem; margin-top: .75rem; border: 1px solid var(--tm-line-1); border-radius: 4px; z-index: 0; }
+.bm-map .bm-map__pt {
+  display: grid; place-items: center; border-radius: 50%;
+  background: color-mix(in srgb, var(--tm-accent) 85%, transparent); color: #fff;
+  border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 1px 4px rgba(0,0,0,.35);
+  font: 600 12px/1 var(--tm-font-mono, monospace); cursor: pointer;
+}
+.bm-map .bm-map__pt--one { background: var(--tm-accent); }
+.bm-map .leaflet-control-attribution { font-size: 10px; }
+@media (max-width: 899px) { .bm-map { height: calc(100vh - 17rem); } }
