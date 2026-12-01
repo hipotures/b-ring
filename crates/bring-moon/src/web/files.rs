@@ -95,7 +95,12 @@ fn lines(s: Option<&str>) -> Vec<String> {
 impl Filter {
     /// The engine query, and whether it searches (the whole subtree)
     /// rather than lists one folder.
-    pub fn query(&self, sort: FileSort, offset: u32, limit: u32) -> Result<(FileQuery, bool), ApiError> {
+    pub fn query(
+        &self,
+        sort: FileSort,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(FileQuery, bool), ApiError> {
         let state = parse_state(self.state.as_deref())?;
         let kind = self.kind.clone().filter(|k| !k.is_empty() && k != "all");
         let ext = self.ext.clone().filter(|_| kind.is_some());
@@ -109,7 +114,11 @@ impl Filter {
             || !without_tags.is_empty();
         Ok((
             FileQuery {
-                dir: if self.trash { String::new() } else { self.dir.trim_matches('/').to_owned() },
+                dir: if self.trash {
+                    String::new()
+                } else {
+                    self.dir.trim_matches('/').to_owned()
+                },
                 deep: found,
                 state,
                 kind,
@@ -368,7 +377,10 @@ pub(super) async fn browse(
             None | Some("" | "added") => FileSort::Added,
             Some("newest") => FileSort::Newest,
             Some(other) => {
-                return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown recent {other:?}")));
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("unknown recent {other:?}"),
+                ));
             }
         };
         let recent = if dir.is_empty() && !found && q.offset == 0 {
@@ -568,7 +580,12 @@ pub(super) async fn by_ring_id(
         .filter(|s| !s.is_empty())
         .map(|s| s.trim().parse::<i64>())
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "ids: numbers separated by commas".into()))?;
+        .map_err(|_| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "ids: numbers separated by commas".into(),
+            )
+        })?;
     if ids.len() > 5000 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "at most 5000 ids".into()));
     }

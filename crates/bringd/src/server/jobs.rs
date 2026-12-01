@@ -38,7 +38,11 @@ async fn respond(state: &AppState, view: Option<JobsView>) -> Result<Json<JobsRe
     })
     .await
     .map_err(ApiError::internal)??;
-    Ok(Json(JobsResponse { view, new_schemas, schemas }))
+    Ok(Json(JobsResponse {
+        view,
+        new_schemas,
+        schemas,
+    }))
 }
 
 /// `GET /jobs`
@@ -205,7 +209,9 @@ pub async fn forget(
 }
 
 /// `GET /files/{id}/meta`
-pub async fn calendar(State(state): State<AppState>) -> Result<Json<crate::meta::Calendar>, ApiError> {
+pub async fn calendar(
+    State(state): State<AppState>,
+) -> Result<Json<crate::meta::Calendar>, ApiError> {
     let meta = state.meta.clone();
     let cal = tokio::task::spawn_blocking(move || meta.calendar())
         .await
@@ -231,18 +237,35 @@ pub async fn day(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<DayQuery>,
 ) -> Result<Json<Vec<i64>>, ApiError> {
-    let ok = q.date.len() == 10 && q.date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    let ok = q.date.len() == 10
+        && q.date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
     if !ok {
         return Err(ApiError::bad_request("date: YYYY-MM-DD"));
     }
     let kind = match q.kind.as_deref().filter(|k| !k.is_empty() && *k != "all") {
-        Some(k) => Some(crate::meta::Kind::parse(k).ok_or_else(|| ApiError::bad_request("kind: image, video or audio"))?),
+        Some(k) => Some(
+            crate::meta::Kind::parse(k)
+                .ok_or_else(|| ApiError::bad_request("kind: image, video or audio"))?,
+        ),
         None => None,
     };
     let meta = state.meta.clone();
-    let ids = tokio::task::spawn_blocking(move || meta.taken_on(&q.date, kind, q.offset, q.limit.unwrap_or(5000).clamp(0, 5000)))
-        .await
-        .map_err(ApiError::internal)??;
+    let ids = tokio::task::spawn_blocking(move || {
+        meta.taken_on(
+            &q.date,
+            kind,
+            q.offset,
+            q.limit.unwrap_or(5000).clamp(0, 5000),
+        )
+    })
+    .await
+    .map_err(ApiError::internal)??;
     Ok(Json(ids))
 }
 

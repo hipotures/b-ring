@@ -120,10 +120,7 @@ pub async fn rescan_libraries(
     State(state): State<AppState>,
     Extension(dev): Extension<AuthDevice>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let started = state
-        .db
-        .call(|c| crate::library::rescan_all(c))
-        .await?;
+    let started = state.db.call(|c| crate::library::rescan_all(c)).await?;
     if started > 0 {
         state.libraries.wake();
         info!(device = %dev.slug, started, "library rescan on request");

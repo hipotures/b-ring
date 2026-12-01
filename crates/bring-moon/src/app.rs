@@ -328,22 +328,25 @@ impl App {
     /// the next timed sync. New Rings are picked up within seconds.
     pub fn watch_rings(self: &Arc<Self>) {
         let app = self.clone();
-        let spawn = std::thread::Builder::new().name("bring-moon-rings".into()).spawn(move || {
-            let mut running = BTreeSet::new();
-            loop {
-                for r in app.moon.rings().unwrap_or_default() {
-                    if running.insert(r.ring_id.clone()) {
-                        let app = app.clone();
-                        let name = format!("bring-moon-wait-{}", &r.ring_id[..8.min(r.ring_id.len())]);
-                        let _ = std::thread::Builder::new()
-                            .name(name)
-                            .spawn(move || app.wait_loop(&r.ring_id));
+        let spawn = std::thread::Builder::new()
+            .name("bring-moon-rings".into())
+            .spawn(move || {
+                let mut running = BTreeSet::new();
+                loop {
+                    for r in app.moon.rings().unwrap_or_default() {
+                        if running.insert(r.ring_id.clone()) {
+                            let app = app.clone();
+                            let name =
+                                format!("bring-moon-wait-{}", &r.ring_id[..8.min(r.ring_id.len())]);
+                            let _ = std::thread::Builder::new()
+                                .name(name)
+                                .spawn(move || app.wait_loop(&r.ring_id));
+                        }
                     }
+                    // A local read; picks up a Ring paired a moment ago.
+                    std::thread::sleep(Duration::from_secs(5));
                 }
-                // A local read; picks up a Ring paired a moment ago.
-                std::thread::sleep(Duration::from_secs(5));
-            }
-        });
+            });
         if let Err(e) = spawn {
             eprintln!("cannot watch Rings for new files: {e}");
         }
@@ -353,7 +356,13 @@ impl App {
         const WAIT_SECS: u64 = 50;
         let mut warned = false;
         loop {
-            if !self.moon.rings().unwrap_or_default().iter().any(|r| r.ring_id == ring_id) {
+            if !self
+                .moon
+                .rings()
+                .unwrap_or_default()
+                .iter()
+                .any(|r| r.ring_id == ring_id)
+            {
                 return; // unpaired
             }
             match self.moon.wait_ring_change(ring_id.to_owned(), WAIT_SECS) {
@@ -364,7 +373,9 @@ impl App {
                             if rep.received > 0 && self.verbose {
                                 println!("{} new from the Ring", rep.received);
                             }
-                            self.activity_lock().fetched.insert(ring_id.to_owned(), now_secs());
+                            self.activity_lock()
+                                .fetched
+                                .insert(ring_id.to_owned(), now_secs());
                         }
                         Err(e) => {
                             eprintln!("fetching new files: {e}");
@@ -378,7 +389,9 @@ impl App {
                 // A Ring whose bringd predates /index/wait: timed syncs only.
                 Err(MoonError::Server { status: 404, .. }) => {
                     if !warned {
-                        eprintln!("bring-moon: this Ring's bringd is too old to report new files right away; update it");
+                        eprintln!(
+                            "bring-moon: this Ring's bringd is too old to report new files right away; update it"
+                        );
                         warned = true;
                     }
                     std::thread::sleep(Duration::from_secs(600));

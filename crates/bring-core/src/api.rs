@@ -84,6 +84,10 @@ pub struct IndexEntry {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Text the file carries that its search finds (a screenshot's dictated
+    /// note and the text read off its screen, from its XMP). Only searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// `POST /files/{id}/meta-patch`: fields of a metadata patch for a file the
@@ -355,7 +359,8 @@ pub struct FoldersReply {
 /// is inside the other.
 pub fn paths_overlap(a: &str, b: &str) -> bool {
     let within = |inner: &str, outer: &str| {
-        inner == outer || (inner.starts_with(outer) && inner.as_bytes().get(outer.len()) == Some(&b'/'))
+        inner == outer
+            || (inner.starts_with(outer) && inner.as_bytes().get(outer.len()) == Some(&b'/'))
             || outer.is_empty()
             || outer == "/"
     };

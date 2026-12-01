@@ -152,15 +152,14 @@ fn scan_indexes_in_place_and_finishes() {
     assert_eq!((i.files, i.bytes, i.added, i.dirs), (4, 7, 4, 3));
     assert!(i.scan_finished_at.is_some());
     // No hashing, no "added" time, and the mime from the name.
-    let (hash, added, mime): (Option<String>, i64, String) = t
-        .db
-        .lock()
-        .query_row(
-            "SELECT blake3, added_at, mime FROM files WHERE path = 'desk/photos/2020/a.jpg'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
+    let (hash, added, mime): (Option<String>, i64, String) =
+        t.db.lock()
+            .query_row(
+                "SELECT blake3, added_at, mime FROM files WHERE path = 'desk/photos/2020/a.jpg'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
     assert_eq!((hash, added, mime.as_str()), (None, 0, "image/jpeg"));
     // The library's folder is where its files are read from.
     let row = store::file_by_id(&t.db.lock(), 1).unwrap().unwrap();
@@ -328,7 +327,11 @@ fn every_device_gets_the_files_inside_the_computers_folder() {
         .collect();
     assert_eq!(got, ["desk/photos/a.jpg"]);
     let folder: String = c
-        .query_row("SELECT folder FROM files WHERE path = 'desk/photos/a.jpg'", [], |r| r.get(0))
+        .query_row(
+            "SELECT folder FROM files WHERE path = 'desk/photos/a.jpg'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(folder, "desk");
     // The Ring folder's scanner leaves it alone, though desk/ is on its disk.
@@ -339,8 +342,14 @@ fn every_device_gets_the_files_inside_the_computers_folder() {
     assert_eq!(t.live(), ["desk/photos/a.jpg"]);
     // Nobody uploads into it, and the device is not renamed under it.
     let c = t.db.lock();
-    assert_eq!(mounted_at(&c, "desk/photos/b.jpg").unwrap().as_deref(), Some("photos"));
-    assert_eq!(mounted_at(&c, "desk/photos").unwrap().as_deref(), Some("photos"));
+    assert_eq!(
+        mounted_at(&c, "desk/photos/b.jpg").unwrap().as_deref(),
+        Some("photos")
+    );
+    assert_eq!(
+        mounted_at(&c, "desk/photos").unwrap().as_deref(),
+        Some("photos")
+    );
     assert_eq!(mounted_at(&c, "desk/photos2/b.jpg").unwrap(), None);
     assert_eq!(on_device(&c, "desk").unwrap().as_deref(), Some("photos"));
     assert_eq!(on_device(&c, "phone").unwrap(), None);
@@ -359,7 +368,10 @@ fn attaching_where_a_moon_uploads_from_or_to_is_refused() {
         // The same folder, one inside it, one around it.
         (lib.clone(), "desk/up".to_owned()),
         (format!("{lib}/2020"), "desk/up".to_owned()),
-        (t.lib.home().to_str().unwrap().to_owned(), "desk/up".to_owned()),
+        (
+            t.lib.home().to_str().unwrap().to_owned(),
+            "desk/up".to_owned(),
+        ),
         // Its files would land where the library goes, or around it.
         ("/elsewhere".to_owned(), "desk/photos".to_owned()),
         ("/elsewhere".to_owned(), "desk".to_owned()),
@@ -376,7 +388,10 @@ fn attaching_where_a_moon_uploads_from_or_to_is_refused() {
         &[folder(&format!("{lib}-2"), "desk/photos-2")],
     )
     .unwrap();
-    assert_eq!(t.attach(None, t.lib.path()).unwrap().ring_path, "desk/photos");
+    assert_eq!(
+        t.attach(None, t.lib.path()).unwrap().ring_path,
+        "desk/photos"
+    );
 }
 
 #[test]
@@ -385,7 +400,12 @@ fn attaching_over_the_rings_own_files_is_refused() {
     t.device("desk");
     // On the Ring's disk.
     fs::create_dir_all(t.ring.path().join("desk/photos")).unwrap();
-    assert!(t.attach(None, t.lib.path()).unwrap_err().to_string().contains("exists"));
+    assert!(
+        t.attach(None, t.lib.path())
+            .unwrap_err()
+            .to_string()
+            .contains("exists")
+    );
     fs::remove_dir(t.ring.path().join("desk/photos")).unwrap();
     // In the index.
     let c = t.db.lock();
@@ -396,17 +416,42 @@ fn attaching_over_the_rings_own_files_is_refused() {
     )
     .unwrap();
     drop(c);
-    assert!(t.attach(None, t.lib.path()).unwrap_err().to_string().contains("has files"));
+    assert!(
+        t.attach(None, t.lib.path())
+            .unwrap_err()
+            .to_string()
+            .contains("has files")
+    );
     // Without a device named like this computer, it asks where.
     let c = t.db.lock();
-    let e = add(&c, None, t.lib.path().to_str().unwrap(), t.ring.path(), &Place { to: None, host: Some("other"), home: None })
-        .unwrap_err()
-        .to_string();
+    let e = add(
+        &c,
+        None,
+        t.lib.path().to_str().unwrap(),
+        t.ring.path(),
+        &Place {
+            to: None,
+            host: Some("other"),
+            home: None,
+        },
+    )
+    .unwrap_err()
+    .to_string();
     assert!(e.contains("--to"), "{e}");
     // Outside home: by the folder's name, into the chosen device's folder.
     c.execute("DELETE FROM files", []).unwrap();
-    let i = add(&c, None, t.lib.path().to_str().unwrap(), t.ring.path(), &Place { to: Some("desk"), host: None, home: Some(Path::new("/nonexistent")) })
-        .unwrap();
+    let i = add(
+        &c,
+        None,
+        t.lib.path().to_str().unwrap(),
+        t.ring.path(),
+        &Place {
+            to: Some("desk"),
+            host: None,
+            home: Some(Path::new("/nonexistent")),
+        },
+    )
+    .unwrap();
     assert_eq!(i.ring_path, "desk/photos");
 }
 
@@ -419,10 +464,23 @@ fn remove_tombstones_and_names_are_checked() {
     let c = t.db.lock();
     // Same name, overlapping folders, the Ring folder, a relative path.
     let lib = t.lib.path().to_str().unwrap();
-    let p = |to| Place { to, host: Some("desk"), home: None };
+    let p = |to| Place {
+        to,
+        host: Some("desk"),
+        home: None,
+    };
     assert!(add(&c, Some("photos"), "/", t.ring.path(), &p(None)).is_err());
     assert!(add(&c, Some("other"), lib, t.ring.path(), &p(None)).is_err());
-    assert!(add(&c, Some("x"), t.ring.path().to_str().unwrap(), t.ring.path(), &p(None)).is_err());
+    assert!(
+        add(
+            &c,
+            Some("x"),
+            t.ring.path().to_str().unwrap(),
+            t.ring.path(),
+            &p(None)
+        )
+        .is_err()
+    );
     assert!(add(&c, Some("x"), "rel/dir", t.ring.path(), &p(None)).is_err());
     assert!(add(&c, Some("x"), "/tmp", t.ring.path(), &p(Some("nobody"))).is_err());
     remove(&c, "photos").unwrap();
@@ -456,8 +514,16 @@ fn detach_clears_rows_previews_thumbnails_and_the_library() {
     // a.jpg has its own thumbnail, b.jpg shares one with a Ring file.
     let own = [1u8; 32];
     let shared = [2u8; 32];
-    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'desk/photos/a.jpg'", [&own[..]]).unwrap();
-    c.execute("UPDATE files SET thumb_blake3 = ?1 WHERE path = 'desk/photos/b.jpg'", [&shared[..]]).unwrap();
+    c.execute(
+        "UPDATE files SET thumb_blake3 = ?1 WHERE path = 'desk/photos/a.jpg'",
+        [&own[..]],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE files SET thumb_blake3 = ?1 WHERE path = 'desk/photos/b.jpg'",
+        [&shared[..]],
+    )
+    .unwrap();
     let seq = db::next_seq(&c).unwrap();
     c.execute(
         "INSERT INTO files (path, folder, size, mtime_ns, thumb_blake3, seq) VALUES ('phone/x.jpg', 'phone', 1, 1, ?1, ?2)",
@@ -474,10 +540,10 @@ fn detach_clears_rows_previews_thumbnails_and_the_library() {
     let previews: Vec<PathBuf> = rows
         .iter()
         .map(|&(id, size, mtime_ns)| {
-            let p = store_dir
-                .path()
-                .join("previews")
-                .join(format!("{}.jpg", thumbs::preview_key(id, &DiskStat { size, mtime_ns })));
+            let p = store_dir.path().join("previews").join(format!(
+                "{}.jpg",
+                thumbs::preview_key(id, &DiskStat { size, mtime_ns })
+            ));
             fs::write(&p, "p").unwrap();
             p
         })
@@ -501,7 +567,9 @@ fn detach_clears_rows_previews_thumbnails_and_the_library() {
         .unwrap();
     assert_eq!((n, tied, newer), (2, 0, 2));
     for table in ["libraries", "library_devices", "library_errors"] {
-        let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+        let n: i64 = c
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 0, "{table}");
     }
     // Previews gone; the own thumbnail gone, the shared one kept.
@@ -538,18 +606,11 @@ fn scan_hands_files_to_the_hasher_until_they_are_done() {
     drop(c);
     rescan(&t.db.lock(), "photos").unwrap();
     t.run();
-    assert_eq!(
-        taken(&t),
-        ["desk/photos/b.jpg"],
-        "only what is unfinished"
-    );
+    assert_eq!(taken(&t), ["desk/photos/b.jpg"], "only what is unfinished");
     // A changed file goes again.
     std::thread::sleep(Duration::from_millis(20));
     write(t.lib.path(), "a.jpg", "changed");
     rescan(&t.db.lock(), "photos").unwrap();
     t.run();
-    assert_eq!(
-        taken(&t),
-        ["desk/photos/a.jpg", "desk/photos/b.jpg"]
-    );
+    assert_eq!(taken(&t), ["desk/photos/a.jpg", "desk/photos/b.jpg"]);
 }

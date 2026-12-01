@@ -18,10 +18,21 @@ fn conn() -> Connection {
 
 fn add(c: &Connection, path: &str, origin: Option<i64>) -> i64 {
     let p = RelPath::new(path).unwrap();
-    store::upsert_scanned(c, &p, DiskStat { size: 1, mtime_ns: 1 }).unwrap();
+    store::upsert_scanned(
+        c,
+        &p,
+        DiskStat {
+            size: 1,
+            mtime_ns: 1,
+        },
+    )
+    .unwrap();
     let id = store::file_by_path(c, &p).unwrap().unwrap().id;
-    c.execute("UPDATE files SET origin_device_id = ?1 WHERE id = ?2", params![origin, id])
-        .unwrap();
+    c.execute(
+        "UPDATE files SET origin_device_id = ?1 WHERE id = ?2",
+        params![origin, id],
+    )
+    .unwrap();
     id
 }
 
@@ -41,16 +52,44 @@ fn sets_replaces_and_clears_notes_and_tags_subjects() {
     let mut c = conn();
     let id = add(&c, "s23u/DCIM/Screenshots/a.jpg", Some(1));
     let before = seq(&c, id);
-    let r = apply(&mut c, id, Some(1), Some("subdicta"), &[f("description", Some(" opis ")), f("subject", Some("morze"))]).unwrap();
+    let r = apply(
+        &mut c,
+        id,
+        Some(1),
+        Some("subdicta"),
+        &[
+            f("description", Some(" opis ")),
+            f("subject", Some("morze")),
+        ],
+    )
+    .unwrap();
     assert_eq!((r.applied, r.tagged), (1, 1));
     assert!(seq(&c, id) > before, "a patched file gets a new seq");
-    assert_eq!(of_file(&c, id).unwrap(), vec![("description".into(), "opis".into())]);
-    assert!(crate::tags::of_file(&c, id).unwrap().iter().any(|t| t.name == "morze"));
-
-    apply(&mut c, id, Some(1), None, &[f("description", Some("nowy")), f("title", Some("T"))]).unwrap();
     assert_eq!(
         of_file(&c, id).unwrap(),
-        vec![("description".into(), "nowy".into()), ("title".into(), "T".into())]
+        vec![("description".into(), "opis".into())]
+    );
+    assert!(
+        crate::tags::of_file(&c, id)
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "morze")
+    );
+
+    apply(
+        &mut c,
+        id,
+        Some(1),
+        None,
+        &[f("description", Some("nowy")), f("title", Some("T"))],
+    )
+    .unwrap();
+    assert_eq!(
+        of_file(&c, id).unwrap(),
+        vec![
+            ("description".into(), "nowy".into()),
+            ("title".into(), "T".into())
+        ]
     );
     apply(&mut c, id, Some(1), None, &[f("description", None)]).unwrap();
     assert_eq!(of_file(&c, id).unwrap(), vec![("title".into(), "T".into())]);
@@ -58,9 +97,18 @@ fn sets_replaces_and_clears_notes_and_tags_subjects() {
     // The index carries them.
     let (entries, _) = store::index_since(&c, 0, 100, 1).unwrap();
     let e = entries.iter().find(|e| e.id == id).unwrap();
-    assert_eq!((e.description.as_deref(), e.title.as_deref()), (None, Some("T")));
+    assert_eq!(
+        (e.description.as_deref(), e.title.as_deref()),
+        (None, Some("T"))
+    );
 
-    let n: i64 = c.query_row("SELECT count(*) FROM meta_patches WHERE outcome = 'applied'", [], |r| r.get(0)).unwrap();
+    let n: i64 = c
+        .query_row(
+            "SELECT count(*) FROM meta_patches WHERE outcome = 'applied'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 3);
 }
 
@@ -68,11 +116,26 @@ fn sets_replaces_and_clears_notes_and_tags_subjects() {
 fn refuses_other_devices_missing_files_and_bad_fields() {
     let mut c = conn();
     let id = add(&c, "s23u/a.jpg", Some(1));
-    assert!(matches!(apply(&mut c, id, Some(2), None, &[f("description", Some("x"))]), Err(NoteError::NotYours)));
-    assert!(matches!(apply(&mut c, 999, Some(1), None, &[f("description", Some("x"))]), Err(NoteError::NotFound)));
-    assert!(matches!(apply(&mut c, id, Some(1), None, &[f("make", Some("x"))]), Err(NoteError::Invalid(_))));
+    assert!(matches!(
+        apply(&mut c, id, Some(2), None, &[f("description", Some("x"))]),
+        Err(NoteError::NotYours)
+    ));
+    assert!(matches!(
+        apply(&mut c, 999, Some(1), None, &[f("description", Some("x"))]),
+        Err(NoteError::NotFound)
+    ));
+    assert!(matches!(
+        apply(&mut c, id, Some(1), None, &[f("make", Some("x"))]),
+        Err(NoteError::Invalid(_))
+    ));
     assert!(of_file(&c, id).unwrap().is_empty());
-    let n: i64 = c.query_row("SELECT count(*) FROM meta_patches WHERE outcome <> 'applied'", [], |r| r.get(0)).unwrap();
+    let n: i64 = c
+        .query_row(
+            "SELECT count(*) FROM meta_patches WHERE outcome <> 'applied'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 3, "turned-down patches are recorded too");
 }
 
@@ -93,13 +156,20 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:description><rdf:Alt><rdf:li x
     std::fs::write(root.join("s23u/Shots/a.jpg.xmp"), &xmp).unwrap();
     let pid = add(&c, "s23u/Shots/a.jpg.xmp", Some(1));
     // A darktable sidecar stays.
-    std::fs::write(root.join("s23u/Shots/b.jpg.xmp"), "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap();
+    std::fs::write(
+        root.join("s23u/Shots/b.jpg.xmp"),
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>",
+    )
+    .unwrap();
     let other = add(&c, "s23u/Shots/b.jpg.xmp", Some(1));
     let db = Db::from_conn(c);
 
     assert_eq!(sweep(root, &db), 1);
     let c = db.lock();
-    assert_eq!(of_file(&c, target).unwrap(), vec![("description".into(), "opis".into())]);
+    assert_eq!(
+        of_file(&c, target).unwrap(),
+        vec![("description".into(), "opis".into())]
+    );
     assert!(!root.join("s23u/Shots/a.jpg.xmp").exists());
     assert!(store::file_by_id(&c, pid).unwrap().unwrap().deleted);
     assert!(root.join("s23u/Shots/b.jpg.xmp").exists());

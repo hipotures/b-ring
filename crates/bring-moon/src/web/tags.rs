@@ -110,9 +110,11 @@ pub(super) async fn files(
     blocking(move || {
         let r = app.pick_ring(Some(&ring))?;
         let change = if req.ring_ids {
-            app.moon.tag_ring_files_for(r.ring_id, req.ids, req.tag, req.add)?
+            app.moon
+                .tag_ring_files_for(r.ring_id, req.ids, req.tag, req.add)?
         } else {
-            app.moon.tag_entries_for(r.ring_id, req.ids, req.tag, req.add)?
+            app.moon
+                .tag_entries_for(r.ring_id, req.ids, req.tag, req.add)?
         };
         Ok(Json(change.into()))
     })

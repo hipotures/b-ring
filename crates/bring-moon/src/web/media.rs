@@ -64,10 +64,16 @@ pub(super) async fn media(
                 Source::Local(p) => {
                     use std::io::Read;
                     let mut b = Vec::new();
-                    std::fs::File::open(p).ok()?.take(len).read_to_end(&mut b).ok()?;
+                    std::fs::File::open(p)
+                        .ok()?
+                        .take(len)
+                        .read_to_end(&mut b)
+                        .ok()?;
                     Some(b)
                 }
-                Source::Ring { ring_id, file_id } => moon.read_range_for(ring_id, file_id, 0, len).ok(),
+                Source::Ring { ring_id, file_id } => {
+                    moon.read_range_for(ring_id, file_id, 0, len).ok()
+                }
             }
         })
         .await

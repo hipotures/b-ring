@@ -51,8 +51,11 @@ fn source_gives_a_tag_and_follows_changes() {
     let a = add(&c, "DCIM/a.jpg");
     let b = add(&c, "DCIM/b.jpg");
     let d = add(&c, "DCIM/d.jpg");
-    c.execute("UPDATE files SET source = 'com.whatsapp' WHERE id = ?1", [a])
-        .unwrap();
+    c.execute(
+        "UPDATE files SET source = 'com.whatsapp' WHERE id = ?1",
+        [a],
+    )
+    .unwrap();
     c.execute(
         "UPDATE files SET source = 'https://www.i.redd.it/x.jpg' WHERE id = ?1",
         [b],
@@ -68,7 +71,8 @@ fn source_gives_a_tag_and_follows_changes() {
     assert_eq!(tags(&c, d), [t("source/example.org", TagVia::Source)]);
     // Taken off by hand: a later write of the file does not give it back.
     apply(&mut c, "source/WhatsApp", false, &[a]).unwrap();
-    c.execute("UPDATE files SET mime = mime WHERE id = ?1", [a]).unwrap();
+    c.execute("UPDATE files SET mime = mime WHERE id = ?1", [a])
+        .unwrap();
     assert!(tags(&c, a).is_empty());
     // Deleted: no tags.
     store::tombstone(&c, &RelPath::new("DCIM/b.jpg").unwrap()).unwrap();
@@ -110,7 +114,13 @@ fn folder_tags_reach_files_now_and_later() {
     assert_eq!(tags(&c, a), [t("holidays", TagVia::User)]);
     assert!(tags(&c, n).is_empty());
     let list = list(&c).unwrap();
-    assert_eq!(list, [TagInfo { name: "holidays".into(), files: 1 }]);
+    assert_eq!(
+        list,
+        [TagInfo {
+            name: "holidays".into(),
+            files: 1
+        }]
+    );
 }
 
 #[test]
@@ -170,7 +180,11 @@ fn index_carries_tags_and_deleting_a_tag_resends() {
     apply(&mut c, "beach", true, &[a]).unwrap();
     let (rows, _) = store::index_since(&c, 0, 100, 0).unwrap();
     assert_eq!(
-        rows[0].tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        rows[0]
+            .tags
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
         ["beach", "people/Anna"]
     );
     let s = seq(&c, a);
@@ -209,7 +223,9 @@ fn migration_gives_existing_files_source_tags() {
     assert!(seq(&c, 1) >= 3, "re-sent above every old seq");
     assert_eq!(seq(&c, 2), 2);
     let next: i64 = c
-        .query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| r.get(0))
+        .query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert!(next > seq(&c, 1));
 }
@@ -218,16 +234,24 @@ fn migration_gives_existing_files_source_tags() {
 fn new_tags_take_the_least_used_color() {
     let c = conn();
     let color = |name: &str| -> i64 {
-        c.query_row("SELECT color FROM tags WHERE name = ?1", [name], |r| r.get(0)).unwrap()
+        c.query_row("SELECT color FROM tags WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })
+        .unwrap()
     };
     for i in 0..9 {
-        c.execute("INSERT INTO tags (name, created_at) VALUES (?1, 0)", [format!("t{i}")]).unwrap();
+        c.execute(
+            "INSERT INTO tags (name, created_at) VALUES (?1, 0)",
+            [format!("t{i}")],
+        )
+        .unwrap();
     }
     let first: std::collections::BTreeSet<i64> = (0..8).map(|i| color(&format!("t{i}"))).collect();
     assert_eq!(first.len(), 8, "the first eight tags all differ");
     let freed = color("t3");
     c.execute("DELETE FROM tags WHERE name = 't3'", []).unwrap();
-    c.execute("INSERT INTO tags (name, created_at) VALUES ('new', 0)", []).unwrap();
+    c.execute("INSERT INTO tags (name, created_at) VALUES ('new', 0)", [])
+        .unwrap();
     assert_eq!(color("new"), freed, "the color no tag has now");
 }
 
@@ -242,9 +266,18 @@ fn trash_is_a_tag_kept_out_of_lists() {
     assert_eq!(ft[0].kind.as_deref(), Some(bring_core::api::TAG_KIND_TRASH));
     let (idx, _) = store::index_since(&c, 0, 10, 0).unwrap();
     assert_eq!(idx[0].tags[0].kind.as_deref(), Some("trash"));
-    assert!(list(&c).unwrap().is_empty(), "the Trash is not a tag to pick");
-    let by_rule = TagMatch { dir: "DCIM".into(), ..TagMatch::default() };
-    assert!(add_rule(&mut c, "trash", false, &by_rule).is_err(), "no Trash by rule");
+    assert!(
+        list(&c).unwrap().is_empty(),
+        "the Trash is not a tag to pick"
+    );
+    let by_rule = TagMatch {
+        dir: "DCIM".into(),
+        ..TagMatch::default()
+    };
+    assert!(
+        add_rule(&mut c, "trash", false, &by_rule).is_err(),
+        "no Trash by rule"
+    );
     assert!(delete_tag(&mut c, "Trash").is_err());
     // Restore is the same change undone, or the tag taken off.
     undo(&mut c, r.batch.unwrap()).unwrap();
@@ -258,19 +291,57 @@ fn hidden_is_sent_as_hidden_and_listed_nowhere() {
     let mut c = conn();
     let a = add(&c, "Private/a.jpg");
     let b = add(&c, "Other/b.jpg");
-    let hidden = |c: &Connection, id| of_file(c, id).unwrap().into_iter().map(|t| (t.name, t.kind)).collect::<Vec<_>>();
+    let hidden = |c: &Connection, id| {
+        of_file(c, id)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.name, t.kind))
+            .collect::<Vec<_>>()
+    };
     apply(&mut c, "hidden", true, &[b]).unwrap();
-    assert_eq!(hidden(&c, b), [("Hidden".to_string(), Some("hidden".to_string()))]);
+    assert_eq!(
+        hidden(&c, b),
+        [("Hidden".to_string(), Some("hidden".to_string()))]
+    );
     let (idx, _) = store::index_since(&c, 0, 100, 0).unwrap();
     let sent = idx.iter().find(|e| e.id == b).unwrap();
-    assert_eq!(sent.tags.iter().map(|t| t.kind.as_deref()).collect::<Vec<_>>(), [Some("hidden")]);
+    assert_eq!(
+        sent.tags
+            .iter()
+            .map(|t| t.kind.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("hidden")]
+    );
     // A whole folder, also what comes in later; never by rule.
-    add_rule(&mut c, "Hidden", true, &TagMatch { dir: "Private".into(), ..TagMatch::default() }).unwrap();
+    add_rule(
+        &mut c,
+        "Hidden",
+        true,
+        &TagMatch {
+            dir: "Private".into(),
+            ..TagMatch::default()
+        },
+    )
+    .unwrap();
     let n = add(&c, "Private/new.jpg");
     for id in [a, n] {
-        assert_eq!(hidden(&c, id), [("Hidden".to_string(), Some("hidden".to_string()))]);
+        assert_eq!(
+            hidden(&c, id),
+            [("Hidden".to_string(), Some("hidden".to_string()))]
+        );
     }
-    assert!(add_rule(&mut c, "Hidden", false, &TagMatch { ext: Some("jpg".into()), ..TagMatch::default() }).is_err());
+    assert!(
+        add_rule(
+            &mut c,
+            "Hidden",
+            false,
+            &TagMatch {
+                ext: Some("jpg".into()),
+                ..TagMatch::default()
+            }
+        )
+        .is_err()
+    );
     assert!(list(&c).unwrap().is_empty(), "not a tag to pick");
     assert!(delete_tag(&mut c, "Hidden").is_err());
     // Shown again: off by hand.
@@ -289,21 +360,39 @@ fn a_folder_goes_to_the_trash_whole() {
         &mut c,
         bring_core::api::TRASH_TAG,
         true,
-        &TagMatch { dir: "Old".into(), ..TagMatch::default() },
+        &TagMatch {
+            dir: "Old".into(),
+            ..TagMatch::default()
+        },
     )
     .unwrap();
     assert_eq!(r.changed, 2);
     assert_eq!(tags(&c, a), [trash.clone()]);
-    assert_eq!(of_file(&c, b).unwrap()[0].kind.as_deref(), Some(bring_core::api::TAG_KIND_TRASH));
+    assert_eq!(
+        of_file(&c, b).unwrap()[0].kind.as_deref(),
+        Some(bring_core::api::TAG_KIND_TRASH)
+    );
     assert!(tags(&c, x).is_empty());
     // What comes into it later is in the Trash too.
     let n = add(&c, "Old/new.jpg");
     assert_eq!(tags(&c, n), [trash]);
     assert!(list(&c).unwrap().is_empty(), "still not a tag to pick");
     // Two folders in the Trash: each counts its own files.
-    let o = add_rule(&mut c, bring_core::api::TRASH_TAG, true, &TagMatch { dir: "Other".into(), ..TagMatch::default() })
-        .unwrap();
-    let counts: Vec<(String, u64)> = rules(&c).unwrap().into_iter().map(|r| (r.matches.dir, r.files)).collect();
+    let o = add_rule(
+        &mut c,
+        bring_core::api::TRASH_TAG,
+        true,
+        &TagMatch {
+            dir: "Other".into(),
+            ..TagMatch::default()
+        },
+    )
+    .unwrap();
+    let counts: Vec<(String, u64)> = rules(&c)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.matches.dir, r.files))
+        .collect();
     assert_eq!(counts, [("Old".to_string(), 3), ("Other".to_string(), 1)]);
     delete_rule(&mut c, o.rule.unwrap()).unwrap();
     // Restoring the folder brings all of it back.
@@ -320,7 +409,10 @@ fn settings_default_on_and_switch() {
     assert!(s.show_tags && s.show_trash);
     let s = store::set_settings(
         &c,
-        &bring_core::api::RingSettingsUpdate { show_tags: Some(false), show_trash: None },
+        &bring_core::api::RingSettingsUpdate {
+            show_tags: Some(false),
+            show_trash: None,
+        },
     )
     .unwrap();
     assert!(!s.show_tags && s.show_trash);
@@ -352,9 +444,11 @@ fn migration_makes_an_old_trash_tag_the_trash() {
     .unwrap();
     db::migrate(&mut c, Role::Ring).unwrap();
     let (n, name, kind): (i64, String, String) = c
-        .query_row("SELECT count(*), max(name), max(kind) FROM tags WHERE kind = 'trash'", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .query_row(
+            "SELECT count(*), max(name), max(kind) FROM tags WHERE kind = 'trash'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .unwrap();
     assert_eq!((n, name.as_str(), kind.as_str()), (1, "Trash", "trash"));
     assert_eq!(of_file(&c, 1).unwrap()[0].kind.as_deref(), Some("trash"));

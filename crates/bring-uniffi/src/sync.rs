@@ -564,7 +564,12 @@ pub(crate) fn xattr_source(path: &Path) -> Option<String> {
         // SAFETY: both strings are NUL-terminated and `buf` is writable for
         // its whole length.
         let n = unsafe {
-            libc::getxattr(c_path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+            libc::getxattr(
+                c_path.as_ptr(),
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
         };
         if n > 0 {
             buf.truncate(n as usize);
@@ -640,54 +645,77 @@ pub(crate) fn apply_index_entry(
         None => {
             c.execute(
                 "INSERT INTO entries (ring_id, ring_path, remote_file_id, size, mtime_ns, mime,
-                   blake3, thumb_blake3, state, source, added_at, description, title)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only', ?9, ?10, ?11, ?12)",
+                   blake3, thumb_blake3, state, source, added_at, description, title, text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only', ?9, ?10, ?11, ?12, ?13)",
                 params![
-                    ring_db_id, e.path, e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb,
-                    e.source, e.added_at, e.description, e.title
+                    ring_db_id,
+                    e.path,
+                    e.id,
+                    e.size,
+                    e.mtime_ns,
+                    e.mime,
+                    e.blake3,
+                    e.thumb,
+                    e.source,
+                    e.added_at,
+                    e.description,
+                    e.title,
+                    e.text
                 ],
             )?;
             set_entry_tags(c, c.last_insert_rowid(), &e.tags)?;
         }
-        Some(r) => match r.state {
-            FileState::RemoteOnly => {
-                c.execute(
+        Some(r) => {
+            match r.state {
+                FileState::RemoteOnly => {
+                    c.execute(
                     "UPDATE entries SET remote_file_id = ?1, size = ?2, mtime_ns = ?3, mime = ?4,
                        blake3 = ?5, thumb_blake3 = ?6, source = ?8,
-                       added_at = COALESCE(?9, added_at), description = ?10, title = ?11
+                       added_at = COALESCE(?9, added_at), description = ?10, title = ?11, text = ?12
                      WHERE id = ?7",
                     params![
                         e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb, r.id, e.source,
-                        e.added_at, e.description, e.title
+                        e.added_at, e.description, e.title, e.text
                     ],
                 )?;
-                set_entry_tags(c, r.id, &e.tags)?;
-            }
-            FileState::Synced if e.blake3.is_none() || e.blake3 == r.blake3 => {
-                c.execute(
-                    "UPDATE entries SET remote_file_id = ?1, mime = COALESCE(?2, mime),
+                    set_entry_tags(c, r.id, &e.tags)?;
+                }
+                FileState::Synced if e.blake3.is_none() || e.blake3 == r.blake3 => {
+                    c.execute(
+                        "UPDATE entries SET remote_file_id = ?1, mime = COALESCE(?2, mime),
                        thumb_blake3 = ?3, source = COALESCE(?5, source),
-                       added_at = COALESCE(?6, added_at), description = ?7, title = ?8
+                       added_at = COALESCE(?6, added_at), description = ?7, title = ?8, text = ?9
                      WHERE id = ?4",
-                    params![e.id, e.mime, e.thumb, r.id, e.source, e.added_at, e.description, e.title],
-                )?;
-                set_entry_tags(c, r.id, &e.tags)?;
-            }
-            // The desktop replaced the version we have: same as a Ring-side
-            // delete of our version (§5.1). Ours stays local, not re-uploaded.
-            FileState::Synced => {
-                c.execute(
-                    "UPDATE entries SET state = 'local-only', suppressed = 1,
+                        params![
+                            e.id,
+                            e.mime,
+                            e.thumb,
+                            r.id,
+                            e.source,
+                            e.added_at,
+                            e.description,
+                            e.title,
+                            e.text
+                        ],
+                    )?;
+                    set_entry_tags(c, r.id, &e.tags)?;
+                }
+                // The desktop replaced the version we have: same as a Ring-side
+                // delete of our version (§5.1). Ours stays local, not re-uploaded.
+                FileState::Synced => {
+                    c.execute(
+                        "UPDATE entries SET state = 'local-only', suppressed = 1,
                        remote_file_id = NULL, thumb_blake3 = NULL
                      WHERE id = ?1",
-                    [r.id],
-                )?;
-                c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [r.id])?;
+                        [r.id],
+                    )?;
+                    c.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [r.id])?;
+                }
+                // A pending upload owns this path; its ACK resolves the clash
+                // (conflict name + cursor rewind).
+                FileState::LocalOnly => {}
             }
-            // A pending upload owns this path; its ACK resolves the clash
-            // (conflict name + cursor rewind).
-            FileState::LocalOnly => {}
-        },
+        }
     }
     Ok(news)
 }
@@ -725,7 +753,10 @@ impl Moon {
             })
             .collect();
         let reply: bring_core::api::FoldersReply = s
-            .json(s.put("/folders").json(&bring_core::api::FoldersReport { folders }))
+            .json(
+                s.put("/folders")
+                    .json(&bring_core::api::FoldersReport { folders }),
+            )
             .await?;
         store::set_ring_mounts(&mut self.db(), s.ring.id, &reply.libraries)?;
         Ok(reply.libraries)
@@ -792,7 +823,10 @@ impl Moon {
             .filter(|f| store::mount_overlap(&mounts, &f.local_dir, &f.ring_folder).is_none())
             .collect();
         let (report, found) = scan_with_patches(&mut self.db(), ring_db_id, &folders)?;
-        self.patches.lock().expect("patches lock").insert(ring_db_id, found);
+        self.patches
+            .lock()
+            .expect("patches lock")
+            .insert(ring_db_id, found);
         Ok(report)
     }
 

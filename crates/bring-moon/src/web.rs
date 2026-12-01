@@ -115,22 +115,37 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/rings/{ring}/rename", post(rename_ring))
         .route("/api/rings/{ring}/settings", post(ring_settings))
         .route("/api/rings/{ring}/overview", get(ring_overview))
-        .route("/api/rings/{ring}/ring-api/{*rest}", axum::routing::any(ring_api))
+        .route(
+            "/api/rings/{ring}/ring-api/{*rest}",
+            axum::routing::any(ring_api),
+        )
         .route("/api/rings/{ring}/device-name", post(rename_device))
         .route("/api/activity", get(activity))
         .route("/api/rings/{ring}/browse", get(files::browse))
         .route("/api/rings/{ring}/thumbs/{thumb}", get(files::thumb))
         .route("/api/rings/{ring}/files/by-ring-id", get(files::by_ring_id))
         .route("/api/rings/{ring}/files/{id}/thumb", get(files::file_thumb))
-        .route("/api/rings/{ring}/files/{id}/preview", get(files::file_preview))
+        .route(
+            "/api/rings/{ring}/files/{id}/preview",
+            get(files::file_preview),
+        )
         .route("/api/rings/{ring}/files/{id}/zoom", post(files::zoom_open))
-        .route("/api/rings/{ring}/files/{id}/zoom/{level}/{x}/{y}", get(files::zoom_tile))
+        .route(
+            "/api/rings/{ring}/files/{id}/zoom/{level}/{x}/{y}",
+            get(files::zoom_tile),
+        )
         .route("/api/rings/{ring}/zoom", delete(files::zoom_close))
         .route("/api/rings/{ring}/libraries", get(files::libraries))
         .route("/api/rings/{ring}/tags", get(tags::list))
         .route("/api/rings/{ring}/tags/rules", get(tags::rules))
-        .route("/api/rings/{ring}/trash/folders", get(tags::trashed_folders))
-        .route("/api/rings/{ring}/tags/rules/{id}", delete(tags::delete_rule))
+        .route(
+            "/api/rings/{ring}/trash/folders",
+            get(tags::trashed_folders),
+        )
+        .route(
+            "/api/rings/{ring}/tags/rules/{id}",
+            delete(tags::delete_rule),
+        )
         .route(
             "/api/rings/{ring}/tags/files",
             post(tags::files).layer(axum::extract::DefaultBodyLimit::max(16 << 20)),
@@ -251,7 +266,8 @@ async fn guard(State(web): State<Arc<Web>>, req: Request, next: Next) -> Respons
         || cookie(headers, COOKIE).is_some_and(|t| web.token_ok(t));
     let path = req.uri().path().to_owned();
     if path == "/api/status" && cookie(headers, COOKIE).is_some_and(|t| web.token_ok(t)) {
-        web.page_seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        web.page_seen
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let method = req.method().clone();
     let started = std::time::Instant::now();
@@ -430,10 +446,18 @@ impl From<MoonError> for ApiError {
     fn from(e: MoonError) -> Self {
         let status = match &e {
             // "No such thing" and "busy, try again" reach the page as such.
-            MoonError::Server { status: 404, detail, .. } => {
+            MoonError::Server {
+                status: 404,
+                detail,
+                ..
+            } => {
                 return Self(StatusCode::NOT_FOUND, detail.clone());
             }
-            MoonError::Server { status: 503, detail, .. } => {
+            MoonError::Server {
+                status: 503,
+                detail,
+                ..
+            } => {
                 return Self(StatusCode::SERVICE_UNAVAILABLE, detail.clone());
             }
             MoonError::NotPaired => StatusCode::CONFLICT,

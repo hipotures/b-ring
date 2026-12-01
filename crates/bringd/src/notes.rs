@@ -74,10 +74,19 @@ pub fn apply(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let refuse = |c: &Connection, path: &str, e: NoteError| -> Result<MetaPatchResponse, NoteError> {
-        record(c, Some(file_id), path, device, producer, fields, &e.to_string())?;
-        Err(e)
-    };
+    let refuse =
+        |c: &Connection, path: &str, e: NoteError| -> Result<MetaPatchResponse, NoteError> {
+            record(
+                c,
+                Some(file_id),
+                path,
+                device,
+                producer,
+                fields,
+                &e.to_string(),
+            )?;
+            Err(e)
+        };
     let Some((path, deleted, origin)) = row else {
         return refuse(c, "", NoteError::NotFound);
     };
@@ -109,15 +118,28 @@ pub fn apply(
     }
     if applied > 0 {
         let seq = db::next_seq(&tx)?;
-        tx.execute("UPDATE files SET seq = ?1 WHERE id = ?2", params![seq, file_id])?;
+        tx.execute(
+            "UPDATE files SET seq = ?1 WHERE id = ?2",
+            params![seq, file_id],
+        )?;
     }
-    record(&tx, Some(file_id), &path, device, producer, fields, "applied")?;
+    record(
+        &tx,
+        Some(file_id),
+        &path,
+        device,
+        producer,
+        fields,
+        "applied",
+    )?;
     tx.commit()?;
 
     // Keywords become tags (each its own batch, which bumps the seq again).
     let mut tagged = 0;
     for f in fields.iter().filter(|f| f.name == "subject") {
-        let Some(tag) = f.value.as_deref() else { continue };
+        let Some(tag) = f.value.as_deref() else {
+            continue;
+        };
         match tags::apply(c, tag, true, &[file_id]) {
             Ok(r) => tagged += r.changed as u32,
             Err(e) => warn!(file_id, tag, error = %e, "patch subject is not a tag"),
@@ -127,9 +149,67 @@ pub fn apply(
     Ok(MetaPatchResponse { applied, tagged })
 }
 
+/// The note of a file's text that its search finds: what was dictated to a
+/// screenshot and the text read off its screen (both in its own XMP).
+pub const TEXT: &str = "text";
+/// XMP properties searched with the name (by local name).
+const SEARCHED_XMP: &[&str] = &["Dictation", "OcrText"];
+
+/// The searchable text of a picture's XMP properties.
+pub fn search_text(xmp: &[(String, String)]) -> Option<String> {
+    let parts: Vec<&str> = SEARCHED_XMP
+        .iter()
+        .filter_map(|want| {
+            xmp.iter()
+                .find(|(n, _)| n.rsplit(':').next() == Some(*want))
+                .map(|(_, v)| v.as_str())
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Keeps a file's searchable text; a change gives the file a new seq, so
+/// every Moon's index (and search) gets it.
+pub fn set_text(c: &Connection, file_id: i64, text: Option<&str>) -> Result<(), DbError> {
+    let old: Option<String> = c
+        .query_row(
+            "SELECT value FROM file_notes WHERE file_id = ?1 AND field = ?2",
+            params![file_id, TEXT],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if old.as_deref() == text {
+        return Ok(());
+    }
+    // One transaction: the seq is taken and used under the same write lock,
+    // so no Moon can see a later seq first and miss this one.
+    let tx = c.unchecked_transaction()?;
+    match text {
+        Some(v) => tx.execute(
+            "INSERT INTO file_notes (file_id, field, value, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (file_id, field) DO UPDATE SET value = excluded.value, at = excluded.at",
+            params![file_id, TEXT, v, now()],
+        )?,
+        None => tx.execute(
+            "DELETE FROM file_notes WHERE file_id = ?1 AND field = ?2",
+            params![file_id, TEXT],
+        )?,
+    };
+    let seq = db::next_seq(&tx)?;
+    tx.execute(
+        "UPDATE files SET seq = ?1 WHERE id = ?2",
+        params![seq, file_id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// A file's notes (`description`, `title`), for its details.
 pub fn of_file(c: &Connection, file_id: i64) -> Result<Vec<(String, String)>, DbError> {
-    let mut st = c.prepare("SELECT field, value FROM file_notes WHERE file_id = ?1 ORDER BY field")?;
+    let mut st = c.prepare(
+        "SELECT field, value FROM file_notes WHERE file_id = ?1 AND field IN ('description', 'title')
+         ORDER BY field",
+    )?;
     let rows = st
         .query_map([file_id], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
@@ -148,8 +228,10 @@ pub fn sweep(root: &Path, db: &Db) -> usize {
                AND lower(path) LIKE '%.xmp'",
         );
         match st.and_then(|mut st| {
-            st.query_map([patch::MAX_PATCH_BYTES as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()
+            st.query_map([patch::MAX_PATCH_BYTES as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()
         }) {
             Ok(v) => v,
             Err(e) => {
@@ -161,13 +243,21 @@ pub fn sweep(root: &Path, db: &Db) -> usize {
     let mut done = 0;
     for (id, path, origin) in found {
         let disk = root.join(&path);
-        let Ok(bytes) = std::fs::read(&disk) else { continue };
-        let Ok(Some(p)) = patch::parse(&bytes) else { continue };
+        let Ok(bytes) = std::fs::read(&disk) else {
+            continue;
+        };
+        let Ok(Some(p)) = patch::parse(&bytes) else {
+            continue;
+        };
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
         if !p.matches_file_name(name) {
             continue;
         }
-        let target = if dir.is_empty() { p.target.clone() } else { format!("{dir}/{}", p.target) };
+        let target = if dir.is_empty() {
+            p.target.clone()
+        } else {
+            format!("{dir}/{}", p.target)
+        };
         let mut c = db.lock();
         let target_id: Option<i64> = c
             .query_row(
@@ -185,8 +275,11 @@ pub fn sweep(root: &Path, db: &Db) -> usize {
         // The patch is spent: off the disk and out of the index.
         if std::fs::remove_file(&disk).is_ok() {
             let tomb = db::next_seq(&c).and_then(|seq| {
-                c.execute("UPDATE files SET deleted = 1, seq = ?1 WHERE id = ?2", params![seq, id])
-                    .map_err(DbError::from)
+                c.execute(
+                    "UPDATE files SET deleted = 1, seq = ?1 WHERE id = ?2",
+                    params![seq, id],
+                )
+                .map_err(DbError::from)
             });
             if let Err(e) = tomb {
                 warn!(%path, error = %e, "patch sweep: cannot drop the patch from the index");

@@ -59,7 +59,11 @@ pub struct PatchReport {
 }
 
 /// Reads `path` if it may be a patch. `Ok(None)`: an ordinary file.
-pub(crate) fn read(path: &Path, file_name: &str, size: u64) -> Result<Option<MetaPatch>, PatchError> {
+pub(crate) fn read(
+    path: &Path,
+    file_name: &str,
+    size: u64,
+) -> Result<Option<MetaPatch>, PatchError> {
     if !patch::is_patch_name(file_name) || size > patch::MAX_PATCH_BYTES {
         return Ok(None);
     }
@@ -157,9 +161,11 @@ impl Moon {
                         Ok(_) => report.waiting += 1,
                         // Turned down for good (an old Ring without the
                         // call answers without a code: keep waiting).
-                        Err(MoonError::Server { status: 400 | 403 | 404, code, .. })
-                            if !code.is_empty() =>
-                        {
+                        Err(MoonError::Server {
+                            status: 400 | 403 | 404,
+                            code,
+                            ..
+                        }) if !code.is_empty() => {
                             if remove_if_unchanged(&p) {
                                 report.rejected += 1;
                             }

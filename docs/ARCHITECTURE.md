@@ -248,6 +248,17 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
   MakerNote and binary blobs over 64 bytes are left out. An audio file's
   cover (ID3 `APIC`, MP4 `covr`: an attached-picture stream) becomes its
   thumbnail.
+- **XMP inside pictures** (JPEG `APP1` `http://ns.adobe.com/xap/1.0/`, PNG
+  uncompressed `iTXt` `XML:com.adobe.xmp`, WebP `XMP ` chunk): every property
+  of every namespace as `prefix:Name` (language alternative: `x-default`;
+  lists joined with `, `). Never part of a schema (optional properties would
+  split one); `GET /files/{id}/meta` returns them as `xmp`, read live, and
+  Details show them (Subdicta's under readable names: `Dictation` → Note,
+  first). Values are cut at 400 chars, `OcrText` at 4000, `Dictation` at
+  20 000. `Dictation` and `OcrText` are searched: the meta job keeps them as
+  the `text` note in `file_notes` (a change gives the file a new seq), the
+  index sends it as `text`, Moons put it into `entries_fts`. Pictures read
+  before this are read once more (`m.kv` `xmp_read`).
 - **Schemas** (in `ring.db`: `meta_schemas`, `meta_schema_sigs`,
   `meta_schema_fields`): a file's schema is the *set of its field names*,
   all of them, never values; no name is an exception. Only the very same set

@@ -89,7 +89,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/meta/schemas", get(jobs::schemas))
         .route(
             "/api/v1/meta/schemas/{id}",
-            axum::routing::put(jobs::decide).patch(jobs::label).delete(jobs::forget),
+            axum::routing::put(jobs::decide)
+                .patch(jobs::label)
+                .delete(jobs::forget),
         )
         .route("/api/v1/meta/schemas/{id}/merge", post(jobs::merge))
         .route("/api/v1/meta/schemas/{id}/seen", post(jobs::seen))

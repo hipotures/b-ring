@@ -33,12 +33,17 @@ async fn jobs_are_listed_set_and_files_show_their_metadata() {
             .is_some_and(|r| r.blake3.is_some())
     })
     .await;
-    let id = store::file_by_path(&t.ring.db.lock(), &path).unwrap().unwrap().id;
+    let id = store::file_by_path(&t.ring.db.lock(), &path)
+        .unwrap()
+        .unwrap()
+        .id;
 
     // The picture has no Exif: its metadata job finds nothing, and says so.
     let mut fm: Value = Value::Null;
     for _ in 0..200 {
-        let (st, v) = t.get_json::<Value>(&format!("/api/v1/files/{id}/meta")).await;
+        let (st, v) = t
+            .get_json::<Value>(&format!("/api/v1/files/{id}/meta"))
+            .await;
         assert_eq!(st, StatusCode::OK);
         fm = v;
         if fm["indexed"]["status"] == "none" {
@@ -52,7 +57,12 @@ async fn jobs_are_listed_set_and_files_show_their_metadata() {
 
     let (st, jobs) = t.get_json::<Value>("/api/v1/jobs").await;
     assert_eq!(st, StatusCode::OK);
-    let ids: Vec<&str> = jobs["jobs"].as_array().unwrap().iter().map(|j| j["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = jobs["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["hash", "meta-image", "meta-video", "meta-audio"]);
     assert_eq!(jobs["slots"], 1);
     assert_eq!(jobs["new_schemas"], 0);
@@ -75,24 +85,38 @@ async fn jobs_are_listed_set_and_files_show_their_metadata() {
     assert_eq!((st, errs), (StatusCode::OK, json!([])));
     let (st, _) = t.get_json::<Value>("/api/v1/jobs/nope/errors").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let (st, r) = t.post_json::<Value>("/api/v1/jobs/hash/retry", &json!({})).await;
+    let (st, r) = t
+        .post_json::<Value>("/api/v1/jobs/hash/retry", &json!({}))
+        .await;
     assert_eq!((st, &r["retried"]), (StatusCode::OK, &json!(0)));
 
     let (st, s) = t.get_json::<Value>("/api/v1/meta/schemas").await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(s["schemas"], json!([]));
-    assert!(s["targets"].as_array().unwrap().iter().any(|t| t["id"] == "taken_at"));
+    assert!(
+        s["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == "taken_at")
+    );
     let (st, _, _) = t
         .call(
-            Request::put("/api/v1/meta/schemas/77").header(header::CONTENT_TYPE, "application/json"),
+            Request::put("/api/v1/meta/schemas/77")
+                .header(header::CONTENT_TYPE, "application/json"),
             json!({"fields": []}).to_string(),
         )
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     let (st, _, _) = t
-        .call(Request::post("/api/v1/jobs/meta-image/rebuild"), Body::empty())
+        .call(
+            Request::post("/api/v1/jobs/meta-image/rebuild"),
+            Body::empty(),
+        )
         .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    let (st, _, _) = t.call(Request::post("/api/v1/jobs/hash/rebuild"), Body::empty()).await;
+    let (st, _, _) = t
+        .call(Request::post("/api/v1/jobs/hash/rebuild"), Body::empty())
+        .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }

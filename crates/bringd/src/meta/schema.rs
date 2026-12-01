@@ -46,11 +46,17 @@ pub fn signature<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeSet<Strin
 }
 
 pub fn sig_text(sig: &BTreeSet<String>) -> String {
-    sig.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
+    sig.iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn sig_parse(text: &str) -> BTreeSet<String> {
-    text.split('\n').filter(|s| !s.is_empty()).map(str::to_owned).collect()
+    text.split('\n')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Shared names / all names.
@@ -161,7 +167,10 @@ fn datetime(s: &str) -> Option<String> {
 fn position(s: &str) -> Option<(f64, f64)> {
     let s = s.trim().trim_end_matches('/');
     let (lat, lon) = if let Some((a, b)) = s.split_once(',') {
-        (a.trim().parse().ok()?, b.trim().split(',').next()?.trim().parse().ok()?)
+        (
+            a.trim().parse().ok()?,
+            b.trim().split(',').next()?.trim().parse().ok()?,
+        )
     } else {
         // Signs start each number.
         let starts: Vec<usize> = s
@@ -173,7 +182,10 @@ fn position(s: &str) -> Option<(f64, f64)> {
             return None;
         }
         let end = starts.get(2).copied().unwrap_or(s.len());
-        (s[..starts[1]].parse().ok()?, s[starts[1]..end].parse().ok()?)
+        (
+            s[..starts[1]].parse().ok()?,
+            s[starts[1]..end].parse().ok()?,
+        )
     };
     let ok = (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon);
     ok.then_some((lat, lon))

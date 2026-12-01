@@ -219,9 +219,10 @@ pub fn set_device_slug(
                 "SELECT id, ring_path FROM entries
                  WHERE ring_id = ?1 AND ring_path >= ?2 AND ring_path < ?3",
             )?;
-            stmt.query_map(params![ring_db_id, old_prefix, format!("{old_slug}0")], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
+            stmt.query_map(
+                params![ring_db_id, old_prefix, format!("{old_slug}0")],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
             .collect::<Result<_, _>>()?
         };
         for (entry_id, rp) in entries {
@@ -474,8 +475,9 @@ pub fn ring_mounts(
     c: &Connection,
     ring_db_id: i64,
 ) -> Result<Vec<bring_core::api::LibraryMount>, MoonError> {
-    let mut stmt =
-        c.prepare("SELECT name, ring_path, root FROM ring_mounts WHERE ring_id = ?1 ORDER BY ring_path")?;
+    let mut stmt = c.prepare(
+        "SELECT name, ring_path, root FROM ring_mounts WHERE ring_id = ?1 ORDER BY ring_path",
+    )?;
     let rows = stmt.query_map([ring_db_id], |r| {
         Ok(bring_core::api::LibraryMount {
             name: r.get(0)?,
@@ -565,7 +567,10 @@ pub fn set_ring_settings(
 
 /// A Ring too old for the Trash (its index sends no settings).
 pub fn ring_without_trash(c: &Connection, ring_db_id: i64) -> Result<(), MoonError> {
-    c.execute("UPDATE rings SET show_trash = 0 WHERE id = ?1", [ring_db_id])?;
+    c.execute(
+        "UPDATE rings SET show_trash = 0 WHERE id = ?1",
+        [ring_db_id],
+    )?;
     Ok(())
 }
 
@@ -594,4 +599,3 @@ mod tests {
         );
     }
 }
-

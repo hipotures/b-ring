@@ -672,7 +672,8 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
             to,
             follow,
         } => {
-            let root = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let root =
+                std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let req = CtlRequest::LibraryAdd {
                 name,
                 root: root.to_string_lossy().into_owned(),
@@ -680,17 +681,25 @@ fn library(mut conn: Conn, socket: &std::path::Path, cmd: LibraryCmd) -> Result<
             };
             let libs = libraries_reply(&mut conn, &req)?;
             let l = &libs[0];
-            println!("Attached library `{}` ({}) at {}.", l.name, l.root, l.ring_path);
+            println!(
+                "Attached library `{}` ({}) at {}.",
+                l.name, l.root, l.ring_path
+            );
             if !follow {
-                println!("Indexing in the background; `bring library status {} --follow` shows it.", l.name);
+                println!(
+                    "Indexing in the background; `bring library status {} --follow` shows it.",
+                    l.name
+                );
                 return Ok(());
             }
             return follow_scan(socket, &l.name);
         }
         LibraryCmd::Status { name, follow } => (CtlRequest::Libraries, follow, name),
-        LibraryCmd::Rescan { name, follow } => {
-            (CtlRequest::LibraryRescan { name: name.clone() }, follow, Some(name))
-        }
+        LibraryCmd::Rescan { name, follow } => (
+            CtlRequest::LibraryRescan { name: name.clone() },
+            follow,
+            Some(name),
+        ),
         LibraryCmd::Detach { name } => {
             libraries_reply(&mut conn, &CtlRequest::LibraryRemove { name: name.clone() })?;
             println!(
@@ -821,7 +830,11 @@ fn follow_scan(socket: &std::path::Path, name: &str) -> Result<(), String> {
             let took = l.scan_finished_at.map_or(0, |f| f - started);
             match l.state.as_str() {
                 "done" => println!("Indexed `{}` in {}.", l.name, human_duration(took)),
-                state => println!("Indexing `{}` {state} after {}.", l.name, human_duration(took)),
+                state => println!(
+                    "Indexing `{}` {state} after {}.",
+                    l.name,
+                    human_duration(took)
+                ),
             }
             println!("  {}", scan_line(&l));
             if let Some(e) = &l.last_error {
@@ -837,7 +850,11 @@ fn follow_scan(socket: &std::path::Path, name: &str) -> Result<(), String> {
             };
         }
         let started = l.scan_started_at.unwrap_or(l.created_at);
-        let line = format!("{} · {}", human_duration(now_secs() - started), scan_line(&l));
+        let line = format!(
+            "{} · {}",
+            human_duration(now_secs() - started),
+            scan_line(&l)
+        );
         if tty {
             print!("\r\x1b[K{line}");
             std::io::Write::flush(&mut std::io::stdout()).ok();

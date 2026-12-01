@@ -176,7 +176,10 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
                         return Ok(None);
                     };
                     Ok(crate::library::on_device(c, &d.slug)?.map(|lib| {
-                        format!("library {lib:?} is attached in {}'s folder; detach it first", d.slug)
+                        format!(
+                            "library {lib:?} is attached in {}'s folder; detach it first",
+                            d.slug
+                        )
                     }))
                 })
                 .await;
@@ -272,9 +275,10 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
         CtlRequest::Tags => Ok(tag_reply(db.call(|c| crate::tags::list(c)).await, |tags| {
             CtlEvent::Tags { tags }
         })),
-        CtlRequest::TagRules => Ok(tag_reply(db.call(|c| crate::tags::rules(c)).await, |rules| {
-            CtlEvent::TagRules { rules }
-        })),
+        CtlRequest::TagRules => Ok(tag_reply(
+            db.call(|c| crate::tags::rules(c)).await,
+            |rules| CtlEvent::TagRules { rules },
+        )),
         CtlRequest::TagRule {
             tag,
             folder,
@@ -328,10 +332,7 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
     send(&mut w, &ev).await
 }
 
-fn tag_reply<T>(
-    r: Result<T, crate::tags::TagError>,
-    ok: impl FnOnce(T) -> CtlEvent,
-) -> CtlEvent {
+fn tag_reply<T>(r: Result<T, crate::tags::TagError>, ok: impl FnOnce(T) -> CtlEvent) -> CtlEvent {
     r.map_or_else(
         |e| CtlEvent::Error {
             message: e.to_string(),

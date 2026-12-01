@@ -781,6 +781,25 @@ const META_LABEL = {
   duration_ms: "Duration (ms)", codec: "Codec", fps: "FPS", bitrate: "Bitrate",
   description: "Description",
 };
+/* XMP properties inside a picture, by their local name (Subdicta's first). */
+const XMP_LABEL = {
+  Dictation: "Note", DictationLanguage: "Note language", SourceAppLabel: "App", SourceApp: "App package",
+  OcrText: "Text on screen", OcrEngine: "OCR engine", CapturedAt: "Captured", OriginalSize: "Original size",
+  Crop: "Crop", CropRect: "Crop area", ScrollFrames: "Screens", Format: "Format", Quality: "Quality",
+  Version: "Subdicta version", CreateDate: "Created", CreatorTool: "Creator tool",
+};
+const XMP_ORDER = ["Dictation", "SourceAppLabel"];
+const xmpLocal = (n) => n.slice(n.lastIndexOf(":") + 1);
+
+function xmpHtml(rows) {
+  if (!rows?.length) return "";
+  const rank = (r) => { const i = XMP_ORDER.indexOf(xmpLocal(r.name)); return i < 0 ? XMP_ORDER.length : i; };
+  const sorted = [...rows].sort((a, b) => rank(a) - rank(b));
+  const ocr = sorted.find((r) => xmpLocal(r.name) === "OcrText");
+  const row = (r) => `<dt>${esc(XMP_LABEL[xmpLocal(r.name)] || r.name)}</dt><dd class="bm-kv__text${xmpLocal(r.name) === "Dictation" ? " bm-note" : ""}"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`;
+  return `<dl class="bm-kv bm-kv--stack">${sorted.filter((r) => r !== ocr).map(row).join("")}</dl>
+    ${ocr ? `<details class="bm-meta-all"><summary class="tm-label">Text on screen</summary><p class="bm-note bm-meta-ocr"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(ocr.value)}</span></p></details>` : ""}`;
+}
 
 function metaHtml(m, ringId) {
   const notes = m.notes?.length ? `<dl class="bm-kv bm-kv--stack">${m.notes.map((r) => `<dt>${esc(META_LABEL[r.name] || r.name)}</dt><dd class="bm-kv__text bm-note"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>` : "";
@@ -3057,6 +3076,7 @@ function viewer(ringId, files, start, more) {
       ${debugOn() ? `<dt>On this computer</dt><dd class="tm-wrap-anywhere">${f.local_path ? copyable(tilde(f.local_path), f.local_path) : '<span class="tm-muted">no copy</span>'}</dd>
         ${media ? `<dt>Playback</dt><dd id="vw-playback">${playback && playback.id === f.id ? playbackText(playback) : "starting…"}</dd>` : ""}` : ""}
     </dl>
+    <div id="vw-xmp"></div>
     <label class="bm-switchrow bm-mt"><input type="checkbox" id="vw-adv" ${adv ? "checked" : ""}><span>Advanced</span></label>
     <div id="vw-advanced" ${adv ? "" : "hidden"}><dl class="bm-kv bm-kv--stack">
       <dt>On the Ring</dt><dd class="tm-wrap-anywhere">${copyable(f.ring_path)}</dd>
@@ -3125,6 +3145,8 @@ function viewer(ringId, files, start, more) {
     }
     if (files[i] !== f || !box.isConnected) return;
     box.innerHTML = metaHtml(m, ringId);
+    const xmp = $("#vw-xmp", d);
+    if (xmp) xmp.innerHTML = xmpHtml(m.xmp);
   }
   const copyBar = () => `<button type="button" class="tm-btn tm-btn--sm bm-copyall">${icon("copy", "tm-icon--sm")}<span>Copy details</span></button>`;
 

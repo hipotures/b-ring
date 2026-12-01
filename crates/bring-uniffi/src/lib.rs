@@ -698,7 +698,11 @@ impl Moon {
             // An older Ring has no Trash and would make "Trash" an ordinary tag.
             // send() inside the runtime: reqwest starts its timeout timer right away.
             let r = self.rt.block_on(async {
-                s.get("/settings").timeout(Duration::from_secs(30)).send().await.map(|r| r.status())
+                s.get("/settings")
+                    .timeout(Duration::from_secs(30))
+                    .send()
+                    .await
+                    .map(|r| r.status())
             });
             if matches!(r, Ok(reqwest::StatusCode::NOT_FOUND)) {
                 return Err(MoonError::invalid(
@@ -712,7 +716,11 @@ impl Moon {
             file_ids,
         };
         let r: bring_core::api::TagChangeResponse = self.rt.block_on(
-            s.json(s.post("/tags/files").json(&req).timeout(Duration::from_secs(300))),
+            s.json(
+                s.post("/tags/files")
+                    .json(&req)
+                    .timeout(Duration::from_secs(300)),
+            ),
         )?;
         {
             let mut db = self.db();
@@ -779,10 +787,12 @@ fn is_trash(tag: &str) -> bool {
     tag.eq_ignore_ascii_case(bring_core::api::TRASH_TAG)
 }
 
-const IN_TRASH: &str = "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash')";
+const IN_TRASH: &str =
+    "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'trash')";
 
 /// An entry `e` that is hidden.
-const IS_HIDDEN: &str = "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'hidden')";
+const IS_HIDDEN: &str =
+    "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind = 'hidden')";
 
 fn is_hidden(tag: &str) -> bool {
     tag.eq_ignore_ascii_case(bring_core::api::HIDDEN_TAG)
@@ -878,7 +888,12 @@ fn find_condition(
         cond.push("e.id IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".into());
         args.push(Value::Text(t.to_owned()));
     }
-    for t in q.without_tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+    for t in q
+        .without_tags
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+    {
         cond.push("e.id NOT IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".into());
         args.push(Value::Text(t.to_owned()));
     }
@@ -1009,9 +1024,10 @@ impl Moon {
             }
         }
         // An older Ring has no list of devices.
-        if let Ok(d) = self.rt.block_on(
-            s.json::<bring_core::api::RingDevicesResponse>(s.get("/devices").timeout(t)),
-        ) {
+        if let Ok(d) = self
+            .rt
+            .block_on(s.json::<bring_core::api::RingDevicesResponse>(s.get("/devices").timeout(t)))
+        {
             o.devices = d
                 .devices
                 .into_iter()
@@ -1253,7 +1269,6 @@ impl Moon {
         Ok(added)
     }
 
-
     pub fn add_watched_folder(
         &self,
         local_dir: String,
@@ -1369,7 +1384,10 @@ impl Moon {
                         )?;
                     }
                     if let Some(s) = sync::clean_source(source.as_deref()) {
-                        db.execute("UPDATE entries SET source = ?1 WHERE id = ?2", params![s, id])?;
+                        db.execute(
+                            "UPDATE entries SET source = ?1 WHERE id = ?2",
+                            params![s, id],
+                        )?;
                     }
                     id
                 }
@@ -1426,7 +1444,11 @@ impl Moon {
 
     /// Entries of `ring_id` by their file ids on the Ring, in the order asked
     /// (ids this Moon does not know are left out).
-    pub fn entries_by_ring_file_ids(&self, ring_id: String, ids: Vec<i64>) -> Result<Vec<Entry>, MoonError> {
+    pub fn entries_by_ring_file_ids(
+        &self,
+        ring_id: String,
+        ids: Vec<i64>,
+    ) -> Result<Vec<Entry>, MoonError> {
         let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
             return Ok(Vec::new());
         };
@@ -1434,7 +1456,10 @@ impl Moon {
         if list.is_empty() {
             return Ok(Vec::new());
         }
-        let mut found = self.query_entries(&format!("e.ring_id = ?1 AND e.remote_file_id IN ({list})"), &[&ring.id])?;
+        let mut found = self.query_entries(
+            &format!("e.ring_id = ?1 AND e.remote_file_id IN ({list})"),
+            &[&ring.id],
+        )?;
         let pos = |e: &Entry| ids.iter().position(|i| Some(*i) == e.remote_file_id);
         found.sort_by_key(pos);
         Ok(found)
@@ -1689,7 +1714,9 @@ impl Moon {
         )?;
         let hide = if let Some(kinds) = kinds_out(ring.show_trash, self.hides_hidden()) {
             // The folder's totals count the files in the Trash and the hidden ones too.
-            let out = format!("EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind IN ({kinds}))");
+            let out = format!(
+                "EXISTS (SELECT 1 FROM entry_tags x WHERE x.entry_id = e.id AND x.kind IN ({kinds}))"
+            );
             let left_out: i64 = self.db().query_row(
                 &format!(
                     "SELECT count(*) FROM entries e WHERE e.ring_id = ?1 AND e.dir = ?2
@@ -1816,7 +1843,11 @@ impl Moon {
 
     /// Until when hidden files show (unix ms); 0 when they are hidden.
     pub fn hidden_shown_until(&self) -> i64 {
-        if self.hides_hidden() { 0 } else { self.hidden_until.load(Ordering::Relaxed) }
+        if self.hides_hidden() {
+            0
+        } else {
+            self.hidden_until.load(Ordering::Relaxed)
+        }
     }
 
     /// How many files of `ring_id` are in its Trash.
@@ -1845,7 +1876,10 @@ impl Moon {
         show_trash: Option<bool>,
     ) -> Result<RingInfo, MoonError> {
         let s = self.session_for(&ring_id)?;
-        let upd = bring_core::api::RingSettingsUpdate { show_tags, show_trash };
+        let upd = bring_core::api::RingSettingsUpdate {
+            show_tags,
+            show_trash,
+        };
         let settings: bring_core::api::RingSettings =
             self.rt.block_on(s.json(s.put("/settings").json(&upd)))?;
         store::set_ring_settings(&self.db(), s.ring.id, &settings)?;
@@ -1898,7 +1932,11 @@ impl Moon {
         self.rt.block_on(async {
             let resp = s.send(req).await?;
             let text = resp.text().await?;
-            Ok(if text.trim().is_empty() { "null".to_owned() } else { text })
+            Ok(if text.trim().is_empty() {
+                "null".to_owned()
+            } else {
+                text
+            })
         })
     }
 
@@ -1916,12 +1954,15 @@ impl Moon {
                AND NOT (?3 AND {IS_HIDDEN})
              GROUP BY t.tag ORDER BY t.tag COLLATE NOCASE"
         ))?;
-        let rows = stmt.query_map(params![ring.id, ring.show_trash, self.hides_hidden()], |r| {
-            Ok(FacetCount {
-                value: r.get(0)?,
-                files: r.get::<_, i64>(1)?.max(0) as u64,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![ring.id, ring.show_trash, self.hides_hidden()],
+            |r| {
+                Ok(FacetCount {
+                    value: r.get(0)?,
+                    files: r.get::<_, i64>(1)?.max(0) as u64,
+                })
+            },
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1932,7 +1973,11 @@ impl Moon {
             return Ok(Vec::new());
         }
         let db = self.db();
-        let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let list = ids
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         let mut stmt = db.prepare(&format!(
             "SELECT tag, count(DISTINCT entry_id) FROM entry_tags
              WHERE entry_id IN ({list}) AND (kind IS NULL OR (kind = 'hidden' AND NOT ?1))
@@ -1991,8 +2036,7 @@ impl Moon {
                     .or_else(|e| match e {
                         rusqlite::Error::QueryReturnedNoRows => Ok(None),
                         e => Err(e),
-                    })?
-                {
+                    })? {
                     Some(Some(f)) => file_ids.push(f),
                     Some(None) => local += 1,
                     None => {}
@@ -2028,7 +2072,9 @@ impl Moon {
         let (cond, args) = find_condition(&ring, &q, true, true, self.hides_hidden());
         let (file_ids, local) = {
             let db = self.db();
-            let mut stmt = db.prepare(&format!("SELECT e.remote_file_id FROM entries e WHERE {cond}"))?;
+            let mut stmt = db.prepare(&format!(
+                "SELECT e.remote_file_id FROM entries e WHERE {cond}"
+            ))?;
             let mut ids = Vec::new();
             let mut local = 0u64;
             for f in stmt.query_map(sql_refs(&args).as_slice(), |r| r.get::<_, Option<i64>>(0))? {
@@ -2077,7 +2123,9 @@ impl Moon {
         }
         let name = q.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
         if name.is_some_and(|n| n.split_whitespace().count() > 1) {
-            return Err(MoonError::invalid("a rule can look for one word of the name"));
+            return Err(MoonError::invalid(
+                "a rule can look for one word of the name",
+            ));
         }
         let req = bring_core::api::TagRuleRequest {
             tag,
@@ -2164,8 +2212,9 @@ impl Moon {
     pub fn delete_tag_for(&self, ring_id: String, tag: String) -> Result<TagChange, MoonError> {
         let s = self.session_for(&ring_id)?;
         let req = bring_core::api::TagDeleteRequest { tag };
-        let r: bring_core::api::TagChangeResponse =
-            self.rt.block_on(s.json(s.post("/tags/delete").json(&req)))?;
+        let r: bring_core::api::TagChangeResponse = self
+            .rt
+            .block_on(s.json(s.post("/tags/delete").json(&req)))?;
         self.after_tag_change(&s);
         Ok(TagChange::from_api(r, 0))
     }
@@ -2270,7 +2319,10 @@ impl Moon {
     pub fn zoom_open_for(&self, ring_id: String, file_id: i64) -> Result<String, MoonError> {
         let s = self.session_for(&ring_id)?;
         self.rt.block_on(async {
-            Ok(s.send(s.post(&format!("/files/{file_id}/zoom"))).await?.text().await?)
+            Ok(s.send(s.post(&format!("/files/{file_id}/zoom")))
+                .await?
+                .text()
+                .await?)
         })
     }
 
@@ -2285,11 +2337,13 @@ impl Moon {
     ) -> Result<Vec<u8>, MoonError> {
         let s = self.session_for(&ring_id)?;
         self.rt.block_on(async {
-            Ok(s.send(s.get(&format!("/files/{file_id}/zoom/{level}/{x}/{y}")))
-                .await?
-                .bytes()
-                .await?
-                .to_vec())
+            Ok(
+                s.send(s.get(&format!("/files/{file_id}/zoom/{level}/{x}/{y}")))
+                    .await?
+                    .bytes()
+                    .await?
+                    .to_vec(),
+            )
         })
     }
 
@@ -2686,24 +2740,49 @@ mod browse_tests {
             limit: 50,
         };
         let names = |r: FoundFiles| r.files.into_iter().map(|e| e.ring_path).collect::<Vec<_>>();
-        assert_eq!(names(m.find_files_for(rid.clone(), q(&["BEACH"], &[])).unwrap()), ["T/a.jpg", "T/b.jpg"]);
-        assert_eq!(names(m.find_files_for(rid.clone(), q(&["beach", "people/anna"], &[])).unwrap()), ["T/a.jpg"]);
-        assert_eq!(names(m.find_files_for(rid.clone(), q(&[], &["beach"])).unwrap()), ["T/c.jpg"]);
+        assert_eq!(
+            names(m.find_files_for(rid.clone(), q(&["BEACH"], &[])).unwrap()),
+            ["T/a.jpg", "T/b.jpg"]
+        );
+        assert_eq!(
+            names(
+                m.find_files_for(rid.clone(), q(&["beach", "people/anna"], &[]))
+                    .unwrap()
+            ),
+            ["T/a.jpg"]
+        );
+        assert_eq!(
+            names(m.find_files_for(rid.clone(), q(&[], &["beach"])).unwrap()),
+            ["T/c.jpg"]
+        );
         let all = m.find_files_for(rid.clone(), q(&[], &[])).unwrap();
         assert_eq!(
-            all.tags.iter().map(|c| (c.value.as_str(), c.files)).collect::<Vec<_>>(),
+            all.tags
+                .iter()
+                .map(|c| (c.value.as_str(), c.files))
+                .collect::<Vec<_>>(),
             [("beach", 2), ("people/Anna", 2)]
         );
         assert_eq!(
             all.files[0].tags,
             [
-                EntryTag { name: "beach".into(), via: TagVia::User },
-                EntryTag { name: "people/Anna".into(), via: TagVia::Folder },
+                EntryTag {
+                    name: "beach".into(),
+                    via: TagVia::User
+                },
+                EntryTag {
+                    name: "people/Anna".into(),
+                    via: TagVia::Folder
+                },
             ]
         );
         assert_eq!(m.tags_for(rid.clone()).unwrap().len(), 2);
         let of = |m: &Moon, ids: Vec<i64>| {
-            m.tags_of_entries(ids).unwrap().into_iter().map(|c| (c.value, c.files)).collect::<Vec<_>>()
+            m.tags_of_entries(ids)
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.value, c.files))
+                .collect::<Vec<_>>()
         };
         assert_eq!(
             of(&m, all.files.iter().map(|e| e.id).collect()),
@@ -2717,9 +2796,18 @@ mod browse_tests {
                 [],
             )
             .unwrap();
-        assert_eq!(names(m.find_files_for(rid.clone(), q(&[], &[])).unwrap()), ["T/a.jpg", "T/c.jpg"]);
+        assert_eq!(
+            names(m.find_files_for(rid.clone(), q(&[], &[])).unwrap()),
+            ["T/a.jpg", "T/c.jpg"]
+        );
         let trash = m
-            .find_files_for(rid.clone(), FileQuery { trash: true, ..q(&[], &[]) })
+            .find_files_for(
+                rid.clone(),
+                FileQuery {
+                    trash: true,
+                    ..q(&[], &[])
+                },
+            )
             .unwrap();
         assert_eq!(names(trash.clone()), ["T/b.jpg"]);
         assert!(trash.files[0].trashed);
@@ -2727,7 +2815,14 @@ mod browse_tests {
         assert_eq!(m.trash_count_for(rid.clone()).unwrap(), 1);
         let page = m.files_for(rid.clone(), "T".into(), None, 0, 50).unwrap();
         assert_eq!((page.files.len(), page.total_files), (2, 2));
-        assert_eq!(m.tags_for(rid.clone()).unwrap().iter().map(|t| t.files).sum::<u64>(), 3);
+        assert_eq!(
+            m.tags_for(rid.clone())
+                .unwrap()
+                .iter()
+                .map(|t| t.files)
+                .sum::<u64>(),
+            3
+        );
         // Folder totals and state counts leave it out too.
         let in_t = |m: &Moon| {
             let f = m.folders_for(rid.clone(), String::new(), None).unwrap();
@@ -2736,35 +2831,78 @@ mod browse_tests {
         };
         assert_eq!(in_t(&m), (2, 2));
         // A Ring without a Trash shows them where they are.
-        m.db().execute("UPDATE rings SET show_trash = 0", []).unwrap();
-        assert_eq!(m.find_files_for(rid.clone(), q(&[], &[])).unwrap().files.len(), 3);
+        m.db()
+            .execute("UPDATE rings SET show_trash = 0", [])
+            .unwrap();
+        assert_eq!(
+            m.find_files_for(rid.clone(), q(&[], &[]))
+                .unwrap()
+                .files
+                .len(),
+            3
+        );
         assert_eq!(in_t(&m), (3, 3));
         // A file a folder in the Trash holds is out of folders, but listed as its folder.
-        m.db().execute("UPDATE rings SET show_trash = 1", []).unwrap();
+        m.db()
+            .execute("UPDATE rings SET show_trash = 1", [])
+            .unwrap();
         m.db()
             .execute(
                 "INSERT INTO entry_tags (entry_id, tag, via, kind) VALUES (32, 'Trash', 'folder', 'trash')",
                 [],
             )
             .unwrap();
-        assert_eq!(names(m.find_files_for(rid.clone(), q(&[], &[])).unwrap()), ["T/a.jpg"]);
-        let trash = m.find_files_for(rid.clone(), FileQuery { trash: true, ..q(&[], &[]) }).unwrap();
+        assert_eq!(
+            names(m.find_files_for(rid.clone(), q(&[], &[])).unwrap()),
+            ["T/a.jpg"]
+        );
+        let trash = m
+            .find_files_for(
+                rid.clone(),
+                FileQuery {
+                    trash: true,
+                    ..q(&[], &[])
+                },
+            )
+            .unwrap();
         assert_eq!(names(trash), ["T/b.jpg"]);
         assert_eq!(in_t(&m), (1, 1));
         // A hidden file is out of everything until hidden files show for a while.
-        let a_id: i64 = m.db().query_row("SELECT id FROM entries WHERE ring_path = 'T/a.jpg'", [], |r| r.get(0)).unwrap();
+        let a_id: i64 = m
+            .db()
+            .query_row(
+                "SELECT id FROM entries WHERE ring_path = 'T/a.jpg'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         m.db()
             .execute("INSERT INTO entry_tags (entry_id, tag, via, kind) VALUES (?1, 'Hidden', 'user', 'hidden')", [a_id])
             .unwrap();
-        assert!(m.find_files_for(rid.clone(), q(&[], &[])).unwrap().files.is_empty());
+        assert!(
+            m.find_files_for(rid.clone(), q(&[], &[]))
+                .unwrap()
+                .files
+                .is_empty()
+        );
         assert_eq!(in_t(&m), (0, 0));
-        assert!(m.tags_for(rid.clone()).unwrap().iter().all(|t| t.value != "Hidden"));
+        assert!(
+            m.tags_for(rid.clone())
+                .unwrap()
+                .iter()
+                .all(|t| t.value != "Hidden")
+        );
         assert!(of(&m, vec![a_id]).iter().all(|t| t.0 != "Hidden"));
         m.set_hidden_shown_until(now_ms() + 60_000);
         let shown = m.find_files_for(rid.clone(), q(&[], &[])).unwrap();
         assert_eq!(names(shown.clone()), ["T/a.jpg"]);
         assert!(shown.files[0].tags.iter().any(|t| t.name == "Hidden"));
-        assert!(m.tags_for(rid.clone()).unwrap().iter().any(|t| t.value == "Hidden"));
+        assert!(
+            m.tags_for(rid.clone())
+                .unwrap()
+                .iter()
+                .any(|t| t.value == "Hidden")
+        );
         assert!(of(&m, vec![a_id]).iter().any(|t| t.0 == "Hidden"));
         assert_eq!(in_t(&m), (1, 1));
         m.set_hidden_shown_until(now_ms() - 1);

@@ -368,7 +368,12 @@ impl Schemas {
         })
     }
 
-    fn create(&self, kind: Kind, sig: &BTreeSet<String>, fields: &[(String, String)]) -> Result<i64, DbError> {
+    fn create(
+        &self,
+        kind: Kind,
+        sig: &BTreeSet<String>,
+        fields: &[(String, String)],
+    ) -> Result<i64, DbError> {
         let mut c = self.db.lock();
         let tx = c.transaction()?;
         tx.execute(
@@ -388,7 +393,12 @@ impl Schemas {
             )?;
         }
         tx.commit()?;
-        info!(kind = kind.as_str(), id, fields = fields.len(), "new metadata schema");
+        info!(
+            kind = kind.as_str(),
+            id,
+            fields = fields.len(),
+            "new metadata schema"
+        );
         Ok(id)
     }
 }
@@ -398,10 +408,16 @@ fn auto_name(kind: Kind, fields: &[(String, String)]) -> Option<String> {
     let get = |names: &[&str]| {
         fields.iter().find_map(|(n, v)| {
             let bare = n.to_ascii_lowercase();
-            names.contains(&bare.as_str()).then(|| v.trim_matches('"').trim().to_owned())
+            names
+                .contains(&bare.as_str())
+                .then(|| v.trim_matches('"').trim().to_owned())
         })
     };
-    let make = get(&["make", "com.apple.quicktime.make", "com.android.manufacturer"]);
+    let make = get(&[
+        "make",
+        "com.apple.quicktime.make",
+        "com.android.manufacturer",
+    ]);
     let model = get(&["model", "com.apple.quicktime.model", "com.android.model"]);
     let name = match (make, model) {
         (Some(a), Some(b)) if b.to_lowercase().starts_with(&a.to_lowercase()) => b,
@@ -521,6 +537,20 @@ impl MetaJob {
     ) -> Result<Self, DbError> {
         let file = dir.join(format!("{}.db", kind.as_str()));
         let conn = connect(ring_db, &file)?;
+        if kind == Kind::Image {
+            // Pictures read before XMP was read: once more, for their XMP.
+            let done: Option<i64> = conn
+                .query_row("SELECT value FROM m.kv WHERE key = 'xmp_read'", [], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if done.is_none() {
+                conn.execute_batch(
+                    "UPDATE m.items SET status = 'pending', error = NULL WHERE status != 'pending';
+                     INSERT INTO m.kv (key, value) VALUES ('xmp_read', 1);",
+                )?;
+            }
+        }
         Ok(Self {
             kind,
             root,
@@ -552,7 +582,9 @@ impl MetaJob {
     /// pending items, rows deleted lose theirs. Returns rows looked at.
     fn feed(&self, c: &mut Connection) -> Result<usize, DbError> {
         let high: i64 = c
-            .query_row("SELECT value FROM m.kv WHERE key = 'high_seq'", [], |r| r.get(0))
+            .query_row("SELECT value FROM m.kv WHERE key = 'high_seq'", [], |r| {
+                r.get(0)
+            })
             .optional()?
             .unwrap_or(0);
         let rows: Vec<(i64, i64, bool, Option<String>, i64, i64)> = c
@@ -561,7 +593,14 @@ impl MetaJob {
                  WHERE seq > ?1 ORDER BY seq LIMIT ?2",
             )?
             .query_map(params![high, FEED_BATCH], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
         let Some(last) = rows.last().map(|r| r.1) else {
@@ -698,6 +737,13 @@ impl MetaJob {
             ));
         }
         let read = self.read(&fs_path)?;
+        if self.kind == Kind::Image {
+            let text = read
+                .as_ref()
+                .map(|ex| crate::notes::search_text(&ex.xmp))
+                .unwrap_or_default();
+            crate::notes::set_text(&self.conn(), id, text.as_deref()).map_err(retry)?;
+        }
         let outcome = match read {
             None => Outcome::Values {
                 status: "none",
@@ -718,7 +764,10 @@ impl MetaJob {
             }
             Some(ex) => {
                 self.cover(&row, before, &ex.props, &fs_path);
-                let class = self.schemas.classify(self.kind, &ex.fields).map_err(retry)?;
+                let class = self
+                    .schemas
+                    .classify(self.kind, &ex.fields)
+                    .map_err(retry)?;
                 if class.active {
                     let (cols, extras) = Columns::from(&class.targets, &ex);
                     Outcome::Values {
@@ -827,7 +876,10 @@ impl MetaJob {
              WHERE schema_id IS NOT NULL GROUP BY schema_id",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, (r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)))
+            Ok((
+                r.get::<_, i64>(0)?,
+                (r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64),
+            ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -843,7 +895,9 @@ impl MetaJob {
              GROUP BY d ORDER BY d"
         ))?;
         let days = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let undated: i64 = c.query_row(
             &format!(
@@ -1021,7 +1075,8 @@ impl Job for MetaJob {
         let mut counts = Counts::default();
         let res: Result<(), rusqlite::Error> = (|| {
             let c = self.conn();
-            let mut stmt = c.prepare_cached("SELECT status, count(*) FROM m.items GROUP BY status")?;
+            let mut stmt =
+                c.prepare_cached("SELECT status, count(*) FROM m.items GROUP BY status")?;
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             for row in rows {
                 let (status, n) = row?;
@@ -1117,6 +1172,8 @@ pub struct FileMeta {
     /// Set by metadata patches (`description`, `title`), kept next to the
     /// file, not in it.
     pub notes: Vec<NamedValue>,
+    /// A picture's XMP properties (`prefix:Name`), read now.
+    pub xmp: Vec<NamedValue>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1292,7 +1349,10 @@ impl Meta {
 
     /// The jobs, to hand to the scheduler.
     pub fn jobs(&self) -> Vec<Arc<dyn Job>> {
-        self.jobs.iter().map(|j| j.clone() as Arc<dyn Job>).collect()
+        self.jobs
+            .iter()
+            .map(|j| j.clone() as Arc<dyn Job>)
+            .collect()
     }
 
     pub fn attach(&self, jobs: &Jobs) {
@@ -1306,7 +1366,10 @@ impl Meta {
     }
 
     fn job(&self, kind: Kind) -> &MetaJob {
-        self.jobs.iter().find(|j| j.kind == kind).expect("a job per kind")
+        self.jobs
+            .iter()
+            .find(|j| j.kind == kind)
+            .expect("a job per kind")
     }
 
     pub fn calendar(&self) -> Result<Calendar, DbError> {
@@ -1320,20 +1383,38 @@ impl Meta {
             }
             cal.undated[k] += undated;
         }
-        cal.days = by_day.into_iter().map(|(d, n)| (d, n[0], n[1], n[2])).collect();
+        cal.days = by_day
+            .into_iter()
+            .map(|(d, n)| (d, n[0], n[1], n[2]))
+            .collect();
         Ok(cal)
     }
 
     /// Ring file ids taken on `day`, of `kind` (all kinds if None), in the
     /// order taken; `limit` of them, after skipping `offset`.
-    pub fn taken_on(&self, day: &str, kind: Option<Kind>, offset: i64, limit: i64) -> Result<Vec<i64>, DbError> {
+    pub fn taken_on(
+        &self,
+        day: &str,
+        kind: Option<Kind>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<i64>, DbError> {
         let (offset, limit) = (offset.max(0), limit.max(0));
         let mut all = Vec::new();
-        for j in self.jobs.iter().filter(|j| kind.is_none_or(|k| j.kind == k)) {
+        for j in self
+            .jobs
+            .iter()
+            .filter(|j| kind.is_none_or(|k| j.kind == k))
+        {
             all.extend(j.taken_on(day, offset + limit)?);
         }
         all.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-        Ok(all.into_iter().skip(offset as usize).take(limit as usize).map(|(id, _)| id).collect())
+        Ok(all
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .map(|(id, _)| id)
+            .collect())
     }
 
     pub fn points(&self) -> Result<Points, DbError> {
@@ -1354,7 +1435,10 @@ impl Meta {
 
     /// The job with this scheduler id (`meta-image`, …).
     pub fn job_by_id(&self, id: &str) -> Option<&MetaJob> {
-        self.jobs.iter().map(|j| &**j).find(|j| j.kind.job_id() == id)
+        self.jobs
+            .iter()
+            .map(|j| &**j)
+            .find(|j| j.kind.job_id() == id)
     }
 
     /// Schemas waiting for a decision.
@@ -1380,11 +1464,23 @@ impl Meta {
              FROM meta_schemas s GROUP BY s.kind",
         )?;
         let rows = st.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
         })?;
         for row in rows {
             let (kind, all, fresh, fields) = row?;
-            out.insert(kind, SchemaCount { all: all as u64, new: fresh as u64, new_fields: fields as u64 });
+            out.insert(
+                kind,
+                SchemaCount {
+                    all: all as u64,
+                    new: fresh as u64,
+                    new_fields: fields as u64,
+                },
+            );
         }
         Ok(out)
     }
@@ -1477,11 +1573,19 @@ impl Meta {
                     // The best pair of sets of the two schemas.
                     let (shared, all) = mine
                         .iter()
-                        .flat_map(|a| theirs.iter().map(move |b| (a.intersection(b).count(), a.union(b).count())))
+                        .flat_map(|a| {
+                            theirs
+                                .iter()
+                                .map(move |b| (a.intersection(b).count(), a.union(b).count()))
+                        })
                         .max_by(|x, y| (x.0 * y.1).cmp(&(y.0 * x.1)))?;
                     Some((o, shared as u64, all as u64))
                 })
-                .max_by(|x, y| (x.1 * y.2).cmp(&(y.1 * x.2)).then(x.0.3.cmp(&y.0.3).reverse()))
+                .max_by(|x, y| {
+                    (x.1 * y.2)
+                        .cmp(&(y.1 * x.2))
+                        .then(x.0.3.cmp(&y.0.3).reverse())
+                })
                 .filter(|(_, shared, _)| *shared > 0)
                 .map(|(o, shared, all)| Closest {
                     id: o.0,
@@ -1494,26 +1598,29 @@ impl Meta {
         };
         let schemas = rows
             .iter()
-            .map(|(id, kind, name, state, created_at, decided_at, description, ignored)| {
-                let (id, name, state, created_at, decided_at) = (*id, name.clone(), state.clone(), *created_at, *decided_at);
-                let (files, waiting) = counts.get(&id).copied().unwrap_or_default();
-                SchemaView {
-                    id,
-                    kind: Kind::parse(kind).unwrap_or(Kind::Image),
-                    name,
-                    description: description.clone(),
-                    ignored: *ignored,
-                    state,
-                    created_at,
-                    decided_at,
-                    files,
-                    waiting,
-                    sets: sigs.get(&id).map_or(0, |s| s.len() as u64),
-                    closest: closest(id, kind),
-                    fields: fields.remove(&id).unwrap_or_default(),
-                    samples: samples.remove(&id).unwrap_or_default(),
-                }
-            })
+            .map(
+                |(id, kind, name, state, created_at, decided_at, description, ignored)| {
+                    let (id, name, state, created_at, decided_at) =
+                        (*id, name.clone(), state.clone(), *created_at, *decided_at);
+                    let (files, waiting) = counts.get(&id).copied().unwrap_or_default();
+                    SchemaView {
+                        id,
+                        kind: Kind::parse(kind).unwrap_or(Kind::Image),
+                        name,
+                        description: description.clone(),
+                        ignored: *ignored,
+                        state,
+                        created_at,
+                        decided_at,
+                        files,
+                        waiting,
+                        sets: sigs.get(&id).map_or(0, |s| s.len() as u64),
+                        closest: closest(id, kind),
+                        fields: fields.remove(&id).unwrap_or_default(),
+                        samples: samples.remove(&id).unwrap_or_default(),
+                    }
+                },
+            )
             .collect();
         Ok(SchemasView {
             schemas,
@@ -1530,9 +1637,12 @@ impl Meta {
 
     fn kind_of(&self, c: &Connection, id: i64) -> Result<Kind, MetaError> {
         let kind: Option<String> = c
-            .query_row("SELECT kind FROM meta_schemas WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT kind FROM meta_schemas WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
             .optional()?;
-        kind.and_then(|k| Kind::parse(&k)).ok_or(MetaError::NoSchema)
+        kind.and_then(|k| Kind::parse(&k))
+            .ok_or(MetaError::NoSchema)
     }
 
     /// Takes the owner's decision: what each field fills (fields left out
@@ -1564,7 +1674,11 @@ impl Meta {
             tx.execute(
                 "UPDATE meta_schemas SET state = 'active', decided_at = ?2, ignored = 0,
                    name = COALESCE(?3, name) WHERE id = ?1",
-                params![id, now(), d.name.as_deref().map(str::trim).filter(|n| !n.is_empty())],
+                params![
+                    id,
+                    now(),
+                    d.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
+                ],
             )?;
             tx.commit()?;
             kind
@@ -1595,7 +1709,12 @@ impl Meta {
 
     /// Names and describes a schema; empty text clears it.
     pub fn label(&self, id: i64, l: &Label) -> Result<(), MetaError> {
-        let clean = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let clean = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
         let n = self.db.lock().execute(
             "UPDATE meta_schemas SET name = ?2, description = ?3 WHERE id = ?1",
             params![id, clean(&l.name), clean(&l.description)],
@@ -1702,6 +1821,7 @@ impl Meta {
                 all: Vec::new(),
                 read_error: None,
                 notes,
+                xmp: Vec::new(),
             }));
         };
         let job = self.job(kind);
@@ -1710,15 +1830,23 @@ impl Meta {
             Some(id) => self
                 .db
                 .lock()
-                .query_row("SELECT name FROM meta_schemas WHERE id = ?1", [id], |r| r.get(0))
+                .query_row("SELECT name FROM meta_schemas WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
                 .optional()?
                 .flatten(),
             None => None,
         };
+        let mut xmp = Vec::new();
         let (all, read_error) = match path {
             None => (Vec::new(), Some("its library is gone".to_owned())),
             Some(p) => match job.read(&p) {
                 Ok(Some(ex)) => {
+                    xmp = ex
+                        .xmp
+                        .into_iter()
+                        .map(|(name, value)| NamedValue { name, value })
+                        .collect();
                     let mut all: Vec<NamedValue> = ex
                         .fields
                         .into_iter()
@@ -1753,6 +1881,7 @@ impl Meta {
             all,
             read_error,
             notes,
+            xmp,
         }))
     }
 }

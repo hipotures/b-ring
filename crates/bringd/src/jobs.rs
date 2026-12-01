@@ -208,9 +208,11 @@ const SETTINGS_KEY: &str = "jobs";
 fn load_settings(db: &Db) -> Settings {
     let raw: Option<Vec<u8>> = db
         .lock()
-        .query_row("SELECT value FROM meta WHERE key = ?1", [SETTINGS_KEY], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [SETTINGS_KEY],
+            |r| r.get(0),
+        )
         .optional()
         .unwrap_or_else(|e| {
             warn!(error = %e, "cannot read job settings");

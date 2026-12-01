@@ -215,5 +215,9 @@ fn two_slots_run_two_jobs_at_once() {
     jobs.start();
     wait_for(|| log.lock().unwrap().len() == 2);
     jobs.stop();
-    assert!(t.elapsed() < Duration::from_millis(390), "{:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_millis(390),
+        "{:?}",
+        t.elapsed()
+    );
 }

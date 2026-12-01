@@ -41,8 +41,13 @@ bring:createdBy=\"io.github.hipotures.subdicta\" xmlns:dc=\"http://purl.org/dc/e
 }
 
 fn entry_paths(c: &Connection) -> Vec<String> {
-    let mut st = c.prepare("SELECT ring_path FROM entries ORDER BY ring_path").unwrap();
-    st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    let mut st = c
+        .prepare("SELECT ring_path FROM entries ORDER BY ring_path")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
 #[test]
@@ -52,7 +57,11 @@ fn scan_keeps_patches_out_of_the_index() {
     fs::write(d.join("a.jpg"), b"jpeg").unwrap();
     fs::write(d.join("a.jpg.xmp"), patch_xml("a.jpg")).unwrap();
     // A darktable sidecar is an ordinary file.
-    fs::write(d.join("b.jpg.xmp"), "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap();
+    fs::write(
+        d.join("b.jpg.xmp"),
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>",
+    )
+    .unwrap();
     // The bring namespace, but named for another file: broken, left alone.
     fs::write(d.join("c.jpg.xmp"), patch_xml("a.jpg")).unwrap();
     let mut c = db();
@@ -66,7 +75,10 @@ fn scan_keeps_patches_out_of_the_index() {
 
     let (report, found) = scan_with_patches(&mut c, 1, &[folder(d)]).unwrap();
     assert_eq!(report.new_files, 2);
-    assert_eq!(entry_paths(&c), vec!["s23u/Shots/a.jpg", "s23u/Shots/b.jpg.xmp"]);
+    assert_eq!(
+        entry_paths(&c),
+        vec!["s23u/Shots/a.jpg", "s23u/Shots/b.jpg.xmp"]
+    );
     assert_eq!(found.broken, 1);
     assert_eq!(found.found.len(), 1);
     let p = &found.found[0];

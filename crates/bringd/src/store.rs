@@ -330,7 +330,8 @@ pub fn index_since(
                  FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
                  WHERE ft.file_id = f.id AND ft.via <> 'off'),
                 (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'description'),
-                (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'title')
+                (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'title'),
+                (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'text')
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
          WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
     )?;
@@ -353,6 +354,7 @@ pub fn index_since(
                 tags: parse_tags(r.get::<_, Option<String>>(13)?.as_deref()),
                 description: r.get(14)?,
                 title: r.get(15)?,
+                text: r.get(16)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -368,7 +370,8 @@ fn parse_tags(packed: Option<&str>) -> Vec<bring_core::api::FileTag> {
         .split('\x1e')
         .filter_map(|t| {
             let mut parts = t.split('\x1f');
-            let (name, via, color, kind) = (parts.next()?, parts.next()?, parts.next(), parts.next());
+            let (name, via, color, kind) =
+                (parts.next()?, parts.next()?, parts.next(), parts.next());
             Some(bring_core::api::FileTag {
                 name: name.to_owned(),
                 via: bring_core::api::TagVia::parse(via)?,
@@ -385,7 +388,9 @@ fn parse_tags(packed: Option<&str>) -> Vec<bring_core::api::FileTag> {
 pub fn settings(conn: &Connection) -> Result<bring_core::api::RingSettings, DbError> {
     let on = |key: &str| -> Result<bool, DbError> {
         Ok(conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get::<_, i64>(0))
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+                r.get::<_, i64>(0)
+            })
             .optional()?
             .is_none_or(|v| v != 0))
     };

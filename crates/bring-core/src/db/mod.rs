@@ -44,6 +44,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0012_tag_colors.sql"),
     include_str!("moon/0013_trash_and_switches.sql"),
     include_str!("moon/0014_notes.sql"),
+    include_str!("moon/0015_search_text.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

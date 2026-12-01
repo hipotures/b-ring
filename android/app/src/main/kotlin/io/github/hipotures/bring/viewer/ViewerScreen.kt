@@ -494,6 +494,7 @@ private fun InfoBar(
                     e.blake3?.let { KeyValue("BLAKE3", it, copy = true) }
                     e.lastError?.let { KeyValue("Error", it) }
                     if (e.suppressed) KeyValue("Note", "Held: removed on the Ring, never uploaded again")
+                    if (fileId != null) FileMetadata(e.ringId, fileId)
                 }
             }
         }

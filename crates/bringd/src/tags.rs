@@ -7,8 +7,9 @@
 //! gives every file it changed a new seq, so the Moons fetch it again with
 //! its tags.
 
-use bring_core::api::{TAG_KIND_HIDDEN, 
-    FileTag, TAG_FILES_MAX, TagChangeResponse, TagInfo, TagMatch, TagRuleInfo, TagVia, clean_tag,
+use bring_core::api::{
+    FileTag, TAG_FILES_MAX, TAG_KIND_HIDDEN, TagChangeResponse, TagInfo, TagMatch, TagRuleInfo,
+    TagVia, clean_tag,
 };
 use bring_core::db::DbError;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -211,7 +212,10 @@ fn clean_match(m: &TagMatch, folder: bool) -> Result<TagMatch, TagError> {
     {
         return Err(TagError::Invalid(format!("unknown type {k:?}")));
     }
-    let ext = m.ext.as_deref().map(|e| e.trim().trim_start_matches('.').to_lowercase());
+    let ext = m
+        .ext
+        .as_deref()
+        .map(|e| e.trim().trim_start_matches('.').to_lowercase());
     let name = m.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
     if dir.is_empty() && kind.is_none() && ext.is_none() && name.is_none() {
         return Err(TagError::Invalid(
@@ -294,7 +298,9 @@ pub fn add_rule(
 pub fn delete_rule(conn: &mut Connection, id: i64) -> Result<TagChangeResponse, TagError> {
     let tx = conn.transaction()?;
     let Some(tag_id): Option<i64> = tx
-        .query_row("SELECT tag_id FROM tag_rules WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT tag_id FROM tag_rules WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .optional()?
     else {
         return Err(TagError::NotFound(format!("no rule {id}")));

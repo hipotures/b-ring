@@ -50,7 +50,9 @@ pub async fn delete_rule(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<TagChangeResponse>, ApiError> {
-    Ok(Json(state.db.call(move |c| tags::delete_rule(c, id)).await?))
+    Ok(Json(
+        state.db.call(move |c| tags::delete_rule(c, id)).await?,
+    ))
 }
 
 /// `POST /tags/files` — give a tag to files, or take it off them.
@@ -80,5 +82,10 @@ pub async fn delete(
     State(state): State<AppState>,
     Json(req): Json<TagDeleteRequest>,
 ) -> Result<Json<TagChangeResponse>, ApiError> {
-    Ok(Json(state.db.call(move |c| tags::delete_tag(c, &req.tag)).await?))
+    Ok(Json(
+        state
+            .db
+            .call(move |c| tags::delete_tag(c, &req.tag))
+            .await?,
+    ))
 }

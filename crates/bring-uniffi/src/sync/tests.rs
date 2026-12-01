@@ -47,6 +47,7 @@ fn remote(id: i64, path: &str, content: &[u8], deleted: bool) -> IndexEntry {
         tags: Vec::new(),
         description: None,
         title: None,
+        text: None,
     }
 }
 
@@ -523,7 +524,12 @@ fn index_report_keeps_only_the_first_received_paths() {
 #[test]
 fn renaming_the_device_moves_only_its_own_folder() {
     let mut c = db();
-    for p in ["phone/a.jpg", "phone/sub/b.jpg", "phone2/c.jpg", "phonex/d.jpg"] {
+    for p in [
+        "phone/a.jpg",
+        "phone/sub/b.jpg",
+        "phone2/c.jpg",
+        "phonex/d.jpg",
+    ] {
         store::insert_local(&c, RING_1, p, &format!("/l/{p}"), 1, 1, None).unwrap();
     }
     store::insert_local(&c, RING_2, "phone/e.jpg", "/l2/e.jpg", 1, 1, None).unwrap();
@@ -557,14 +563,18 @@ fn index_entries_bring_their_tags() {
     }];
     apply_index_entry(&c, RING_1, &e).unwrap();
     let tags = |c: &Connection| -> Vec<(String, String)> {
-        let mut st = c.prepare("SELECT tag, via FROM entry_tags ORDER BY tag").unwrap();
+        let mut st = c
+            .prepare("SELECT tag, via FROM entry_tags ORDER BY tag")
+            .unwrap();
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
     };
     assert_eq!(tags(&c), [("beach".to_owned(), "folder".to_owned())]);
-    let color: Option<i64> = c.query_row("SELECT color FROM entry_tags", [], |r| r.get(0)).unwrap();
+    let color: Option<i64> = c
+        .query_row("SELECT color FROM entry_tags", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(color, Some(5));
     e.tags.clear();
     e.seq += 1;

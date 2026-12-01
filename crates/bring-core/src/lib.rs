@@ -11,8 +11,8 @@ pub mod db;
 pub mod hash;
 pub mod model;
 pub mod offload;
-pub mod patch;
 pub mod pairing;
+pub mod patch;
 pub mod transfer;
 
 pub use model::{Blake3Hash, FileState, RelPath, RelPathError};

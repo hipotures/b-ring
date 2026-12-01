@@ -91,7 +91,9 @@ impl Env {
         self.meta
             .job(kind)
             .conn()
-            .query_row("SELECT status FROM m.items WHERE file_id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT status FROM m.items WHERE file_id = ?1", [id], |r| {
+                r.get(0)
+            })
             .optional()
             .unwrap()
     }
@@ -116,7 +118,13 @@ impl Env {
     }
 
     fn schema_of(&self, kind: Kind, id: i64) -> i64 {
-        self.meta.job(kind).values_of(id).unwrap().unwrap().schema_id.unwrap()
+        self.meta
+            .job(kind)
+            .values_of(id)
+            .unwrap()
+            .unwrap()
+            .schema_id
+            .unwrap()
     }
 
     /// Accepts a schema with its suggestions, plus `extra` fields as is.
@@ -135,13 +143,7 @@ impl Env {
             })
             .collect();
         self.meta
-            .decide(
-                id,
-                &Decision {
-                    name: None,
-                    fields,
-                },
-            )
+            .decide(id, &Decision { name: None, fields })
             .unwrap()
     }
 }
@@ -166,7 +168,11 @@ fn rational(tag: Tag, v: &[(u32, u32)]) -> Field {
     Field {
         tag,
         ifd_num: In::PRIMARY,
-        value: Value::Rational(v.iter().map(|&(num, denom)| Rational { num, denom }).collect()),
+        value: Value::Rational(
+            v.iter()
+                .map(|&(num, denom)| Rational { num, denom })
+                .collect(),
+        ),
     }
 }
 
@@ -246,7 +252,14 @@ fn a_new_camera_waits_for_a_decision_then_is_indexed() {
     assert_eq!(s.state, "new");
     assert_eq!(s.name.as_deref(), Some("Panasonic DC-GH7"));
     assert_eq!((s.files, s.waiting), (1, 1));
-    let target = |n: &str| s.fields.iter().find(|f| f.name == n).unwrap().target.clone();
+    let target = |n: &str| {
+        s.fields
+            .iter()
+            .find(|f| f.name == n)
+            .unwrap()
+            .target
+            .clone()
+    };
     assert_eq!(target("DateTimeOriginal").as_deref(), Some("taken_at"));
     assert_eq!(target("Model").as_deref(), Some("model"));
     assert_eq!(target(extract::GPS_FIELD).as_deref(), Some("gps"));
@@ -265,7 +278,10 @@ fn a_new_camera_waits_for_a_decision_then_is_indexed() {
     assert_eq!(v["fnumber"], "2.8");
     assert_eq!(v["focal_mm"], "5.4");
     assert_eq!(v["exposure"], "1/125 s");
-    assert!((v["lat"].parse::<f64>().unwrap() - 52.229722).abs() < 1e-4, "{v:?}");
+    assert!(
+        (v["lat"].parse::<f64>().unwrap() - 52.229722).abs() < 1e-4,
+        "{v:?}"
+    );
     assert!((v["lon"].parse::<f64>().unwrap() - 21.011667).abs() < 1e-4);
     assert_eq!(v["Orientation"], "row 0 at top and column 0 at left");
     assert_eq!(e.meta.new_schemas().unwrap(), 0);
@@ -274,7 +290,10 @@ fn a_new_camera_waits_for_a_decision_then_is_indexed() {
 #[test]
 fn the_same_camera_matches_another_one_makes_a_new_schema() {
     let e = env();
-    let a = e.put("a.jpg", &jpeg(&camera("Sony", "ILCE-7M4", "2024:01:02 03:04:05", &[])));
+    let a = e.put(
+        "a.jpg",
+        &jpeg(&camera("Sony", "ILCE-7M4", "2024:01:02 03:04:05", &[])),
+    );
     e.drain();
     let sid = e.schema_of(Kind::Image, a);
     e.accept(sid, &[]);
@@ -284,11 +303,20 @@ fn the_same_camera_matches_another_one_makes_a_new_schema() {
     // shown as very like the first. Joined, its file is indexed with the
     // first's choices; the new field waits undecided.
     let flash = short(Tag::Flash, 1);
-    let b = e.put("b.jpg", &jpeg(&camera("Sony", "ILCE-7M4", "2024:01:02 03:04:06", &[flash])));
+    let b = e.put(
+        "b.jpg",
+        &jpeg(&camera("Sony", "ILCE-7M4", "2024:01:02 03:04:06", &[flash])),
+    );
     // With a position: more fields, another new schema.
     let c = e.put(
         "c.jpg",
-        &jpeg(&[camera("Sony", "ILCE-7M4", "2024:01:02 03:04:07", &[]), gps((1, 2, 3), false, (4, 5, 6), false)].concat()),
+        &jpeg(
+            &[
+                camera("Sony", "ILCE-7M4", "2024:01:02 03:04:07", &[]),
+                gps((1, 2, 3), false, (4, 5, 6), false),
+            ]
+            .concat(),
+        ),
     );
     e.drain();
     assert_eq!(e.status(Kind::Image, b).as_deref(), Some("waiting"));
@@ -310,24 +338,54 @@ fn the_same_camera_matches_another_one_makes_a_new_schema() {
     let s = e.schema(sid);
     let fl = s.fields.iter().find(|f| f.name == "Flash").unwrap();
     assert!(!fl.decided && fl.target.is_none());
-    let pos = s.fields.iter().find(|f| f.name == extract::GPS_FIELD).unwrap();
-    assert_eq!((pos.decided, pos.target.as_deref(), pos.suggested), (false, None, Some("gps")));
+    let pos = s
+        .fields
+        .iter()
+        .find(|f| f.name == extract::GPS_FIELD)
+        .unwrap();
+    assert_eq!(
+        (pos.decided, pos.target.as_deref(), pos.suggested),
+        (false, None, Some("gps"))
+    );
     let choices = s
         .fields
         .iter()
         .map(|f| FieldChoice {
             name: f.name.clone(),
-            target: if f.name == extract::GPS_FIELD { Some("gps".into()) } else { f.target.clone() },
+            target: if f.name == extract::GPS_FIELD {
+                Some("gps".into())
+            } else {
+                f.target.clone()
+            },
         })
         .collect();
-    assert_eq!(e.meta.decide(sid, &Decision { name: None, fields: choices }).unwrap(), 3);
+    assert_eq!(
+        e.meta
+            .decide(
+                sid,
+                &Decision {
+                    name: None,
+                    fields: choices
+                }
+            )
+            .unwrap(),
+        3
+    );
     e.drain();
     let v = e.values(Kind::Image, c);
     assert!(v["lat"].starts_with("-1.03"), "{v:?}");
     let s = e.schema(sid);
     assert_eq!(s.sets, 3);
     // The next picture with the flash on is this schema at once.
-    let b2 = e.put("b2.jpg", &jpeg(&camera("Sony", "ILCE-7M4", "2024:01:02 03:04:09", &[short(Tag::Flash, 0)])));
+    let b2 = e.put(
+        "b2.jpg",
+        &jpeg(&camera(
+            "Sony",
+            "ILCE-7M4",
+            "2024:01:02 03:04:09",
+            &[short(Tag::Flash, 0)],
+        )),
+    );
     e.drain();
     assert_eq!(e.status(Kind::Image, b2).as_deref(), Some("done"));
 
@@ -369,7 +427,11 @@ fn the_same_camera_matches_another_one_makes_a_new_schema() {
 
     // A field added later: the schema's files are read again.
     let mut s = e.schema(sid);
-    s.fields.iter_mut().find(|f| f.name == "Flash").unwrap().target = Some(EXTRA.into());
+    s.fields
+        .iter_mut()
+        .find(|f| f.name == "Flash")
+        .unwrap()
+        .target = Some(EXTRA.into());
     let n = e
         .meta
         .decide(
@@ -408,7 +470,10 @@ fn damaged_and_bare_files_are_recorded_and_left_behind() {
         .unwrap();
     let bare = e.put("bare.png", &png);
     let text = e.put("text.jpg", b"not a picture at all");
-    let good = e.put("good.jpg", &jpeg(&camera("Canon", "EOS R6", "2023:03:03 03:03:03", &[])));
+    let good = e.put(
+        "good.jpg",
+        &jpeg(&camera("Canon", "EOS R6", "2023:03:03 03:03:03", &[])),
+    );
     e.drain();
     let st = |id| e.status(Kind::Image, id).unwrap();
     assert_eq!(st(bad), "error", "{:?}", e.meta.job(Kind::Image).errors(10));
@@ -424,11 +489,17 @@ fn damaged_and_bare_files_are_recorded_and_left_behind() {
     assert_eq!((c.errors, c.waiting, c.done, c.pending), (1, 1, 2, 0));
 
     // Fixed on disk: the changed row makes it pending again.
-    e.put("bad.jpg", &jpeg(&camera("Canon", "EOS R6", "2023:03:03 03:03:04", &[])));
+    e.put(
+        "bad.jpg",
+        &jpeg(&camera("Canon", "EOS R6", "2023:03:03 03:03:04", &[])),
+    );
     e.drain();
     assert_eq!(st(bad), "waiting");
     // Retrying errors puts them back.
-    e.meta.job(Kind::Image).set_status(text, "error", Some("x")).unwrap();
+    e.meta
+        .job(Kind::Image)
+        .set_status(text, "error", Some("x"))
+        .unwrap();
     assert_eq!(e.meta.job(Kind::Image).retry_errors(), 1);
     e.drain();
     assert_eq!(st(text), "none");
@@ -437,8 +508,14 @@ fn damaged_and_bare_files_are_recorded_and_left_behind() {
 #[test]
 fn deleted_files_lose_their_metadata_and_rebuild_starts_over() {
     let e = env();
-    let a = e.put("a.jpg", &jpeg(&camera("Nikon", "Z 8", "2022:02:02 02:02:02", &[])));
-    let b = e.put("b.jpg", &jpeg(&camera("Nikon", "Z 8", "2022:02:02 02:02:03", &[])));
+    let a = e.put(
+        "a.jpg",
+        &jpeg(&camera("Nikon", "Z 8", "2022:02:02 02:02:02", &[])),
+    );
+    let b = e.put(
+        "b.jpg",
+        &jpeg(&camera("Nikon", "Z 8", "2022:02:02 02:02:03", &[])),
+    );
     e.drain();
     let sid = e.schema_of(Kind::Image, a);
     e.accept(sid, &[]);
@@ -466,13 +543,22 @@ fn deleted_files_lose_their_metadata_and_rebuild_starts_over() {
 #[test]
 fn a_file_shows_what_is_indexed_and_all_it_says() {
     let e = env();
-    let a = e.put("a.jpg", &jpeg(&camera("Fujifilm", "X-T5", "2021:01:01 01:01:01", &[])));
+    let a = e.put(
+        "a.jpg",
+        &jpeg(&camera("Fujifilm", "X-T5", "2021:01:01 01:01:01", &[])),
+    );
     e.drain();
     let fm = e.meta.file(&e.root, a).unwrap().unwrap();
     assert_eq!(fm.kind, Some(Kind::Image));
     assert_eq!(fm.indexed.as_ref().unwrap().status, "waiting");
     assert_eq!(fm.schema_name.as_deref(), Some("Fujifilm X-T5"));
-    assert!(fm.all.iter().any(|n| n.name == "Model" && n.value == "X-T5"), "{:?}", fm.all);
+    assert!(
+        fm.all
+            .iter()
+            .any(|n| n.name == "Model" && n.value == "X-T5"),
+        "{:?}",
+        fm.all
+    );
     let txt = e.put("notes.txt", b"hello");
     let fm = e.meta.file(&e.root, txt).unwrap().unwrap();
     assert_eq!(fm.kind, None);
@@ -496,7 +582,13 @@ fn raw_files_with_their_own_magic_are_read() {
     let p = tmp.path().join("P100.RW2");
     std::fs::write(&p, &raw).unwrap();
     let ex = extract::image(&p).unwrap();
-    assert!(ex.fields.iter().any(|(n, v)| n == "Model" && v.contains("DC-GH7")), "{:?}", ex.fields);
+    assert!(
+        ex.fields
+            .iter()
+            .any(|(n, v)| n == "Model" && v.contains("DC-GH7")),
+        "{:?}",
+        ex.fields
+    );
 }
 
 fn ffmpeg(args: &[&str]) {
@@ -505,7 +597,11 @@ fn ffmpeg(args: &[&str]) {
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -521,30 +617,74 @@ fn audio_tags_and_cover_video_tags_and_facts() {
     std::fs::write(&cover, jpeg(&[])).unwrap();
     let song = dir.join("song.mp3");
     ffmpeg(&[
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-        "-i", cover.to_str().unwrap(),
-        "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-id3v2_version", "3",
-        "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
-        "-metadata", "title=Test Song", "-metadata", "artist=The Testers",
-        "-metadata", "album=Generated", "-metadata", "track=3/12", "-metadata", "date=2004",
-        "-metadata", "genre=Noise",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-i",
+        cover.to_str().unwrap(),
+        "-map",
+        "0:a",
+        "-map",
+        "1:v",
+        "-c:v",
+        "copy",
+        "-id3v2_version",
+        "3",
+        "-metadata:s:v",
+        "title=Album cover",
+        "-metadata:s:v",
+        "comment=Cover (front)",
+        "-metadata",
+        "title=Test Song",
+        "-metadata",
+        "artist=The Testers",
+        "-metadata",
+        "album=Generated",
+        "-metadata",
+        "track=3/12",
+        "-metadata",
+        "date=2004",
+        "-metadata",
+        "genre=Noise",
         song.to_str().unwrap(),
     ]);
     let plain = dir.join("plain.mp3");
     ffmpeg(&[
-        "-f", "lavfi", "-i", "sine=frequency=220:duration=1",
-        "-metadata", "title=Plain", "-metadata", "artist=The Testers",
-        "-metadata", "album=Generated", "-metadata", "track=4", "-metadata", "date=2004",
-        "-metadata", "genre=Noise",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=220:duration=1",
+        "-metadata",
+        "title=Plain",
+        "-metadata",
+        "artist=The Testers",
+        "-metadata",
+        "album=Generated",
+        "-metadata",
+        "track=4",
+        "-metadata",
+        "date=2004",
+        "-metadata",
+        "genre=Noise",
         plain.to_str().unwrap(),
     ]);
     let clip = e.root.join("clip.mp4");
     ffmpeg(&[
-        "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=1",
-        "-c:v", "mpeg4", "-movflags", "use_metadata_tags",
-        "-metadata", "creation_time=2020-02-02T10:11:12.000000Z",
-        "-metadata", "location=+52.2297+021.0122/",
-        "-metadata", "recompressed_by=hipo-tools 3",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=160x120:rate=25:duration=1",
+        "-c:v",
+        "mpeg4",
+        "-movflags",
+        "use_metadata_tags",
+        "-metadata",
+        "creation_time=2020-02-02T10:11:12.000000Z",
+        "-metadata",
+        "location=+52.2297+021.0122/",
+        "-metadata",
+        "recompressed_by=hipo-tools 3",
         clip.to_str().unwrap(),
     ]);
     std::fs::write(dir.join("broken.mp3"), b"ID3\x03\0\0\0\0\0\x0aNOTREALLY").unwrap();
@@ -565,12 +705,18 @@ fn audio_tags_and_cover_video_tags_and_facts() {
     let sid = e.schema_of(Kind::Audio, song_id);
     assert_eq!(e.schema_of(Kind::Audio, plain_id), sid);
     // Duration is known before the decision.
-    let d: i64 = e.values(Kind::Audio, song_id)["duration_ms"].parse().unwrap();
+    let d: i64 = e.values(Kind::Audio, song_id)["duration_ms"]
+        .parse()
+        .unwrap();
     assert!((1900..2200).contains(&d), "{d}");
     e.accept(sid, &[]);
     let vid = e.schema_of(Kind::Video, clip_id);
     let vs = e.schema(vid);
-    assert!(vs.fields.iter().any(|f| f.name == "recompressed_by"), "{:?}", vs.fields.iter().map(|f| &f.name).collect::<Vec<_>>());
+    assert!(
+        vs.fields.iter().any(|f| f.name == "recompressed_by"),
+        "{:?}",
+        vs.fields.iter().map(|f| &f.name).collect::<Vec<_>>()
+    );
     e.accept(vid, &["recompressed_by"]);
     e.drain();
 
@@ -613,7 +759,13 @@ fn webp_with_exif_prefix_in_its_chunk_is_read() {
     let p = tmp.path().join("image-6-1.webp");
     std::fs::write(&p, &webp).unwrap();
     let ex = extract::image(&p).unwrap();
-    assert!(ex.fields.iter().any(|(n, v)| n == "Model" && v.contains("Pixel 8")), "{:?}", ex.fields);
+    assert!(
+        ex.fields
+            .iter()
+            .any(|(n, v)| n == "Model" && v.contains("Pixel 8")),
+        "{:?}",
+        ex.fields
+    );
 }
 
 #[test]
@@ -629,7 +781,10 @@ fn typescript_named_like_a_video_has_nothing_to_read() {
 #[test]
 fn an_ignored_schema_is_not_asked_about_and_comes_back() {
     let e = env();
-    e.put("DCIM/a.jpg", &jpeg(&camera("Sony", "A7", "2025:01:01 00:00:00", &[])));
+    e.put(
+        "DCIM/a.jpg",
+        &jpeg(&camera("Sony", "A7", "2025:01:01 00:00:00", &[])),
+    );
     e.drain();
     assert_eq!(e.meta.new_schemas().unwrap(), 1);
     let sid = e.meta.schemas().unwrap().schemas[0].id;
@@ -665,16 +820,27 @@ fn calendar_day_and_points_count_live_shown_files() {
     }
     let cal = e.meta.calendar().unwrap();
     assert_eq!(cal.days, vec![("2025-06-01".to_owned(), 2, 0, 0)]);
-    assert_eq!(e.meta.taken_on("2025-06-01", None, 0, 10).unwrap(), vec![a, b]);
+    assert_eq!(
+        e.meta.taken_on("2025-06-01", None, 0, 10).unwrap(),
+        vec![a, b]
+    );
     assert_eq!(e.meta.taken_on("2025-06-01", None, 1, 10).unwrap(), vec![b]);
     assert_eq!(e.meta.taken_on("2025-06-01", None, 0, 1).unwrap(), vec![a]);
-    assert_eq!(e.meta.taken_on("2025-06-01", Some(Kind::Video), 0, 10).unwrap(), Vec::<i64>::new());
+    assert_eq!(
+        e.meta
+            .taken_on("2025-06-01", Some(Kind::Video), 0, 10)
+            .unwrap(),
+        Vec::<i64>::new()
+    );
     let p = e.meta.points().unwrap();
     let mut ids = p.ids.clone();
     ids.sort();
     assert_eq!(ids, vec![a, b]);
     let i = p.ids.iter().position(|&x| x == a).unwrap();
-    assert!((p.lat[i] - 52.22972).abs() < 1e-4 && (p.lon[i] - 21.01167).abs() < 1e-4, "{p:?}");
+    assert!(
+        (p.lat[i] - 52.22972).abs() < 1e-4 && (p.lon[i] - 21.01167).abs() < 1e-4,
+        "{p:?}"
+    );
     // 2025-06-01 10:20:30 as written, counted as UTC.
     assert_eq!(p.t[i], Some(1_748_773_230));
 }

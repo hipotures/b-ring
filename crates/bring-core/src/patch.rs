@@ -71,7 +71,8 @@ pub enum PatchError {
 /// Quick check on the first bytes of a `.xmp` file: could it be a patch?
 /// (A real check is [`parse`].)
 pub fn sniff(head: &[u8]) -> bool {
-    head.windows(BRING_NS.len()).any(|w| w == BRING_NS.as_bytes())
+    head.windows(BRING_NS.len())
+        .any(|w| w == BRING_NS.as_bytes())
 }
 
 /// True if `file_name` names a possible patch file.
@@ -109,19 +110,28 @@ pub fn validate(fields: &[PatchField]) -> Result<(), PatchError> {
                     )));
                 }
                 if v.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
-                    return Err(PatchError::Invalid(format!("{} has control characters", f.name)));
+                    return Err(PatchError::Invalid(format!(
+                        "{} has control characters",
+                        f.name
+                    )));
                 }
             }
             "subject" => {
                 subjects += 1;
                 if subjects > MAX_SUBJECTS {
-                    return Err(PatchError::Invalid(format!("more than {MAX_SUBJECTS} subjects")));
+                    return Err(PatchError::Invalid(format!(
+                        "more than {MAX_SUBJECTS} subjects"
+                    )));
                 }
                 if v.chars().count() > MAX_SUBJECT_CHARS || v.chars().any(char::is_control) {
                     return Err(PatchError::Invalid(format!("subject {v:?} is not a tag")));
                 }
             }
-            other => return Err(PatchError::Invalid(format!("field {other:?} cannot be patched"))),
+            other => {
+                return Err(PatchError::Invalid(format!(
+                    "field {other:?} cannot be patched"
+                )));
+            }
         }
     }
     Ok(())
@@ -216,7 +226,10 @@ pub fn parse(bytes: &[u8]) -> Result<Option<MetaPatch>, PatchError> {
                                 fields.push(field("subject", Some(v)));
                             }
                         }
-                    } else if !name.split_once(':').is_some_and(|(p, _)| bring.contains(&p)) {
+                    } else if !name
+                        .split_once(':')
+                        .is_some_and(|(p, _)| bring.contains(&p))
+                    {
                         ignored.push((*name).to_owned());
                     }
                     i = end + 1;
@@ -236,7 +249,9 @@ pub fn parse(bytes: &[u8]) -> Result<Option<MetaPatch>, PatchError> {
     if mode.as_deref().map(str::trim) != Some("patch") {
         return Ok(None);
     }
-    let target = target.map(|t| t.trim().to_owned()).ok_or(PatchError::NoTarget)?;
+    let target = target
+        .map(|t| t.trim().to_owned())
+        .ok_or(PatchError::NoTarget)?;
     if !valid_target(&target) {
         return Err(PatchError::BadTarget);
     }
@@ -251,10 +266,101 @@ pub fn parse(bytes: &[u8]) -> Result<Option<MetaPatch>, PatchError> {
     validate(&out)?;
     Ok(Some(MetaPatch {
         target,
-        producer: producer.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),
+        producer: producer
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty()),
         fields: out,
         ignored,
     }))
+}
+
+/// Every property of an XMP packet (as in a picture), in its order: the
+/// name as the packet writes it (`prefix:Name`), a language alternative's
+/// `x-default` (else its first) item, a list's items joined with `, `.
+/// Namespace declarations and `rdf:about` are left out; a malformed packet
+/// gives nothing.
+pub fn xmp_properties(packet: &str) -> Vec<(String, String)> {
+    let Ok(evs) = events(packet) else {
+        return Vec::new();
+    };
+    let mut rdf = Vec::new();
+    for e in &evs {
+        if let Ev::Start { attrs, .. } = e {
+            for (k, v) in attrs {
+                if let Some(p) = k.strip_prefix("xmlns:")
+                    && v == RDF_NS
+                {
+                    rdf.push(p);
+                }
+            }
+        }
+    }
+    let is_desc = |n: &str| {
+        n.split_once(':')
+            .is_some_and(|(p, l)| l == "Description" && rdf.contains(&p))
+    };
+    let skip = |k: &str| {
+        k == "xmlns"
+            || k.starts_with("xmlns:")
+            || k.starts_with("xml:")
+            || k.split_once(':').is_some_and(|(p, _)| rdf.contains(&p))
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut put = |name: &str, v: String| {
+        let v = v.trim().to_owned();
+        if !v.is_empty() && !out.iter().any(|(n, _)| n == name) {
+            out.push((name.to_owned(), v));
+        }
+    };
+    let mut stack: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < evs.len() {
+        match &evs[i] {
+            Ev::Start { name, attrs, empty } => {
+                if is_desc(name) {
+                    for (k, v) in attrs {
+                        if !skip(k) {
+                            put(k, v.clone());
+                        }
+                    }
+                } else if stack.last().is_some_and(|p| is_desc(p)) {
+                    let Ok((end, items, text)) = property(&evs, i, &rdf) else {
+                        return out;
+                    };
+                    let alt = items.iter().any(|(lang, _)| lang.is_some());
+                    let v = if alt {
+                        items
+                            .iter()
+                            .find(|(lang, _)| lang.as_deref() == Some("x-default"))
+                            .or(items.first())
+                            .map(|(_, v)| v.clone())
+                            .unwrap_or_default()
+                    } else if !items.is_empty() {
+                        items
+                            .iter()
+                            .map(|(_, v)| v.trim())
+                            .filter(|v| !v.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    } else {
+                        text
+                    };
+                    put(name, v);
+                    i = end + 1;
+                    continue;
+                }
+                if !empty {
+                    stack.push(*name);
+                }
+            }
+            Ev::End { .. } => {
+                stack.pop();
+            }
+            Ev::Text(_) => {}
+        }
+        i += 1;
+    }
+    out
 }
 
 fn field(name: &str, value: Option<String>) -> PatchField {
@@ -271,18 +377,17 @@ type Property = (usize, Vec<(Option<String>, String)>, String);
 
 /// Reads the property starting at `evs[start]`: returns the index of its
 /// end, its `rdf:li` items (with `xml:lang`) and its own direct text.
-fn property(
-    evs: &[Ev<'_>],
-    start: usize,
-    rdf: &[&str],
-) -> Result<Property, PatchError> {
+fn property(evs: &[Ev<'_>], start: usize, rdf: &[&str]) -> Result<Property, PatchError> {
     let Ev::Start { empty, .. } = &evs[start] else {
         unreachable!()
     };
     if *empty {
         return Ok((start, Vec::new(), String::new()));
     }
-    let is_li = |n: &str| n.split_once(':').is_some_and(|(p, l)| l == "li" && rdf.contains(&p));
+    let is_li = |n: &str| {
+        n.split_once(':')
+            .is_some_and(|(p, l)| l == "li" && rdf.contains(&p))
+    };
     let mut depth = 0usize;
     let mut items = Vec::new();
     let mut text = String::new();
@@ -292,7 +397,10 @@ fn property(
         match &evs[j] {
             Ev::Start { name, attrs, empty } => {
                 if is_li(name) {
-                    let lang = attrs.iter().find(|(k, _)| k == "xml:lang").map(|(_, v)| v.clone());
+                    let lang = attrs
+                        .iter()
+                        .find(|(k, _)| k == "xml:lang")
+                        .map(|(_, v)| v.clone());
                     if *empty {
                         items.push((lang, String::new()));
                     } else {
@@ -356,15 +464,22 @@ fn events(s: &str) -> Result<Vec<Ev<'_>>, PatchError> {
         if let Some(r) = rest.strip_prefix("<?") {
             rest = &r[r.find("?>").ok_or(PatchError::Malformed("unclosed <?"))? + 2..];
         } else if let Some(r) = rest.strip_prefix("<!--") {
-            rest = &r[r.find("-->").ok_or(PatchError::Malformed("unclosed comment"))? + 3..];
+            rest = &r[r
+                .find("-->")
+                .ok_or(PatchError::Malformed("unclosed comment"))?
+                + 3..];
         } else if let Some(r) = rest.strip_prefix("<![CDATA[") {
-            let end = r.find("]]>").ok_or(PatchError::Malformed("unclosed CDATA"))?;
+            let end = r
+                .find("]]>")
+                .ok_or(PatchError::Malformed("unclosed CDATA"))?;
             out.push(Ev::Text(r[..end].to_owned()));
             rest = &r[end + 3..];
         } else if let Some(r) = rest.strip_prefix("<!") {
             rest = &r[r.find('>').ok_or(PatchError::Malformed("unclosed <!"))? + 1..];
         } else if let Some(r) = rest.strip_prefix("</") {
-            let end = r.find('>').ok_or(PatchError::Malformed("unclosed end tag"))?;
+            let end = r
+                .find('>')
+                .ok_or(PatchError::Malformed("unclosed end tag"))?;
             let name = r[..end].trim();
             if open.pop() != Some(name) {
                 return Err(PatchError::Malformed("tags do not nest"));
@@ -379,9 +494,7 @@ fn events(s: &str) -> Result<Vec<Ev<'_>>, PatchError> {
             if empty {
                 body = &body[..body.len() - 1];
             }
-            let name_end = body
-                .find(|c: char| c.is_whitespace())
-                .unwrap_or(body.len());
+            let name_end = body.find(|c: char| c.is_whitespace()).unwrap_or(body.len());
             let name = &body[..name_end];
             if name.is_empty() {
                 return Err(PatchError::Malformed("empty tag name"));
@@ -421,14 +534,21 @@ fn attributes(mut s: &str) -> Result<Vec<(String, String)>, PatchError> {
         if s.is_empty() {
             return Ok(out);
         }
-        let eq = s.find('=').ok_or(PatchError::Malformed("attribute without value"))?;
+        let eq = s
+            .find('=')
+            .ok_or(PatchError::Malformed("attribute without value"))?;
         let name = s[..eq].trim().to_owned();
         let after = s[eq + 1..].trim_start();
-        let q = after.chars().next().ok_or(PatchError::Malformed("attribute without value"))?;
+        let q = after
+            .chars()
+            .next()
+            .ok_or(PatchError::Malformed("attribute without value"))?;
         if q != '"' && q != '\'' {
             return Err(PatchError::Malformed("unquoted attribute"));
         }
-        let close = after[1..].find(q).ok_or(PatchError::Malformed("unclosed attribute"))?;
+        let close = after[1..]
+            .find(q)
+            .ok_or(PatchError::Malformed("unclosed attribute"))?;
         out.push((name, unescape(&after[1..1 + close])?));
         s = &after[close + 2..];
     }
@@ -464,7 +584,8 @@ fn unescape(s: &str) -> Result<String, PatchError> {
                 } else {
                     None
                 };
-                n.and_then(char::from_u32).ok_or(PatchError::Malformed("bad entity"))?
+                n.and_then(char::from_u32)
+                    .ok_or(PatchError::Malformed("bad entity"))?
             }
         };
         out.push(c);
@@ -556,10 +677,16 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
     fn rejects_bad_targets_and_limits() {
         for t in ["../a.jpg", "dir/a.jpg", "", ".."] {
             let r = parse(subdicta(t, "x").as_bytes());
-            assert!(matches!(r, Err(PatchError::BadTarget | PatchError::NoTarget)), "{t}: {r:?}");
+            assert!(
+                matches!(r, Err(PatchError::BadTarget | PatchError::NoTarget)),
+                "{t}: {r:?}"
+            );
         }
         let long = "a".repeat(MAX_VALUE_CHARS + 1);
-        assert!(matches!(parse(subdicta("a.jpg", &long).as_bytes()), Err(PatchError::Invalid(_))));
+        assert!(matches!(
+            parse(subdicta("a.jpg", &long).as_bytes()),
+            Err(PatchError::Invalid(_))
+        ));
         let mut big = subdicta("a.jpg", "x").into_bytes();
         big.resize(MAX_PATCH_BYTES as usize + 1, b' ');
         assert_eq!(parse(&big), Err(PatchError::TooLarge));
@@ -567,7 +694,36 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
             parse(subdicta("a.jpg", "x").replace("</rdf:Alt>", "").as_bytes()),
             Err(PatchError::Malformed(_))
         ));
-        assert!(validate(&[PatchField { name: "make".into(), value: None }]).is_err());
+        assert!(
+            validate(&[PatchField {
+                name: "make".into(),
+                value: None
+            }])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn reads_every_property_of_a_picture_packet() {
+        let x = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:subdicta="https://github.com/hipotures/subdicta/ns/1.0/"
+  xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:CreatorTool="Subdicta 0.1">
+ <subdicta:Dictation>Kupić bilet &amp; wrócić</subdicta:Dictation>
+ <subdicta:OcrText>linia 1
+linia 2</subdicta:OcrText>
+ <dc:title><rdf:Alt><rdf:li xml:lang="pl">T pl</rdf:li><rdf:li xml:lang="x-default">T</rdf:li></rdf:Alt></dc:title>
+ <dc:subject><rdf:Bag><rdf:li>a</rdf:li><rdf:li>b</rdf:li></rdf:Bag></dc:subject>
+</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
+        let p = xmp_properties(x);
+        let get = |n: &str| p.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+        assert_eq!(get("xmp:CreatorTool"), Some("Subdicta 0.1"));
+        assert_eq!(get("subdicta:Dictation"), Some("Kupić bilet & wrócić"));
+        assert_eq!(get("subdicta:OcrText"), Some("linia 1\nlinia 2"));
+        assert_eq!(get("dc:title"), Some("T"));
+        assert_eq!(get("dc:subject"), Some("a, b"));
+        assert!(get("rdf:about").is_none() && !p.iter().any(|(k, _)| k.starts_with("xmlns")));
+        assert!(xmp_properties("<broken").is_empty());
     }
 
     #[test]

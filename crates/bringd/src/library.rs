@@ -233,7 +233,10 @@ fn drop_rows(db: &Db, id: i64, thumbs: Option<&ThumbStore>) -> Result<(), DbErro
             })?
             .collect::<Result<_, _>>()?;
         if rows.is_empty() {
-            let n = c.execute("DELETE FROM libraries WHERE id = ?1 AND state = 'removed'", [id])?;
+            let n = c.execute(
+                "DELETE FROM libraries WHERE id = ?1 AND state = 'removed'",
+                [id],
+            )?;
             if n > 0 {
                 info!(library = id, "removed library cleared from the Ring");
             }
@@ -808,17 +811,19 @@ pub fn list(c: &Connection) -> Result<Vec<LibraryInfo>, DbError> {
 /// Where every library is attached, also those being detached (their rows
 /// are still there).
 pub fn mounts(c: &Connection) -> Result<Vec<LibraryMount>, DbError> {
-    Ok(c.prepare("SELECT name, root, mount FROM libraries ORDER BY name")?
-        .query_map([], |r| {
-            let name: String = r.get(0)?;
-            let mount: Option<String> = r.get(2)?;
-            Ok(LibraryMount {
-                ring_path: ring_path_of(&name, mount.as_deref()),
-                name,
-                root: r.get(1)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?)
+    Ok(
+        c.prepare("SELECT name, root, mount FROM libraries ORDER BY name")?
+            .query_map([], |r| {
+                let name: String = r.get(0)?;
+                let mount: Option<String> = r.get(2)?;
+                Ok(LibraryMount {
+                    ring_path: ring_path_of(&name, mount.as_deref()),
+                    name,
+                    root: r.get(1)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?,
+    )
 }
 
 /// The library attached at `path` or above it, if any.
@@ -1026,7 +1031,9 @@ pub fn add(
         )
         .optional()?;
     if let Some(p) = taken {
-        return Err(invalid(format!("the Ring has files at {mount} already ({p})")));
+        return Err(invalid(format!(
+            "the Ring has files at {mount} already ({p})"
+        )));
     }
     let now = devices::now_secs();
     match by_name(c, &slug)? {
@@ -1123,7 +1130,10 @@ pub fn disk_path(
         )
         .optional()?;
     Ok(found.and_then(|(name, root, mount)| {
-        let rel = row.path.as_str().strip_prefix(&prefix_of(&name, mount.as_deref()))?;
+        let rel = row
+            .path
+            .as_str()
+            .strip_prefix(&prefix_of(&name, mount.as_deref()))?;
         Some(Path::new(&root).join(rel))
     }))
 }
