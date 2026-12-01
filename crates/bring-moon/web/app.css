@@ -340,3 +340,18 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-schema__like { padding: var(--tm-space-2) var(--tm-panel-pad) 0; margin: 0; }
 .bm-schema__like--very { color: var(--tm-text); }
 .bm-schema__bulk { margin-top: var(--tm-space-4); }
+/* The table, and the schema's files beside it: never taller than the table. */
+.bm-schema__body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 20rem); }
+.bm-schema__side { position: relative; border-left: 1px solid var(--tm-line-1); min-height: 8rem; }
+.bm-schema__files { position: absolute; inset: 0; overflow-y: auto; }
+.bm-schema__wait { margin: var(--tm-space-2); height: 6rem; }
+.bm-schema__list { list-style: none; margin: 0; padding: 0; }
+.bm-schema__file { display: flex; align-items: center; gap: var(--tm-space-2); width: 100%; min-width: 0; padding: var(--tm-space-1) var(--tm-space-2); border: 0; background: none; color: var(--tm-text); font: inherit; text-align: left; cursor: pointer; }
+.bm-schema__file:hover, .bm-schema__file:focus-visible { background: var(--tm-hover); }
+.bm-schema__file img, .bm-schema__noimg { flex: none; width: 2.5rem; height: 2.5rem; object-fit: cover; display: grid; place-items: center; background: var(--tm-surface-alt); color: var(--tm-text-3); }
+.bm-schema__more { margin: 0; padding: var(--tm-space-2); }
+@media (max-width: 720px) {
+  .bm-schema__body { grid-template-columns: minmax(0, 1fr); }
+  .bm-schema__side { border-left: 0; border-top: 1px solid var(--tm-line-1); }
+  .bm-schema__files { position: static; max-height: 16rem; }
+}

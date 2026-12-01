@@ -130,6 +130,8 @@ impl Filter {
 #[derive(Serialize)]
 pub(super) struct FileDto {
     id: i64,
+    /// The file's id on the Ring (its metadata is asked for by it).
+    ring_file_id: Option<i64>,
     name: String,
     ring_path: String,
     size: u64,
@@ -267,6 +269,7 @@ impl From<Entry> for FileDto {
                 .unwrap_or_default()
                 .to_owned(),
             id: e.id,
+            ring_file_id: e.remote_file_id,
             size: e.size,
             mtime: e.mtime_ns.div_euclid(1_000_000_000),
             mime: e.mime,
@@ -537,6 +540,37 @@ pub(super) async fn file_thumb(
         bytes,
     )
         .into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct ByRingIdQuery {
+    /// Ring file ids, comma separated.
+    ids: String,
+}
+
+/// Files by their ids on the Ring (a schema's files, say), in that order.
+pub(super) async fn by_ring_id(
+    State(web): State<Arc<Web>>,
+    Path(ring): Path<String>,
+    Query(q): Query<ByRingIdQuery>,
+) -> ApiResult<Vec<FileDto>> {
+    let app = web.app.clone();
+    let ids = q
+        .ids
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim().parse::<i64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "ids: numbers separated by commas".into()))?;
+    if ids.len() > 5000 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "at most 5000 ids".into()));
+    }
+    blocking(move || {
+        let r = app.pick_ring(Some(&ring))?;
+        let found = app.moon.entries_by_ring_file_ids(r.ring_id, ids)?;
+        Ok(Json(found.into_iter().map(FileDto::from).collect()))
+    })
+    .await
 }
 
 /// The Ring's external libraries (empty from a Ring without them).

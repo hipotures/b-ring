@@ -1414,6 +1414,22 @@ impl Moon {
             .ok_or_else(|| MoonError::invalid(format!("no entry {id}")))
     }
 
+    /// Entries of `ring_id` by their file ids on the Ring, in the order asked
+    /// (ids this Moon does not know are left out).
+    pub fn entries_by_ring_file_ids(&self, ring_id: String, ids: Vec<i64>) -> Result<Vec<Entry>, MoonError> {
+        let Some(ring) = store::ring_by_hex(&self.db(), &ring_id)? else {
+            return Ok(Vec::new());
+        };
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        if list.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found = self.query_entries(&format!("e.ring_id = ?1 AND e.remote_file_id IN ({list})"), &[&ring.id])?;
+        let pos = |e: &Entry| ids.iter().position(|i| Some(*i) == e.remote_file_id);
+        found.sort_by_key(pos);
+        Ok(found)
+    }
+
     /// Pulls index changes from `ring_id`.
     pub fn sync_index_for(&self, ring_id: String) -> Result<IndexReport, MoonError> {
         let _w = self.work();

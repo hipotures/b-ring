@@ -824,6 +824,24 @@ impl MetaJob {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Up to `n` files of each schema (Ring file ids), to look at.
+    fn samples(&self, n: i64) -> Result<HashMap<i64, Vec<i64>>, DbError> {
+        let c = self.conn();
+        let mut stmt = c.prepare(
+            "SELECT schema_id, file_id FROM (
+               SELECT schema_id, file_id,
+                      row_number() OVER (PARTITION BY schema_id ORDER BY file_id DESC) AS rn
+               FROM m.items WHERE schema_id IS NOT NULL)
+             WHERE rn <= ?1 ORDER BY schema_id, file_id DESC",
+        )?;
+        let mut out: HashMap<i64, Vec<i64>> = HashMap::new();
+        for row in stmt.query_map([n], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (schema, file) = row?;
+            out.entry(schema).or_default().push(file);
+        }
+        Ok(out)
+    }
+
     /// Throws the database away and starts again.
     pub fn rebuild(&self) -> Result<(), DbError> {
         let mut buf = self.buf.lock().unwrap_or_else(|e| e.into_inner());
@@ -1047,6 +1065,9 @@ pub struct SchemaField {
     pub suggested: Option<&'static str>,
 }
 
+/// Files of a schema listed beside it.
+const SAMPLES: i64 = 50;
+
 #[derive(Debug, Serialize)]
 pub struct SchemaView {
     pub id: i64,
@@ -1062,6 +1083,8 @@ pub struct SchemaView {
     /// The other schema of the kind most like this one, to offer joining.
     pub closest: Option<Closest>,
     pub fields: Vec<SchemaField>,
+    /// Some of its files (Ring file ids), newest first.
+    pub samples: Vec<i64>,
 }
 
 /// How much a schema is like another one: names in both sets / all names.
@@ -1195,8 +1218,10 @@ impl Meta {
 
     pub fn schemas(&self) -> Result<SchemasView, MetaError> {
         let mut counts: HashMap<i64, (u64, u64)> = HashMap::new();
+        let mut samples: HashMap<i64, Vec<i64>> = HashMap::new();
         for j in &self.jobs {
             counts.extend(j.per_schema()?);
+            samples.extend(j.samples(SAMPLES)?);
         }
         let c = self.db.lock();
         let mut fields: HashMap<i64, Vec<SchemaField>> = HashMap::new();
@@ -1296,6 +1321,7 @@ impl Meta {
                     sets: sigs.get(&id).map_or(0, |s| s.len() as u64),
                     closest: closest(id, kind),
                     fields: fields.remove(&id).unwrap_or_default(),
+                    samples: samples.remove(&id).unwrap_or_default(),
                 }
             })
             .collect();

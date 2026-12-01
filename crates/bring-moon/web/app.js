@@ -758,7 +758,36 @@ function schemasView(ringId) {
   const render = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
-    root.innerHTML = schemasHtml(r, data, error);
+    root.innerHTML = schemasHtml(r, data, error, sampleFiles);
+    watchSamples();
+  };
+  // A schema's files are fetched when it comes into view (up to 50 each).
+  const sampleFiles = new Map();
+  let seen = null;
+  const watchSamples = () => {
+    seen?.disconnect();
+    seen = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        seen.unobserve(en.target);
+        loadSamples(en.target);
+      }
+    }, { rootMargin: "400px" });
+    for (const el of root.querySelectorAll("[data-schema-files]")) {
+      if (!sampleFiles.has(Number(el.closest("[data-schema]").dataset.schema))) seen.observe(el);
+    }
+  };
+  const loadSamples = async (el) => {
+    const id = Number(el.closest("[data-schema]").dataset.schema);
+    const sc = data?.schemas.find((s) => s.id === id);
+    if (!sc?.samples?.length) return;
+    try {
+      const files = await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${sc.samples.join(",")}`);
+      sampleFiles.set(id, files);
+      if (el.isConnected) el.innerHTML = schemaFilesHtml(ringId, sc, files);
+    } catch (err) {
+      if (el.isConnected) el.innerHTML = `<p class="tm-meta bm-pad tm-text-danger">${esc(err.message)}</p>`;
+    }
   };
   const load = async () => {
     try { data = await api("GET", `/api/rings/${ringId}/ring-api/meta/schemas`); error = null; }
@@ -787,6 +816,13 @@ function schemasView(ringId) {
       main.append(root);
       root.addEventListener("click", async (e) => {
         if (e.target.closest('[data-schemas-act="join-alike"]')) return joinAlike();
+        const open = e.target.closest("[data-sample]");
+        if (open) {
+          const files = sampleFiles.get(Number(open.closest("[data-schema]").dataset.schema)) || [];
+          const i = Number(open.dataset.sample);
+          if (files[i]) viewer(ringId, files.slice(), i, { has: () => false, load: async () => files, changed: () => {} });
+          return;
+        }
         const b = e.target.closest("[data-schema-act]");
         if (!b) return;
         const panel = b.closest("[data-schema]");
@@ -833,7 +869,17 @@ function schemasView(ringId) {
   };
 }
 
-function schemaPanel(sc, data) {
+function schemaFilesHtml(ringId, sc, files) {
+  if (!files) return `<div class="tm-skeleton bm-schema__wait"></div>`;
+  if (!files.length) return `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
+  const more = sc.files > files.length ? `<p class="tm-meta bm-schema__more">${num(files.length)} of ${num(sc.files)}</p>` : "";
+  return `<ul class="bm-schema__list">${files.map((f, i) => {
+    const t = thumbUrl(ringId, f);
+    return `<li><button type="button" class="bm-schema__file" data-sample="${i}" title="${esc(f.ring_path)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon("file", "tm-icon--sm")}</span>`}<span class="tm-truncate">${esc(f.name)}</span></button></li>`;
+  }).join("")}</ul>${more}`;
+}
+
+function schemaPanel(sc, data, ringId, sampleFiles) {
   const opts = (cur) => `<option value="">—</option>${data.targets.map((t) => `<option value="${t.id}" ${t.id === cur ? "selected" : ""}>${esc(t.label)}</option>`).join("")}`;
   const rows = sc.fields.map((f) => {
     const cur = f.target ?? (f.decided ? null : f.suggested);
@@ -852,8 +898,9 @@ function schemaPanel(sc, data) {
       <span class="tm-panel__meta">${plural(sc.files, "file", "files")}${sc.waiting ? ` · ${num(sc.waiting)} waiting` : ""} · ${picked}/${sc.fields.length} fields${sc.sets > 1 ? ` · ${sc.sets} sets` : ""}</span>
     </header>
     ${sc.closest ? `<p class="tm-meta bm-schema__like${sc.closest.very_like ? " bm-schema__like--very" : ""}">${sc.closest.shared} of ${sc.closest.all} fields like <strong>${esc(sc.closest.name || `Schema ${sc.closest.id}`)}</strong>${sc.closest.active ? "" : " (new)"}</p>` : ""}
-    <div class="tm-panel__body tm-panel__body--flush"><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table bm-schema">
-      <thead><tr><th>Field</th><th>Example</th><th>Index as</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+    <div class="tm-panel__body tm-panel__body--flush bm-schema__body"><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table bm-schema">
+      <thead><tr><th>Field</th><th>Example</th><th>Index as</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="bm-schema__side"><div class="bm-schema__files" data-schema-files aria-label="Files">${schemaFilesHtml(ringId, sc, sampleFiles.get(sc.id))}</div></div></div>
     <footer class="tm-panel__foot bm-schema__foot">
       <button class="tm-btn tm-btn--primary tm-btn--sm" type="button" data-schema-act="save">${sc.state === "new" ? "Index" : "Save"}</button>
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="all">All</button>
@@ -866,7 +913,7 @@ function schemaPanel(sc, data) {
   </section>`;
 }
 
-function schemasHtml(r, data, error) {
+function schemasHtml(r, data, error, sampleFiles) {
   const head = `<header class="tm-page-head"><div class="tm-page-head__text">
       <nav aria-label="Path"><ol class="tm-breadcrumbs bm-crumbs"><li><a href="${filesHref(r.ring_id)}">${esc(r.name)}</a></li><li><a href="${settingsHref(r.ring_id)}">Settings</a></li><li aria-current="page">Schemas</li></ol></nav>
       <h1 class="tm-page-title">Metadata schemas</h1></div></header>`;
@@ -879,7 +926,7 @@ function schemasHtml(r, data, error) {
   const known = data.schemas.filter((s) => s.state !== "new");
   const alike = fresh.filter((s) => s.closest?.very_like && s.closest.active).length;
   const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike">Join ${plural(alike, "very like schema", "very like schemas")}</button></div>` : "";
-  const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data)).join("")}</div>` : "";
+  const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data, r.ring_id, sampleFiles)).join("")}</div>` : "";
   return `${head}${joinAll}${group("New", fresh)}${group("Indexed", known)}`;
 }
 
@@ -2748,7 +2795,7 @@ function viewer(ringId, files, start, more) {
     if (!box) return;
     let m = metaCache.get(f.id);
     if (!m) {
-      try { m = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/ring-api/files/${f.id}/meta`); metaCache.set(f.id, m); }
+      try { m = await api("GET", `/api/rings/${encodeURIComponent(ringId)}/ring-api/files/${f.ring_file_id ?? f.id}/meta`); metaCache.set(f.id, m); }
       catch { return; }
     }
     if (files[i] !== f || !box.isConnected) return;
