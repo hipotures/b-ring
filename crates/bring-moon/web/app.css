@@ -368,3 +368,36 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-sgroup td:nth-child(n+4), .bm-sgroup th:nth-child(n+4) { width: 9rem; white-space: nowrap; }
 .bm-ml { margin-left: var(--tm-space-3); }
 .bm-schema__sort { white-space: nowrap; }
+
+/* ---------- Calendar ---------- */
+.bm-cal__year { margin-top: 1.25rem; }
+.bm-cal__title { display: flex; align-items: baseline; gap: .6rem; font-size: 1rem; margin: 0 0 .4rem; }
+.bm-cal__scroll { overflow-x: auto; padding-bottom: .25rem; }
+.bm-cal__grid {
+  --c: 11px;
+  display: grid; grid-template-columns: 2rem repeat(54, var(--c));
+  grid-template-rows: 1rem repeat(7, var(--c)); gap: 3px; width: max-content;
+}
+.bm-cal__month { grid-row: 1; font-size: .7rem; color: var(--tm-ink); opacity: .8; white-space: nowrap; }
+.bm-cal__wd { grid-column: 1; font-size: .65rem; line-height: var(--c); opacity: .7; }
+.bm-cal__days {
+  grid-column: 2 / -1; grid-row: 2 / -1; display: grid;
+  grid-template-rows: repeat(7, var(--c)); grid-auto-columns: var(--c); grid-auto-flow: column; gap: 3px;
+}
+.bm-cal__d, .bm-cal__pad { display: block; width: var(--c); height: var(--c); border-radius: 2px; padding: 0; border: 0; }
+.bm-cal__d { background: var(--tm-surface-alt); outline: 1px solid var(--tm-line-1); outline-offset: -1px; }
+.bm-cal__d--1 { background: color-mix(in srgb, var(--tm-accent) 25%, var(--tm-surface-alt)); }
+.bm-cal__d--2 { background: color-mix(in srgb, var(--tm-accent) 50%, var(--tm-surface-alt)); }
+.bm-cal__d--3 { background: color-mix(in srgb, var(--tm-accent) 75%, var(--tm-surface-alt)); }
+.bm-cal__d--4 { background: var(--tm-accent); }
+button.bm-cal__d { cursor: pointer; }
+button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outline-offset: 0; }
+.bm-cal__legend { display: inline-flex; align-items: center; gap: 3px; --c: 11px; }
+.bm-cal__day { margin-top: .75rem; padding: .75rem; }
+.bm-cal__dayhead { display: flex; align-items: center; gap: .6rem; margin-bottom: .6rem; }
+.bm-cal__files { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; max-height: 60vh; overflow-y: auto; }
+.bm-cal__file { display: block; width: 100%; aspect-ratio: 1; padding: 0; border: 0; background: var(--tm-surface-alt); cursor: pointer; border-radius: 4px; overflow: hidden; }
+.bm-cal__file img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bm-cal__file .bm-schema__noimg { display: grid; place-items: center; width: 100%; height: 100%; }
+.bm-cal__file:hover { outline: 2px solid var(--tm-accent); outline-offset: -2px; }
+@media (min-width: 1200px) { .bm-cal__grid { --c: 14px; } }

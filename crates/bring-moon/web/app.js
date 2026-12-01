@@ -24,6 +24,8 @@ const PATHS = {
   plus: "M8 2.5v11M2.5 8h11",
   settings: "M2 4h7M12 4h2M2 8h2M7 8h7M2 12h9M14 12h0M9 2.5v3M4 6.5v3M11 10.5v3",
   folder: "M1.5 3h5l1.5 1.5h6.5v9h-13z",
+  calendar: "M2 3.5h12v10H2zM2 6.5h12M5 2v3M11 2v3",
+  pin: "M8 14.5s-4.5-4.2-4.5-7.5a4.5 4.5 0 0 1 9 0c0 3.3-4.5 7.5-4.5 7.5zM8 8.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3",
   trash: "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4",
   refresh: "M13 3v3.5H9.5M12.6 6.5A5 5 0 1 0 13 9",
   edit: "M10.5 2.5l3 3L6 13H3v-3zM9 4l3 3",
@@ -337,7 +339,7 @@ function upArrow(h) {
   let m;
   let to = "";
   let tip = "";
-  if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/(?:settings|trash)$/))) {
+  if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/(?:settings|trash|calendar|map)$/))) {
     to = filesHref(m[1]); tip = `Back to ${ringById(m[1])?.name || "files"}`;
   } else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/files\/(.+)$/))) {
     const parts = decodeDir(m[2]).split("/").filter(Boolean);
@@ -358,6 +360,7 @@ function route() {
   let next;
   if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/settings$/)) && ringById(m[1])) next = ringView(m[1]);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/schemas$/)) && ringById(m[1])) next = schemasView(m[1]);
+  else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/calendar$/)) && ringById(m[1])) next = calendarView(m[1]);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)\/trash$/)) && ringById(m[1])) next = filesView(m[1], "", null, null, true);
   else if ((m = h.match(/^#\/ring\/([0-9a-f]+)(?:\/files(?:\/(.*))?)?$/)) && ringById(m[1])) {
     const qs = new URLSearchParams(query);
@@ -1361,6 +1364,7 @@ function decodeDir(s) {
 const filesHref = (ringId, dir = "") => (dir ? `#/ring/${ringId}/files/${encodeDir(dir)}` : `#/ring/${ringId}`);
 const settingsHref = (ringId) => `#/ring/${ringId}/settings`;
 const trashHref = (ringId) => `#/ring/${ringId}/trash`;
+const calendarHref = (ringId) => `#/ring/${ringId}/calendar`;
 const schemasHref = (ringId) => `#/ring/${ringId}/schemas`;
 /* The Ring folder of a file ("" at the top). */
 const fileDir = (f) => f.ring_path.slice(0, Math.max(0, f.ring_path.length - f.name.length - 1));
@@ -1904,6 +1908,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         <h1 class="tm-page-title tm-truncate">${esc(parts.at(-1) || r.name)}</h1>
         ${parts.length ? `<nav aria-label="Folder path"><ol class="tm-breadcrumbs bm-crumbs">${crumbs.join("")}</ol></nav>` : `<p class="tm-meta-row" id="fv-meta">${ringMeta(r)}</p>`}</div>
       <div class="bm-actions">
+        <a class="tm-btn tm-btn--outline tm-btn--icon" href="${calendarHref(ringId)}" aria-label="Calendar of ${esc(r.name)}" data-tm-tip="Calendar">${icon("calendar")}</a>
         ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--icon bm-iconcount" href="${trashHref(ringId)}" id="fv-trash" aria-label="Trash of ${esc(r.name)}" data-tm-tip="Trash">${icon("trash")}<span class="tm-badge tm-badge--count" id="fv-trash-n" hidden></span></a>` : ""}
         ${parts.length && r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
@@ -3201,6 +3206,150 @@ function viewer(ringId, files, start, more) {
   show();
   d.showModal();
   stage.focus({ preventScroll: true });
+}
+
+/* ---------- Calendar view --------------------------------------------- */
+
+/* Files taken per day, as a year of day squares per row (Monday first). A
+   day opens its files below its year. Dates are the files' own capture
+   dates, read by the Ring; files without one are only counted. */
+const CAL_KINDS = [["all", "All", -1], ["image", "Photos", 0], ["video", "Videos", 1], ["audio", "Audio", 2]];
+const CAL_WORDS = [["photo", "photos"], ["video", "videos"], ["recording", "recordings"]];
+const calCount = (n, k) => `${num(n)} ${CAL_WORDS[k][n === 1 ? 0 : 1]}`;
+const calDate = (d, opt) => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: "UTC", ...opt });
+
+function calendarView(ringId) {
+  let root;
+  let data = null;
+  let error = null;
+  let kind = pref("bm-cal-kind", "all");
+  let day = null; // { date, files, total } of the open day
+  const slot = () => CAL_KINDS.find((k) => k[0] === kind)?.[2] ?? -1;
+  const render = () => {
+    const r = ringById(ringId);
+    if (!r) { location.hash = "#/"; return; }
+    root.innerHTML = calendarHtml(r, data, error, kind, slot(), day);
+  };
+  const openDay = async (date) => {
+    if (day?.date === date) { day = null; return render(); }
+    day = { date, files: null, total: 0 };
+    render();
+    try {
+      const ids = await api("GET", `/api/rings/${ringId}/ring-api/meta/day?date=${date}&kind=${kind}`);
+      const files = [];
+      for (let i = 0; i < ids.length; i += 500) {
+        files.push(...await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${ids.slice(i, i + 500).join(",")}`));
+      }
+      if (day?.date !== date) return;
+      day = { date, files, total: ids.length };
+    } catch (err) {
+      if (day?.date !== date) return;
+      day = { date, files: [], total: 0, error: err.message };
+    }
+    if (root?.isConnected) render();
+  };
+  const load = async () => {
+    try { data = await api("GET", `/api/rings/${ringId}/ring-api/meta/calendar`); error = null; }
+    catch (err) { error = err.message; }
+    if (root?.isConnected) render();
+  };
+  return {
+    mount(main) {
+      root = document.createElement("div");
+      root.className = "bm-page";
+      main.append(root);
+      root.addEventListener("change", (e) => {
+        if (e.target.matches('input[name="cal-kind"]')) { kind = e.target.value; setPref("bm-cal-kind", kind); day = null; render(); }
+      });
+      root.addEventListener("click", (e) => {
+        const d = e.target.closest("[data-day]");
+        if (d) return openDay(d.dataset.day);
+        const f = e.target.closest("[data-cal-file]");
+        if (f && day?.files) viewer(ringId, day.files.slice(), Number(f.dataset.calFile), { has: () => false, load: async () => day.files, changed: () => {} });
+        if (e.target.closest("[data-cal-close]")) { day = null; render(); }
+      });
+      render();
+      load();
+    },
+    update() {},
+  };
+}
+
+function calendarHtml(r, data, error, kind, k, day) {
+  const head = `<header class="tm-page-head"><div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">Files on ${esc(r.name)}</div>
+    <h1 class="tm-page-title">Calendar</h1></div></header>`;
+  if (error) return `${head}<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body">${esc(error)}</div></div>`;
+  if (!data) return `${head}<div class="tm-skeleton bm-skel"></div>`;
+  const count = (row) => (k < 0 ? row[1] + row[2] + row[3] : row[k + 1]);
+  const byDay = new Map();
+  for (const row of data.days) { const n = count(row); if (n) byDay.set(row[0], row); }
+  const undated = k < 0 ? data.undated.reduce((a, b) => a + b, 0) : data.undated[k];
+  const dated = [...byDay.values()].reduce((a, row) => a + count(row), 0);
+  // Four shades, split at the quarters of the busy days.
+  const sorted = [...byDay.values()].map(count).sort((a, b) => a - b);
+  const q = [0.25, 0.5, 0.75].map((f) => sorted[Math.floor(f * (sorted.length - 1))] || 0);
+  const level = (n) => (!n ? 0 : n <= q[0] ? 1 : n <= q[1] ? 2 : n <= q[2] ? 3 : 4);
+  const years = [...new Set([...byDay.keys()].map((d) => Number(d.slice(0, 4))))].sort((a, b) => b - a);
+  const tip = (date, row) => {
+    const parts = (k < 0 ? [0, 1, 2] : [k]).filter((i) => row[i + 1]).map((i) => calCount(row[i + 1], i));
+    return `${calDate(date, { day: "numeric", month: "short", year: "numeric", weekday: "short" })} · ${parts.join(" · ")}`;
+  };
+  const months = [...Array(12)].map((_, m) => new Date(Date.UTC(2000, m, 1)).toLocaleDateString(undefined, { timeZone: "UTC", month: "short" }));
+  const yearHtml = (y) => {
+    const jan1 = Date.UTC(y, 0, 1);
+    const lead = (new Date(jan1).getUTCDay() + 6) % 7; // Monday first
+    const cells = [];
+    const monthCols = [];
+    let total = 0;
+    for (let i = 0; i < lead; i++) cells.push(`<i class="bm-cal__pad"></i>`);
+    for (let t = jan1; new Date(t).getUTCFullYear() === y; t += 86400000) {
+      const dt = new Date(t);
+      const date = dt.toISOString().slice(0, 10);
+      if (dt.getUTCDate() === 1) monthCols.push([dt.getUTCMonth(), Math.floor((cells.length) / 7)]);
+      const row = byDay.get(date);
+      const n = row ? count(row) : 0;
+      total += n;
+      cells.push(n
+        ? `<button type="button" class="bm-cal__d bm-cal__d--${level(n)}${day?.date === date ? " bm-cal__d--on" : ""}" data-day="${date}" data-tm-tip="${esc(tip(date, row))}" aria-label="${esc(tip(date, row))}"></button>`
+        : `<i class="bm-cal__d"></i>`);
+    }
+    const open = day && day.date.startsWith(`${y}-`) ? calDayHtml(r, day, k) : "";
+    return `<section class="bm-cal__year">
+      <h2 class="bm-cal__title"><span class="tm-num">${y}</span><span class="tm-meta tm-num">${num(total)}</span></h2>
+      <div class="bm-cal__scroll"><div class="bm-cal__grid">
+        ${monthCols.map(([m, c]) => `<span class="bm-cal__month" style="grid-column:${c + 2}">${esc(months[m])}</span>`).join("")}
+        <span class="bm-cal__wd" style="grid-row:2">${esc(calWeekday(0))}</span><span class="bm-cal__wd" style="grid-row:4">${esc(calWeekday(2))}</span><span class="bm-cal__wd" style="grid-row:6">${esc(calWeekday(4))}</span>
+        <div class="bm-cal__days">${cells.join("")}</div>
+      </div></div>${open}</section>`;
+  };
+  const toolbar = `<div class="tm-toolbar">
+    <fieldset class="tm-segmented tm-segmented--sm" aria-label="Kind"><legend class="tm-sr-only">Kind</legend>
+      ${CAL_KINDS.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="cal-kind" value="${id}" ${id === kind ? "checked" : ""}>${label}</label>`).join("")}
+    </fieldset>
+    <span class="tm-toolbar__spacer"></span>
+    <span class="tm-meta tm-num">${num(dated)} dated${undated ? ` · ${num(undated)} without a date` : ""}</span>
+    <span class="bm-cal__legend tm-meta" aria-hidden="true">Less ${[0, 1, 2, 3, 4].map((l) => `<i class="bm-cal__d bm-cal__d--${l}"></i>`).join("")} More</span>
+  </div>`;
+  const body = years.length ? years.map(yearHtml).join("")
+    : `<div class="tm-empty"><div class="tm-empty__title">No dated files${kind === "all" ? "" : " of this kind"}</div><p class="tm-empty__text">Dates come from the metadata of indexed schemas.</p></div>`;
+  return `${head}${toolbar}${body}`;
+}
+
+const calWeekday = (i) => new Date(Date.UTC(2024, 0, 1 + i)).toLocaleDateString(undefined, { timeZone: "UTC", weekday: "short" });
+
+function calDayHtml(r, day, k) {
+  const title = calDate(day.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  let body;
+  if (day.error) body = `<p class="tm-meta tm-text-danger bm-pad">${esc(day.error)}</p>`;
+  else if (!day.files) body = `<div class="tm-skeleton bm-schema__wait"></div>`;
+  else if (!day.files.length) body = `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
+  else body = `<ul class="bm-cal__files">${day.files.map((f, i) => {
+    const t = thumbUrl(r.ring_id, f);
+    return `<li><button type="button" class="bm-cal__file" data-cal-file="${i}" data-tm-tip="${esc(f.ring_path)}" aria-label="${esc(f.name)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon(f.kind === "video" ? "video" : f.kind === "image" ? "image" : "file")}</span>`}</button></li>`;
+  }).join("")}</ul>`;
+  const n = day.files && day.total > day.files.length ? ` · ${num(day.files.length)} of ${num(day.total)} here` : day.total ? ` · ${num(day.total)}` : "";
+  return `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>${esc(title)}</strong><span class="tm-meta tm-num">${n.replace(/^ · /, "")}</span><span class="tm-toolbar__spacer"></span>
+    <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-cal-close aria-label="Close" data-tm-tip="Close">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
 }
 
 /* ---------- Activity view --------------------------------------------- */
