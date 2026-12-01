@@ -3485,7 +3485,8 @@ const MAP_LAYERS = {
   sat: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", "Imagery &copy; Esri, Maxar, Earthstar Geographics", 19],
 };
 const MAP_MAX = 19;
-const MAP_LIST = 1000;
+/* A place with more files than this offers a picker of their dates. */
+const MAP_PICK = 300;
 /* Files closer than this (metres) are one spot: GPS wanders a few metres
    between shots in one room. This browser's choice (Settings); 0 = off. */
 const mapGroupM = () => { const v = parseInt(pref("bm-map-group", "30"), 10); return Number.isFinite(v) ? Math.min(1000, Math.max(0, v)) : 30; };
@@ -3539,6 +3540,8 @@ function mapView(ringId) {
   let spot = null; // { ids, files, error, picked } of the open group or picked area
   let picking = false; // the next drag picks an area
   let area = null; // the picked area on the map (an L.rectangle)
+  let pickedAt = 0; // when the last drag-pick ended (its own click must not undo it)
+  let tById = new Map(); // Ring file id -> when taken (seconds, local time as UTC)
   const viewKey = `bm-map-view-${ringId}`;
   const slot = () => CAL_KINDS.find((k) => k[0] === kind)?.[2] ?? -1;
 
@@ -3574,6 +3577,8 @@ function mapView(ringId) {
     return idx;
   };
   const build = () => {
+    tById = new Map();
+    for (let i = 0; i < data.ids.length; i++) tById.set(data.ids[i], data.t?.[i] ?? null);
     const idx = shown();
     const features = mapSpots(data.lat, data.lon, idx, mapGroupM()).map((sp) => ({
       type: "Feature",
@@ -3621,55 +3626,166 @@ function mapView(ringId) {
     openSpot(f.properties.ids);
   };
   const clearArea = () => { area?.remove(); area = null; };
-  const openSpot = async (ids, picked = false) => {
+  /* The files below the map, newest first (or oldest), a page at a time.
+     Over MAP_PICK of them a picker of their months (then days) narrows them. */
+  const tOf = (id) => tById.get(id) ?? null;
+  const sortIds = (ids, order) => ids.slice().sort((x, y) => {
+    const a = tOf(x);
+    const b = tOf(y);
+    if (a === null || b === null) return a === null ? (b === null ? 0 : 1) : -1;
+    return order === "oldest" ? a - b : b - a;
+  });
+  const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+  const spotSel = () => {
+    const { y, m, d } = spot;
+    if (y === null) return spot.all;
+    return spot.all.filter((id) => {
+      const t = tOf(id);
+      if (y === "none") return t === null;
+      if (t === null) return false;
+      const s = ymd(t);
+      return s.startsWith(String(y)) && (m === null || s.slice(5, 7) === m) && (d === null || s.slice(8, 10) === d);
+    });
+  };
+  const openSpot = (ids, picked = false) => {
     if (!picked) clearArea();
-    spot = { ids, files: null, picked };
-    paintSpot();
-    if (!ids.length) { spot.files = []; return paintSpot(); }
-    try {
-      const want = ids.slice(0, MAP_LIST);
-      const files = [];
-      for (let i = 0; i < want.length; i += 500) {
-        files.push(...await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${want.slice(i, i + 500).join(",")}`));
-      }
-      if (spot?.ids !== ids) return;
-      spot.files = files;
-      if (!picked && files.length === 1 && ids.length === 1) {
-        spot = null;
-        paintSpot();
-        viewer(ringId, files, 0, { has: () => false, load: async () => files, changed: () => {} });
-        return;
-      }
-    } catch (err) {
-      if (spot?.ids !== ids) return;
-      spot.files = [];
-      spot.error = err.message;
+    // One file opens at once.
+    if (!picked && ids.length === 1) {
+      spot = null;
+      paintSpot();
+      api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${ids[0]}`).then((files) => {
+        if (files.length) viewer(ringId, files, 0, { has: () => false, load: async () => files, changed: () => {} });
+        else { spot = { all: ids, picked, y: null, m: null, d: null, order: "newest" }; restartSpot(); }
+      }).catch(() => {});
+      return;
     }
+    spot = { all: sortIds(ids, pref("bm-map-order", "newest")), picked, y: null, m: null, d: null, order: pref("bm-map-order", "newest") };
+    restartSpot();
+  };
+  /* The picked dates or order changed: the first page again. */
+  const restartSpot = () => {
+    if (!spot) return;
+    spot.sel = spotSel();
+    spot.files = null;
+    spot.offset = 0;
+    spot.done = !spot.sel.length;
+    spot.error = null;
+    if (!spot.sel.length) spot.files = [];
     paintSpot();
+    moreSpot();
+  };
+  const moreSpot = async () => {
+    const sp = spot;
+    if (!sp || sp.done || sp.loading) return sp?.loading;
+    sp.loading = (async () => {
+      try {
+        const want = sp.sel.slice(sp.offset, sp.offset + CAL_PAGE);
+        const files = await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${want.join(",")}`);
+        if (spot !== sp) return;
+        const from = sp.files?.length || 0;
+        sp.files = [...(sp.files || []), ...files];
+        sp.offset += want.length;
+        sp.done = sp.offset >= sp.sel.length;
+        const list = root?.isConnected && $("#map-spot .bm-cal__files", root);
+        if (list && from) {
+          list.insertAdjacentHTML("beforeend", calTiles(ringId, sp.files, from).replaceAll("data-cal-file=", "data-map-file="));
+          const n = $("#map-spot-n", root);
+          if (n) n.textContent = spotCount(sp);
+        } else paintSpot();
+        const l = root?.isConnected && $("#map-spot .bm-cal__files", root);
+        if (l && !sp.done && l.scrollTop + l.clientHeight > l.scrollHeight - 600) setTimeout(moreSpot);
+      } catch (err) {
+        if (spot !== sp) return;
+        sp.error = err.message;
+        sp.done = true;
+        paintSpot();
+      } finally {
+        sp.loading = null;
+      }
+    })();
+    return sp.loading;
+  };
+  const spotCount = (sp) => {
+    const missing = sp.offset - (sp.files?.length || 0);
+    const n = sp.sel.length;
+    return missing > 0 ? `${num(n - missing)} of ${plural(n, "file", "files")} here` : plural(n, "file", "files");
   };
   const closeSpot = () => { spot = null; clearArea(); paintSpot(); };
+  /* Months of the spot's files (and the days of the picked month). */
+  const spotPicker = (sp) => {
+    const byMonth = new Map();
+    let none = 0;
+    for (const id of sp.all) {
+      const t = tOf(id);
+      if (t === null) { none++; continue; }
+      const k = ymd(t).slice(0, 7);
+      byMonth.set(k, (byMonth.get(k) || 0) + 1);
+    }
+    const ys = [...new Set([...byMonth.keys()].map((k) => Number(k.slice(0, 4))))].sort((a, b) => b - a);
+    const months = calMonths();
+    const vals = [...byMonth.values()].sort((a, b) => a - b);
+    const q = [0.25, 0.5, 0.75].map((f) => vals[Math.floor(f * (vals.length - 1))] || 0);
+    const lv = (n) => (!n ? 0 : n <= q[0] ? 1 : n <= q[1] ? 2 : n <= q[2] ? 3 : 4);
+    const rows = ys.map((y) => {
+      let total = 0;
+      const cells = months.map((name, i) => {
+        const key = `${y}-${String(i + 1).padStart(2, "0")}`;
+        const n = byMonth.get(key) || 0;
+        total += n;
+        if (!n) return `<i class="bm-cal__d bm-cal__m"></i>`;
+        const on = sp.y === y && sp.m === key.slice(5);
+        return `<button type="button" class="bm-cal__d bm-cal__m bm-cal__d--${lv(n)}${on ? " bm-cal__d--on" : ""}" data-sp-ym="${key}" data-tm-tip="${esc(`${name} ${y} · ${plural(n, "file", "files")}`)}" aria-label="${esc(`${name} ${y}, ${plural(n, "file", "files")}`)}"></button>`;
+      }).join("");
+      return `<button type="button" class="bm-cal__oy tm-num${sp.y === y && sp.m === null ? " bm-cal__oy--on" : ""}" data-sp-y="${y}">${y}</button><span class="bm-cal__on tm-meta tm-num">${num(total)}</span>${cells}`;
+    }).join("");
+    let days = "";
+    if (sp.m !== null) {
+      const dim = new Date(Date.UTC(sp.y, Number(sp.m), 0)).getUTCDate();
+      const byDay = new Map();
+      for (const id of sp.all) {
+        const t = tOf(id);
+        if (t === null) continue;
+        const s = ymd(t);
+        if (s.startsWith(`${sp.y}-${sp.m}`)) byDay.set(s.slice(8, 10), (byDay.get(s.slice(8, 10)) || 0) + 1);
+      }
+      const dv = [...byDay.values()].sort((a, b) => a - b);
+      const dq = [0.25, 0.5, 0.75].map((f) => dv[Math.floor(f * (dv.length - 1))] || 0);
+      const dl = (n) => (!n ? 0 : n <= dq[0] ? 1 : n <= dq[1] ? 2 : n <= dq[2] ? 3 : 4);
+      days = `<div class="bm-spot__days">${[...Array(dim)].map((_, i) => {
+        const dd = String(i + 1).padStart(2, "0");
+        const n = byDay.get(dd) || 0;
+        const tip = `${calDate(`${sp.y}-${sp.m}-${dd}`, { day: "numeric", month: "short", year: "numeric" })} · ${plural(n, "file", "files")}`;
+        return n ? `<button type="button" class="bm-cal__d bm-spot__day bm-cal__d--${dl(n)}${sp.d === dd ? " bm-cal__d--on" : ""}" data-sp-d="${dd}" data-tm-tip="${esc(tip)}" aria-label="${esc(tip)}"><span>${i + 1}</span></button>`
+          : `<i class="bm-cal__d bm-spot__day"><span>${i + 1}</span></i>`;
+      }).join("")}</div>`;
+    }
+    return `<div class="bm-spot__pick"><div class="bm-spot__chips">
+        <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" data-sp-y="" aria-pressed="${sp.y === null}">All dates</button>
+        ${none ? `<button type="button" class="tm-btn tm-btn--outline tm-btn--sm" data-sp-y="none" aria-pressed="${sp.y === "none"}">No date · ${num(none)}</button>` : ""}</div>
+      <div class="bm-cal__over bm-spot__over"><span></span><span></span>${months.map((m) => `<span class="bm-cal__month">${esc(m)}</span>`).join("")}${rows}</div>${days}</div>`;
+  };
   const paintSpot = () => {
     const el = root?.querySelector("#map-spot");
     if (!el) return;
     if (!spot) { el.innerHTML = ""; return; }
     const r = ringById(ringId);
+    const sp = spot;
     let body;
-    if (spot.error) body = `<p class="tm-meta tm-text-danger bm-pad">${esc(spot.error)}</p>`;
-    else if (!spot.files) body = `<div class="tm-skeleton bm-schema__wait"></div>`;
-    else if (!spot.ids.length) body = "";
-    else if (!spot.files.length) body = `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
-    else body = `<ul class="bm-cal__files">${spot.files.map((f, i) => {
-      const t = thumbUrl(r.ring_id, f);
-      return `<li><button type="button" class="bm-cal__file" data-map-file="${i}" data-tm-tip="${esc(f.ring_path)}" aria-label="${esc(f.name)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon(f.kind === "video" ? "video" : f.kind === "image" ? "image" : "file")}</span>`}</button></li>`;
-    }).join("")}</ul>`;
-    const n = spot.ids.length;
-    const count = spot.files && spot.files.length < Math.min(n, MAP_LIST) ? `${num(spot.files.length)} of ${plural(n, "file", "files")} here` : plural(n, "file", "files");
+    if (sp.error && !sp.files?.length) body = `<p class="tm-meta tm-text-danger bm-pad">${esc(sp.error)}</p>`;
+    else if (!sp.files) body = `<div class="tm-skeleton bm-schema__wait"></div>`;
+    else if (!sp.sel.length) body = "";
+    else if (!sp.files.length && sp.done) body = `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
+    else body = `<ul class="bm-cal__files">${calTiles(r.ring_id, sp.files, 0).replaceAll("data-cal-file=", "data-map-file=")}</ul>`;
+    const n = sp.sel.length;
     const acts = n ? `${r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-map-act="tag">${icon("tag", "tm-icon--sm")}Tag…</button>` : ""}
       <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-map-act="hide">Hide</button>
       ${r.show_trash !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-map-act="trash">${icon("trash", "tm-icon--sm")}Trash</button>` : ""}` : "";
-    el.innerHTML = `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>${spot.picked ? "Picked" : "In this place"}</strong><span class="tm-meta tm-num">${count}</span><span class="tm-toolbar__spacer"></span>
-      ${acts}<button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-map-close aria-label="Close" data-tm-tip="Close (Esc)">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
-    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const order = sp.all.length > 1 ? `<fieldset class="tm-segmented tm-segmented--sm" aria-label="Order"><legend class="tm-sr-only">Order</legend>
+      ${[["newest", "Newest"], ["oldest", "Oldest"]].map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="map-order" value="${id}" ${id === sp.order ? "checked" : ""}>${label}</label>`).join("")}</fieldset>` : "";
+    el.innerHTML = `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>${sp.picked ? "Picked" : "In this place"}</strong><span class="tm-meta tm-num" id="map-spot-n">${spotCount(sp)}</span><span class="tm-toolbar__spacer"></span>
+      ${order}${acts}<button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-map-close aria-label="Close" data-tm-tip="Close (Esc)">${icon("x", "tm-icon--sm")}</button></div>
+      ${sp.all.length > MAP_PICK ? spotPicker(sp) : ""}${body}</div>`;
+    if (!sp.keepScroll) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
   /* After a change the files may have left the map (Trash, hidden). */
   const reload = async () => {
@@ -3679,7 +3795,7 @@ function mapView(ringId) {
     paint();
   };
   const act = async (what) => {
-    const ids = spot?.ids;
+    const ids = spot?.sel;
     if (!ids?.length) return;
     const n = ids.length;
     const done = () => { closeSpot(); reload(); };
@@ -3721,6 +3837,7 @@ function mapView(ringId) {
     }, true);
     const end = (e) => {
       if (!from) return;
+      pickedAt = Date.now();
       const b = L.latLngBounds(from, map.mouseEventToLatLng(e));
       from = null;
       if (dragging) map.dragging.enable();
@@ -3766,6 +3883,8 @@ function mapView(ringId) {
       const lons = features.map((f) => f.geometry.coordinates[0]);
       map.fitBounds([[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]], { padding: [30, 30], maxZoom: 15 });
     } else map.setView([30, 10], 2);
+    // A click on the map (not on a group) lets the picked area go.
+    map.on("click", () => { if (area && Date.now() - pickedAt > 400) closeSpot(); });
     map.on("moveend", () => {
       paint();
       const c = map.getCenter();
@@ -3781,7 +3900,13 @@ function mapView(ringId) {
       main.append(root);
       root.innerHTML = `${head()}${toolbar(null)}<div id="map-box" class="bm-map tm-skeleton"></div><div id="map-spot"></div>`;
       root.addEventListener("change", (e) => {
-        if (e.target.matches('input[name="map-kind"]')) {
+        if (e.target.matches('input[name="map-order"]') && spot) {
+          spot.order = e.target.value; setPref("bm-map-order", spot.order);
+          spot.all = sortIds(spot.all, spot.order);
+          spot.keepScroll = true;
+          restartSpot();
+          spot.keepScroll = false;
+        } else if (e.target.matches('input[name="map-kind"]')) {
           kind = e.target.value; setPref("bm-map-kind", kind);
           closeSpot();
           if (data && map) { build(); paint(); }
@@ -3792,12 +3917,39 @@ function mapView(ringId) {
       });
       root.addEventListener("click", (e) => {
         const f = e.target.closest("[data-map-file]");
-        if (f && spot?.files) viewer(ringId, spot.files.slice(), Number(f.dataset.mapFile), { has: () => false, load: async () => spot.files, changed: () => {} });
+        if (f && spot?.files) {
+          const sp = spot;
+          viewer(ringId, sp.files.slice(), Number(f.dataset.mapFile), {
+            has: () => spot === sp && !sp.done,
+            load: async () => { await moreSpot(); return sp.files.slice(); },
+            changed: () => {},
+          });
+        }
+        const py = e.target.closest("[data-sp-y]");
+        const pym = e.target.closest("[data-sp-ym]");
+        const pd = e.target.closest("[data-sp-d]");
+        if (spot && (py || pym || pd)) {
+          if (py) { const v = py.dataset.spY; spot.y = v === "" ? null : v === "none" ? "none" : Number(v); spot.m = null; spot.d = null; }
+          if (pym) {
+            const [y, m] = pym.dataset.spYm.split("-");
+            if (spot.y === Number(y) && spot.m === m) { spot.m = null; } else { spot.y = Number(y); spot.m = m; }
+            spot.d = null;
+          }
+          if (pd) spot.d = spot.d === pd.dataset.spD ? null : pd.dataset.spD;
+          spot.keepScroll = true;
+          restartSpot();
+          spot.keepScroll = false;
+        }
         if (e.target.closest("[data-map-close]")) closeSpot();
         const a = e.target.closest("[data-map-act]");
         if (a) act(a.dataset.mapAct);
         if (e.target.closest("#map-pick")) setPicking(!picking);
       });
+      // Scroll events do not bubble: listen while capturing.
+      root.addEventListener("scroll", (e) => {
+        const l = e.target;
+        if (l.matches?.("#map-spot .bm-cal__files") && l.scrollTop + l.clientHeight > l.scrollHeight - 600) moreSpot();
+      }, true);
       document.addEventListener("keydown", onKey);
       start();
     },

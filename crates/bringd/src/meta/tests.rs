@@ -675,4 +675,6 @@ fn calendar_day_and_points_count_live_shown_files() {
     assert_eq!(ids, vec![a, b]);
     let i = p.ids.iter().position(|&x| x == a).unwrap();
     assert!((p.lat[i] - 52.22972).abs() < 1e-4 && (p.lon[i] - 21.01167).abs() < 1e-4, "{p:?}");
+    // 2025-06-01 10:20:30 as written, counted as UTC.
+    assert_eq!(p.t[i], Some(1_748_773_230));
 }

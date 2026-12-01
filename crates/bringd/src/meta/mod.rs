@@ -870,16 +870,17 @@ impl MetaJob {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Live files with a location: (file id, lat, lon).
-    fn points(&self) -> Result<Vec<(i64, f64, f64)>, DbError> {
+    /// Live files with a location: (file id, lat, lon, when taken). The
+    /// time is the capture time as written (local), counted as if UTC.
+    fn points(&self) -> Result<Vec<(i64, f64, f64, Option<i64>)>, DbError> {
         let c = self.conn();
         let mut stmt = c.prepare(&format!(
-            "SELECT i.file_id, i.lat, i.lon FROM m.items i
+            "SELECT i.file_id, i.lat, i.lon, CAST(strftime('%s', substr(i.taken_at, 1, 19)) AS INTEGER) FROM m.items i
              JOIN files f ON f.id = i.file_id AND f.deleted = 0
              WHERE i.lat IS NOT NULL AND i.lon IS NOT NULL
                AND NOT (i.lat = 0 AND i.lon = 0) AND {SHOWN}"
         ))?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1146,6 +1147,9 @@ pub struct Points {
     pub lon: Vec<f64>,
     /// 0 photo, 1 video, 2 audio.
     pub kind: Vec<u8>,
+    /// When taken: seconds from 1970 of the local capture time read as UTC
+    /// (so its date is the calendar's day); null when not known.
+    pub t: Vec<Option<i64>>,
 }
 
 /// Files of a schema listed beside it.
@@ -1326,12 +1330,13 @@ impl Meta {
         let mut p = Points::default();
         for j in &self.jobs {
             let k = kind_slot(j.kind) as u8;
-            for (id, lat, lon) in j.points()? {
+            for (id, lat, lon, t) in j.points()? {
                 p.ids.push(id);
                 // ~1 m is plenty on a map, and keeps the answer small.
                 p.lat.push((lat * 1e5).round() / 1e5);
                 p.lon.push((lon * 1e5).round() / 1e5);
                 p.kind.push(k);
+                p.t.push(t);
             }
         }
         Ok(p)

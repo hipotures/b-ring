@@ -430,3 +430,11 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 .bm-map .bm-map__area { stroke: var(--tm-ink); fill: var(--tm-ink); }
 .bm-map .leaflet-control-attribution { font-size: 10px; }
 @media (max-width: 899px) { .bm-map { height: calc(100vh - 17rem); } }
+
+/* ---------- A map place's dates ---------- */
+.bm-spot__pick { margin-bottom: .75rem; }
+.bm-spot__chips { display: flex; gap: .4rem; flex-wrap: wrap; }
+.bm-spot__over { margin-top: .5rem; }
+.bm-spot__days { display: grid; grid-template-columns: repeat(auto-fill, minmax(1.9rem, 1fr)); gap: 3px; margin-top: .6rem; max-width: 56rem; }
+.bm-cal__d.bm-spot__day { width: auto; height: 1.6rem; display: grid; place-items: center; font-size: .7rem; color: var(--tm-ink); }
+.bm-cal__d.bm-spot__day span { opacity: .8; }
