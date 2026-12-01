@@ -370,6 +370,16 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-schema__sort { white-space: nowrap; }
 
 /* ---------- Calendar ---------- */
+.bm-cal__over {
+  display: grid; grid-template-columns: 3rem 4.5rem repeat(12, minmax(0, 1fr));
+  gap: 3px; align-items: center; margin-top: 1rem; max-width: 56rem;
+}
+.bm-cal__over .bm-cal__month { grid-row: auto; }
+.bm-cal__oy { font: inherit; font-size: .85rem; color: var(--tm-ink); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; opacity: .75; }
+.bm-cal__oy:hover { opacity: 1; text-decoration: underline; }
+.bm-cal__oy--on { opacity: 1; font-weight: 700; color: var(--tm-accent); }
+.bm-cal__on { font-size: .75rem; text-align: right; padding-right: .5rem; }
+.bm-cal__d.bm-cal__m { width: auto; height: 14px; }
 .bm-cal__year { margin-top: 1.25rem; }
 .bm-cal__title { display: flex; align-items: baseline; gap: .6rem; font-size: 1rem; margin: 0 0 .4rem; }
 .bm-cal__scroll { overflow-x: auto; padding-bottom: .25rem; }
@@ -404,12 +414,17 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 
 /* ---------- Map ---------- */
 .bm-map { height: calc(100vh - 15rem); min-height: 22rem; margin-top: .75rem; border: 1px solid var(--tm-line-1); border-radius: 4px; z-index: 0; }
+/* Markers in the theme's ink (dark on a light map, light on a dark one):
+   green or orange would sink into parks, roads and fields. */
 .bm-map .bm-map__pt {
   display: grid; place-items: center; border-radius: 50%;
-  background: color-mix(in srgb, var(--tm-accent) 85%, transparent); color: #fff;
-  border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 1px 4px rgba(0,0,0,.35);
-  font: 600 12px/1 var(--tm-font-mono, monospace); cursor: pointer;
+  background: var(--tm-ink); color: var(--tm-surface);
+  border: 2px solid var(--tm-surface); box-shadow: 0 0 0 1px var(--tm-ink), 0 1px 5px rgba(0,0,0,.5);
+  font: 700 12px/1 var(--tm-font-mono, monospace); cursor: pointer;
 }
-.bm-map .bm-map__pt--one { background: var(--tm-accent); }
+.bm-map .bm-map__pt:hover, .bm-map .bm-map__pt:focus-visible { background: var(--tm-accent); color: #fff; z-index: 1000 !important; }
+/* The street map dimmed to the dark theme; satellite stays as it is. */
+:root[data-tm-theme="dark"] .bm-map--street .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
+:root[data-tm-theme="dark"] .bm-map--street { background: #1d1f21; }
 .bm-map .leaflet-control-attribution { font-size: 10px; }
 @media (max-width: 899px) { .bm-map { height: calc(100vh - 17rem); } }

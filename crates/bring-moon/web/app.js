@@ -3213,48 +3213,88 @@ function viewer(ringId, files, start, more) {
 
 /* ---------- Calendar view --------------------------------------------- */
 
-/* Files taken per day, as a year of day squares per row (Monday first). A
-   day opens its files below its year. Dates are the files' own capture
-   dates, read by the Ring; files without one are only counted. */
+/* Files taken per day. On top a row of twelve months per year; one year at
+   a time opens as day squares (Monday first), and a day opens its files
+   below it, a page at a time. Dates are the files' own capture dates, read
+   by the Ring; files without one are only counted. */
 const CAL_KINDS = [["all", "All", -1], ["image", "Photos", 0], ["video", "Videos", 1], ["audio", "Audio", 2]];
 const CAL_WORDS = [["photo", "photos"], ["video", "videos"], ["recording", "recordings"]];
+const CAL_PAGE = 240;
 const calCount = (n, k) => `${num(n)} ${CAL_WORDS[k][n === 1 ? 0 : 1]}`;
 const calDate = (d, opt) => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: "UTC", ...opt });
+const calMonths = () => [...Array(12)].map((_, m) => new Date(Date.UTC(2000, m, 1)).toLocaleDateString(undefined, { timeZone: "UTC", month: "short" }));
 
 function calendarView(ringId) {
   let root;
   let data = null;
   let error = null;
   let kind = pref("bm-cal-kind", "all");
-  let day = null; // { date, files, total } of the open day
+  let year = null; // the open year; the newest when null
+  // The open day: { date, total, files, offset (ids asked so far), done, loading, error }.
+  let day = null;
   const slot = () => CAL_KINDS.find((k) => k[0] === kind)?.[2] ?? -1;
   const render = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
-    root.innerHTML = calendarHtml(r, data, error, kind, slot(), day);
+    root.innerHTML = calendarHtml(r, data, error, kind, slot(), year, day);
   };
-  const openDay = async (date) => {
-    if (day?.date === date) { day = null; return render(); }
-    day = { date, files: null, total: 0 };
-    render();
-    try {
-      const ids = await api("GET", `/api/rings/${ringId}/ring-api/meta/day?date=${date}&kind=${kind}`);
-      const files = [];
-      for (let i = 0; i < ids.length; i += 500) {
-        files.push(...await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${ids.slice(i, i + 500).join(",")}`));
+  const dayTotal = (date) => {
+    const row = data?.days.find((d) => d[0] === date);
+    const k = slot();
+    return row ? (k < 0 ? row[1] + row[2] + row[3] : row[k + 1]) : 0;
+  };
+  /* The next page of the open day: appended in place, so the list keeps
+     its scroll position. */
+  const loadMore = async () => {
+    const d = day;
+    if (!d || d.done || d.loading) return d?.loading;
+    d.loading = (async () => {
+      try {
+        const ids = await api("GET", `/api/rings/${ringId}/ring-api/meta/day?date=${d.date}&kind=${kind}&offset=${d.offset}&limit=${CAL_PAGE}`);
+        const files = ids.length ? await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${ids.join(",")}`) : [];
+        if (day !== d) return;
+        const from = d.files?.length || 0;
+        d.files = [...(d.files || []), ...files];
+        d.offset += ids.length;
+        d.done = ids.length !== CAL_PAGE; // an older Ring answers the whole day at once
+        const list = root?.isConnected && $(".bm-cal__files", root);
+        if (list && from) {
+          list.insertAdjacentHTML("beforeend", calTiles(ringId, d.files, from));
+          const n = $("#cal-day-n", root);
+          if (n) n.textContent = calDayCount(d);
+        } else if (root?.isConnected) render();
+        // A tall window can show the whole page: ask for the next one.
+        const l = root?.isConnected && $(".bm-cal__files", root);
+        if (l && !d.done && nearEnd(l)) setTimeout(loadMore);
+      } catch (err) {
+        if (day !== d) return;
+        d.error = err.message;
+        d.done = true;
+        if (root?.isConnected) render();
+      } finally {
+        d.loading = null;
       }
-      if (day?.date !== date) return;
-      day = { date, files, total: ids.length };
-    } catch (err) {
-      if (day?.date !== date) return;
-      day = { date, files: [], total: 0, error: err.message };
-    }
-    if (root?.isConnected) render();
+    })();
+    return d.loading;
   };
+  const nearEnd = (list) => list.scrollTop + list.clientHeight > list.scrollHeight - 600;
+  const openDay = (date) => {
+    if (day?.date === date) { day = null; return render(); }
+    day = { date, total: dayTotal(date), files: null, offset: 0, done: false, loading: null };
+    render();
+    loadMore();
+  };
+  const closeDay = () => { day = null; render(); };
   const load = async () => {
     try { data = await api("GET", `/api/rings/${ringId}/ring-api/meta/calendar`); error = null; }
     catch (err) { error = err.message; }
     if (root?.isConnected) render();
+  };
+  const onKey = (e) => {
+    if (!root.isConnected) { document.removeEventListener("keydown", onKey); return; }
+    if (e.key !== "Escape" || !day || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    closeDay();
   };
   return {
     mount(main) {
@@ -3265,12 +3305,31 @@ function calendarView(ringId) {
         if (e.target.matches('input[name="cal-kind"]')) { kind = e.target.value; setPref("bm-cal-kind", kind); day = null; render(); }
       });
       root.addEventListener("click", (e) => {
+        const y = e.target.closest("[data-year]");
+        if (y) {
+          const ny = Number(y.dataset.year);
+          if (ny !== year) { year = ny; day = null; render(); }
+          $(".bm-cal__year", root)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          return;
+        }
         const d = e.target.closest("[data-day]");
         if (d) return openDay(d.dataset.day);
         const f = e.target.closest("[data-cal-file]");
-        if (f && day?.files) viewer(ringId, day.files.slice(), Number(f.dataset.calFile), { has: () => false, load: async () => day.files, changed: () => {} });
-        if (e.target.closest("[data-cal-close]")) { day = null; render(); }
+        if (f && day?.files) {
+          const d0 = day;
+          viewer(ringId, d0.files.slice(), Number(f.dataset.calFile), {
+            has: () => day === d0 && !d0.done,
+            load: async () => { await loadMore(); return d0.files.slice(); },
+            changed: () => {},
+          });
+        }
+        if (e.target.closest("[data-cal-close]")) closeDay();
       });
+      // Scroll events do not bubble: listen while capturing.
+      root.addEventListener("scroll", (e) => {
+        if (e.target.matches?.(".bm-cal__files") && nearEnd(e.target)) loadMore();
+      }, true);
+      document.addEventListener("keydown", onKey);
       render();
       load();
     },
@@ -3278,26 +3337,58 @@ function calendarView(ringId) {
   };
 }
 
-function calendarHtml(r, data, error, kind, k, day) {
+function calendarHtml(r, data, error, kind, k, year, day) {
   const head = `<header class="tm-page-head"><div class="tm-page-head__text"><div class="tm-eyebrow tm-truncate">Files on ${esc(r.name)}</div>
     <h1 class="tm-page-title">Calendar</h1></div></header>`;
   if (error) return `${head}<div class="tm-alert tm-alert--danger" role="alert"><div class="tm-alert__body">${esc(error)}</div></div>`;
   if (!data) return `${head}<div class="tm-skeleton bm-skel"></div>`;
   const count = (row) => (k < 0 ? row[1] + row[2] + row[3] : row[k + 1]);
   const byDay = new Map();
-  for (const row of data.days) { const n = count(row); if (n) byDay.set(row[0], row); }
+  const byMonth = new Map(); // "YYYY-MM" -> [photos, videos, audio]
+  for (const row of data.days) {
+    if (!count(row)) continue;
+    byDay.set(row[0], row);
+    const m = byMonth.get(row[0].slice(0, 7)) || [0, 0, 0];
+    for (let i = 0; i < 3; i++) m[i] += row[i + 1];
+    byMonth.set(row[0].slice(0, 7), m);
+  }
   const undated = k < 0 ? data.undated.reduce((a, b) => a + b, 0) : data.undated[k];
   const dated = [...byDay.values()].reduce((a, row) => a + count(row), 0);
-  // Four shades, split at the quarters of the busy days.
-  const sorted = [...byDay.values()].map(count).sort((a, b) => a - b);
-  const q = [0.25, 0.5, 0.75].map((f) => sorted[Math.floor(f * (sorted.length - 1))] || 0);
-  const level = (n) => (!n ? 0 : n <= q[0] ? 1 : n <= q[1] ? 2 : n <= q[2] ? 3 : 4);
-  const years = [...new Set([...byDay.keys()].map((d) => Number(d.slice(0, 4))))].sort((a, b) => b - a);
-  const tip = (date, row) => {
-    const parts = (k < 0 ? [0, 1, 2] : [k]).filter((i) => row[i + 1]).map((i) => calCount(row[i + 1], i));
-    return `${calDate(date, { day: "numeric", month: "short", year: "numeric", weekday: "short" })} · ${parts.join(" · ")}`;
+  // Four shades, split at the quarters of the busy days (months).
+  const levels = (ns) => {
+    const s = ns.slice().sort((a, b) => a - b);
+    const q = [0.25, 0.5, 0.75].map((f) => s[Math.floor(f * (s.length - 1))] || 0);
+    return (n) => (!n ? 0 : n <= q[0] ? 1 : n <= q[1] ? 2 : n <= q[2] ? 3 : 4);
   };
-  const months = [...Array(12)].map((_, m) => new Date(Date.UTC(2000, m, 1)).toLocaleDateString(undefined, { timeZone: "UTC", month: "short" }));
+  const level = levels([...byDay.values()].map(count));
+  const mcount = (m) => (k < 0 ? m[0] + m[1] + m[2] : m[k]);
+  const mlevel = levels([...byMonth.values()].map(mcount));
+  const dYears = [...byDay.keys()].map((d) => Number(d.slice(0, 4)));
+  const newest = dYears.length ? Math.max(...dYears) : null;
+  const oldest = dYears.length ? Math.min(...dYears) : null;
+  if (year === null || year > newest || year < oldest) year = newest;
+  const kinds = (parts) => (k < 0 ? [0, 1, 2] : [k]).filter((i) => parts[i]).map((i) => calCount(parts[i], i)).join(" · ");
+  const months = calMonths();
+
+  // One row per year, newest first, years with nothing included.
+  const yearRows = [];
+  for (let y = newest; y !== null && y >= oldest; y--) {
+    let total = 0;
+    const cells = months.map((name, m) => {
+      const key = `${y}-${String(m + 1).padStart(2, "0")}`;
+      const parts = byMonth.get(key);
+      const n = parts ? mcount(parts) : 0;
+      total += n;
+      if (!n) return `<i class="bm-cal__d bm-cal__m"></i>`;
+      const t = `${name} ${y} · ${kinds(parts)}`;
+      return `<button type="button" class="bm-cal__d bm-cal__m bm-cal__d--${mlevel(n)}" data-year="${y}" data-tm-tip="${esc(t)}" aria-label="${esc(t)}"></button>`;
+    }).join("");
+    yearRows.push(`<button type="button" class="bm-cal__oy tm-num${y === year ? " bm-cal__oy--on" : ""}" data-year="${y}" ${y === year ? 'aria-current="true"' : ""}>${y}</button>
+      <span class="bm-cal__on tm-meta tm-num">${total ? num(total) : ""}</span>${cells}`);
+  }
+  const overview = `<div class="bm-cal__over"><span></span><span></span>${months.map((m) => `<span class="bm-cal__month">${esc(m)}</span>`).join("")}${yearRows.join("")}</div>`;
+
+  const tip = (date, row) => `${calDate(date, { day: "numeric", month: "short", year: "numeric", weekday: "short" })} · ${kinds([row[1], row[2], row[3]])}`;
   const yearHtml = (y) => {
     const jan1 = Date.UTC(y, 0, 1);
     const lead = (new Date(jan1).getUTCDay() + 6) % 7; // Monday first
@@ -3308,7 +3399,7 @@ function calendarHtml(r, data, error, kind, k, day) {
     for (let t = jan1; new Date(t).getUTCFullYear() === y; t += 86400000) {
       const dt = new Date(t);
       const date = dt.toISOString().slice(0, 10);
-      if (dt.getUTCDate() === 1) monthCols.push([dt.getUTCMonth(), Math.floor((cells.length) / 7)]);
+      if (dt.getUTCDate() === 1) monthCols.push([dt.getUTCMonth(), Math.floor(cells.length / 7)]);
       const row = byDay.get(date);
       const n = row ? count(row) : 0;
       total += n;
@@ -3316,7 +3407,7 @@ function calendarHtml(r, data, error, kind, k, day) {
         ? `<button type="button" class="bm-cal__d bm-cal__d--${level(n)}${day?.date === date ? " bm-cal__d--on" : ""}" data-day="${date}" data-tm-tip="${esc(tip(date, row))}" aria-label="${esc(tip(date, row))}"></button>`
         : `<i class="bm-cal__d"></i>`);
     }
-    const open = day && day.date.startsWith(`${y}-`) ? calDayHtml(r, day, k) : "";
+    const open = day && day.date.startsWith(`${y}-`) ? calDayHtml(r, day) : "";
     return `<section class="bm-cal__year">
       <h2 class="bm-cal__title"><span class="tm-num">${y}</span><span class="tm-meta tm-num">${num(total)}</span></h2>
       <div class="bm-cal__scroll"><div class="bm-cal__grid">
@@ -3333,26 +3424,34 @@ function calendarHtml(r, data, error, kind, k, day) {
     <span class="tm-meta tm-num">${num(dated)} dated${undated ? ` · ${num(undated)} without a date` : ""}</span>
     <span class="bm-cal__legend tm-meta" aria-hidden="true">Less ${[0, 1, 2, 3, 4].map((l) => `<i class="bm-cal__d bm-cal__d--${l}"></i>`).join("")} More</span>
   </div>`;
-  const body = years.length ? years.map(yearHtml).join("")
+  const body = year !== null ? `${overview}${yearHtml(year)}`
     : `<div class="tm-empty"><div class="tm-empty__title">No dated files${kind === "all" ? "" : " of this kind"}</div><p class="tm-empty__text">Dates come from the metadata of indexed schemas.</p></div>`;
   return `${head}${toolbar}${body}`;
 }
 
 const calWeekday = (i) => new Date(Date.UTC(2024, 0, 1 + i)).toLocaleDateString(undefined, { timeZone: "UTC", weekday: "short" });
 
-function calDayHtml(r, day, k) {
+const calTiles = (ringId, files, from) => files.slice(from).map((f, j) => {
+  const t = thumbUrl(ringId, f);
+  return `<li><button type="button" class="bm-cal__file" data-cal-file="${from + j}" data-tm-tip="${esc(f.ring_path)}" aria-label="${esc(f.name)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon(f.kind === "video" ? "video" : f.kind === "image" ? "image" : "file")}</span>`}</button></li>`;
+}).join("");
+
+/* "1,234", or "200 of 1,234 here" once some asked files are not on this
+   computer's list. */
+const calDayCount = (d) => {
+  const missing = d.offset - (d.files?.length || 0);
+  return missing > 0 ? `${num(d.total - missing)} of ${num(d.total)} here` : num(d.total);
+};
+
+function calDayHtml(r, day) {
   const title = calDate(day.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   let body;
-  if (day.error) body = `<p class="tm-meta tm-text-danger bm-pad">${esc(day.error)}</p>`;
+  if (day.error && !day.files?.length) body = `<p class="tm-meta tm-text-danger bm-pad">${esc(day.error)}</p>`;
   else if (!day.files) body = `<div class="tm-skeleton bm-schema__wait"></div>`;
-  else if (!day.files.length) body = `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
-  else body = `<ul class="bm-cal__files">${day.files.map((f, i) => {
-    const t = thumbUrl(r.ring_id, f);
-    return `<li><button type="button" class="bm-cal__file" data-cal-file="${i}" data-tm-tip="${esc(f.ring_path)}" aria-label="${esc(f.name)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon(f.kind === "video" ? "video" : f.kind === "image" ? "image" : "file")}</span>`}</button></li>`;
-  }).join("")}</ul>`;
-  const n = day.files && day.total > day.files.length ? ` · ${num(day.files.length)} of ${num(day.total)} here` : day.total ? ` · ${num(day.total)}` : "";
-  return `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>${esc(title)}</strong><span class="tm-meta tm-num">${n.replace(/^ · /, "")}</span><span class="tm-toolbar__spacer"></span>
-    <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-cal-close aria-label="Close" data-tm-tip="Close">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
+  else if (!day.files.length && day.done) body = `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
+  else body = `<ul class="bm-cal__files">${calTiles(r.ring_id, day.files, 0)}</ul>`;
+  return `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>${esc(title)}</strong><span class="tm-meta tm-num" id="cal-day-n">${calDayCount(day)}</span><span class="tm-toolbar__spacer"></span>
+    <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-cal-close aria-label="Close" data-tm-tip="Close (Esc)">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
 }
 
 /* ---------- Map view -------------------------------------------------- */
@@ -3422,6 +3521,7 @@ function mapView(ringId) {
     const [url, attribution, maxNativeZoom] = MAP_LAYERS[layerId] || MAP_LAYERS.map;
     if (tiles) tiles.remove();
     tiles = L.tileLayer(url, { attribution, maxNativeZoom, maxZoom: MAP_MAX, referrerPolicy: "origin", crossOrigin: false }).addTo(map);
+    map.getContainer().classList.toggle("bm-map--street", (MAP_LAYERS[layerId] ? layerId : "map") === "map");
   };
   const build = () => {
     const k = slot();
@@ -3445,7 +3545,7 @@ function mapView(ringId) {
     for (const f of items) {
       const [lon, lat] = f.geometry.coordinates;
       const n = f.properties.cluster ? f.properties.point_count : 1;
-      const size = n === 1 ? 14 : Math.round(26 + Math.min(26, Math.log10(n) * 9));
+      const size = n === 1 ? 16 : Math.round(26 + Math.min(26, Math.log10(n) * 9));
       const html = n === 1 ? "" : `<span>${n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n}</span>`;
       const m = L.marker([lat, lon], {
         icon: L.divIcon({ className: `bm-map__pt${n === 1 ? " bm-map__pt--one" : ""}`, html, iconSize: [size, size] }),
