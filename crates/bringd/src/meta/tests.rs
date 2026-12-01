@@ -587,3 +587,41 @@ fn audio_tags_and_cover_video_tags_and_facts() {
     assert_eq!(v["recompressed_by"], "hipo-tools 3");
     assert!(v["lat"].starts_with("52.22"), "{v:?}");
 }
+
+#[test]
+fn webp_with_exif_prefix_in_its_chunk_is_read() {
+    let mut w = Writer::new();
+    let f = camera("Google", "Pixel 8", "2025:01:01 00:00:00", &[]);
+    for x in &f {
+        w.push_field(x);
+    }
+    let mut tiff = Cursor::new(Vec::new());
+    w.write(&mut tiff, true).unwrap();
+    let mut chunk = b"Exif\0\0".to_vec();
+    chunk.extend(tiff.into_inner());
+    let mut body = b"WEBP".to_vec();
+    body.extend(b"EXIF");
+    body.extend((chunk.len() as u32).to_le_bytes());
+    body.extend(&chunk);
+    if chunk.len() % 2 == 1 {
+        body.push(0);
+    }
+    let mut webp = b"RIFF".to_vec();
+    webp.extend((body.len() as u32).to_le_bytes());
+    webp.extend(body);
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("image-6-1.webp");
+    std::fs::write(&p, &webp).unwrap();
+    let ex = extract::image(&p).unwrap();
+    assert!(ex.fields.iter().any(|(n, v)| n == "Model" && v.contains("Pixel 8")), "{:?}", ex.fields);
+}
+
+#[test]
+fn typescript_named_like_a_video_has_nothing_to_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("prompts.ts");
+    std::fs::write(&p, "export const prompts = [\"a\", \"b\"];\n").unwrap();
+    // No ffprobe is run: the missing binary would be an error.
+    let r = extract::media(Path::new("/nonexistent/ffprobe"), &p);
+    assert!(matches!(r, Err(extract::ExtractError::Nothing)), "{r:?}");
+}

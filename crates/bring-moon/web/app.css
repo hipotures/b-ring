@@ -350,6 +350,11 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-schema__file:hover, .bm-schema__file:focus-visible { background: var(--tm-hover); }
 .bm-schema__file img, .bm-schema__noimg { flex: none; width: 2.5rem; height: 2.5rem; object-fit: cover; display: grid; place-items: center; background: var(--tm-surface-alt); color: var(--tm-text-3); }
 .bm-schema__more { margin: 0; padding: var(--tm-space-2); }
+.bm-schema__file--on { background: var(--tm-hover); box-shadow: inset 3px 0 0 var(--tm-accent); }
+.bm-schema__desc { flex: 1 1 16rem; max-width: 32rem; }
+.bm-schema__exhead { display: inline-flex; align-items: center; gap: var(--tm-space-1); }
+.bm-schema__bar { margin-top: var(--tm-space-4); gap: var(--tm-space-2); flex-wrap: wrap; }
+.bm-schema__sort { display: inline-flex; align-items: center; gap: var(--tm-space-2); }
 @media (max-width: 720px) {
   .bm-schema__body { grid-template-columns: minmax(0, 1fr); }
   .bm-schema__side { border-left: 0; border-top: 1px solid var(--tm-line-1); }

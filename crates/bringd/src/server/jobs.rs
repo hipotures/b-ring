@@ -131,6 +131,18 @@ pub async fn decide(
     Ok(Json(serde_json::json!({ "requeued": n })))
 }
 
+pub async fn label(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(l): Json<crate::meta::Label>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let meta = state.meta.clone();
+    tokio::task::spawn_blocking(move || meta.label(id, &l))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 pub struct MergeReq {
     into: i64,

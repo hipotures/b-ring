@@ -1073,6 +1073,7 @@ pub struct SchemaView {
     pub id: i64,
     pub kind: Kind,
     pub name: Option<String>,
+    pub description: Option<String>,
     pub state: String,
     pub created_at: i64,
     pub decided_at: Option<i64>,
@@ -1115,6 +1116,14 @@ pub struct SchemasView {
 pub struct FieldChoice {
     pub name: String,
     pub target: Option<String>,
+}
+
+/// `PATCH /meta/schemas/{id}`: what the owner calls a schema; changes
+/// nothing else (a new schema stays new).
+#[derive(Debug, Deserialize)]
+pub struct Label {
+    pub name: Option<String>,
+    pub description: Option<String>,
 }
 
 /// `PUT /meta/schemas/{id}`: the decision.
@@ -1266,7 +1275,7 @@ impl Meta {
         }
         let rows = c
             .prepare(
-                "SELECT id, kind, name, state, created_at, decided_at FROM meta_schemas
+                "SELECT id, kind, name, state, created_at, decided_at, description FROM meta_schemas
                  ORDER BY state = 'active', created_at DESC, id DESC",
             )?
             .query_map([], |r| {
@@ -1277,6 +1286,7 @@ impl Meta {
                     r.get::<_, String>(3)?,
                     r.get::<_, i64>(4)?,
                     r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1306,13 +1316,14 @@ impl Meta {
         };
         let schemas = rows
             .iter()
-            .map(|(id, kind, name, state, created_at, decided_at)| {
+            .map(|(id, kind, name, state, created_at, decided_at, description)| {
                 let (id, name, state, created_at, decided_at) = (*id, name.clone(), state.clone(), *created_at, *decided_at);
                 let (files, waiting) = counts.get(&id).copied().unwrap_or_default();
                 SchemaView {
                     id,
                     kind: Kind::parse(kind).unwrap_or(Kind::Image),
                     name,
+                    description: description.clone(),
                     state,
                     created_at,
                     decided_at,
@@ -1384,6 +1395,20 @@ impl Meta {
         self.wake();
         info!(id, requeued = n, "metadata schema decided");
         Ok(n)
+    }
+
+    /// Names and describes a schema; empty text clears it.
+    pub fn label(&self, id: i64, l: &Label) -> Result<(), MetaError> {
+        let clean = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let n = self.db.lock().execute(
+            "UPDATE meta_schemas SET name = ?2, description = ?3 WHERE id = ?1",
+            params![id, clean(&l.name), clean(&l.description)],
+        )?;
+        if n == 0 {
+            return Err(MetaError::NoSchema);
+        }
+        self.schemas.invalidate();
+        Ok(())
     }
 
     /// Makes `from` part of `into` (the same camera seen with other fields):

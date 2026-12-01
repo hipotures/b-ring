@@ -1867,6 +1867,7 @@ impl Moon {
         let req = match method.as_str() {
             "GET" => s.get(&path),
             "PUT" => s.put(&path),
+            "PATCH" => s.http.patch(s.url(&path)).bearer_auth(&s.token),
             "POST" => s.post(&path),
             "DELETE" => s.http_delete(&path),
             m => {

@@ -758,8 +758,29 @@ function schemasView(ringId) {
   const render = () => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
-    root.innerHTML = schemasHtml(r, data, error, sampleFiles);
+    root.innerHTML = schemasHtml(r, data, error, { sampleFiles, examples, kindShown, sortBy });
     watchSamples();
+  };
+  // Which schemas are shown and in what order (kept per browser).
+  let kindShown = pref("bm-schemas-kind", "all");
+  let sortBy = pref("bm-schemas-sort", "files");
+  // Example values from one of a schema's files: id -> { i, values: Map }.
+  const examples = new Map();
+  const showExample = async (panel, step) => {
+    const id = Number(panel.dataset.schema);
+    const files = sampleFiles.get(id);
+    if (!files?.length) return;
+    const cur = examples.get(id);
+    const i = cur ? (cur.i + step + files.length) % files.length : (step > 0 ? 0 : files.length - 1);
+    const f = files[i];
+    let values;
+    try {
+      const m = await api("GET", `/api/rings/${ringId}/ring-api/files/${f.ring_file_id ?? f.id}/meta`);
+      values = new Map(m.all.map((x) => [x.name, x.value]));
+      if (m.read_error) toast({ tone: "danger", title: "Not read", body: m.read_error });
+    } catch (err) { toast({ tone: "danger", title: "Not read", body: err.message }); return; }
+    examples.set(id, { i, values });
+    if (panel.isConnected) paintExample(panel, files, examples.get(id));
   };
   // A schema's files are fetched when it comes into view (up to 50 each).
   const sampleFiles = new Map();
@@ -814,8 +835,27 @@ function schemasView(ringId) {
       root = document.createElement("div");
       root.className = "bm-page";
       main.append(root);
+      root.addEventListener("change", async (e) => {
+        if (e.target.matches("[data-schemas-sort]")) { sortBy = e.target.value; setPref("bm-schemas-sort", sortBy); return render(); }
+        if (e.target.matches('input[name="sc-kind"]')) { kindShown = e.target.value; setPref("bm-schemas-kind", kindShown); return render(); }
+        // Name and description are kept as typed; a new schema stays new.
+        const label = e.target.closest("[data-schema-name], [data-schema-desc]");
+        if (!label) return;
+        const panel = label.closest("[data-schema]");
+        const id = Number(panel.dataset.schema);
+        const name = panel.querySelector("[data-schema-name]").value.trim() || null;
+        const description = panel.querySelector("[data-schema-desc]").value.trim() || null;
+        try {
+          await api("PATCH", `/api/rings/${ringId}/ring-api/meta/schemas/${id}`, { name, description });
+          const sc = data?.schemas.find((s) => s.id === id);
+          if (sc) Object.assign(sc, { name, description });
+          toast({ tone: "success", title: "Saved" });
+        } catch (err) { toast({ tone: "danger", title: "Not saved", body: err.message }); }
+      });
       root.addEventListener("click", async (e) => {
         if (e.target.closest('[data-schemas-act="join-alike"]')) return joinAlike();
+        const ex = e.target.closest("[data-example]");
+        if (ex) return showExample(ex.closest("[data-schema]"), Number(ex.dataset.example));
         const open = e.target.closest("[data-sample]");
         if (open) {
           const files = sampleFiles.get(Number(open.closest("[data-schema]").dataset.schema)) || [];
@@ -869,23 +909,40 @@ function schemasView(ringId) {
   };
 }
 
-function schemaFilesHtml(ringId, sc, files) {
+function schemaFilesHtml(ringId, sc, files, on) {
   if (!files) return `<div class="tm-skeleton bm-schema__wait"></div>`;
   if (!files.length) return `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
   const more = sc.files > files.length ? `<p class="tm-meta bm-schema__more">${num(files.length)} of ${num(sc.files)}</p>` : "";
   return `<ul class="bm-schema__list">${files.map((f, i) => {
     const t = thumbUrl(ringId, f);
-    return `<li><button type="button" class="bm-schema__file" data-sample="${i}" title="${esc(f.ring_path)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon("file", "tm-icon--sm")}</span>`}<span class="tm-truncate">${esc(f.name)}</span></button></li>`;
+    return `<li><button type="button" class="bm-schema__file${i === on ? " bm-schema__file--on" : ""}" data-sample="${i}" title="${esc(f.ring_path)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon("file", "tm-icon--sm")}</span>`}<span class="tm-truncate">${esc(f.name)}</span></button></li>`;
   }).join("")}</ul>${more}`;
 }
 
-function schemaPanel(sc, data, ringId, sampleFiles) {
+/* Shows one file's values in the Example column and marks the file. */
+function paintExample(panel, files, ex) {
+  for (const td of panel.querySelectorAll("[data-sample-of]")) td.innerHTML = exampleCell(ex.values.get(td.dataset.sampleOf));
+  const pos = panel.querySelector("[data-example-pos]");
+  if (pos) pos.textContent = `${ex.i + 1} / ${files.length}`;
+  for (const b of panel.querySelectorAll("[data-sample]")) {
+    const on = Number(b.dataset.sample) === ex.i;
+    b.classList.toggle("bm-schema__file--on", on);
+    if (on) b.scrollIntoView({ block: "nearest" });
+  }
+}
+
+const exampleCell = (v) => `<span class="tm-truncate" data-tm-tip="${esc(v ?? "")}">${v == null ? '<span class="tm-muted">—</span>' : esc(v)}</span>`;
+
+function schemaPanel(sc, data, ringId, opt) {
+  const { sampleFiles, examples } = opt;
+  const ex = examples.get(sc.id);
+  const files = sampleFiles.get(sc.id);
   const opts = (cur) => `<option value="">—</option>${data.targets.map((t) => `<option value="${t.id}" ${t.id === cur ? "selected" : ""}>${esc(t.label)}</option>`).join("")}`;
   const rows = sc.fields.map((f) => {
     const cur = f.target ?? (f.decided ? null : f.suggested);
     return `<tr class="${cur ? "" : "bm-schema__off"}">
       <td class="tm-mono tm-table__primary">${esc(f.name)}${!f.decided && sc.state === "active" ? ' <span class="tm-badge tm-badge--warning">new</span>' : ""}</td>
-      <td class="bm-schema__sample"><span class="tm-truncate" data-tm-tip="${esc(f.sample ?? "")}">${f.sample == null ? '<span class="tm-muted">—</span>' : esc(f.sample)}</span></td>
+      <td class="bm-schema__sample" data-sample-of="${esc(f.name)}">${exampleCell(ex ? ex.values.get(f.name) : f.sample)}</td>
       <td><select class="tm-select tm-input--sm" data-field="${esc(f.name)}" aria-label="${esc(f.name)}">${opts(cur)}</select></td></tr>`;
   }).join("");
   const others = data.schemas.filter((o) => o.kind === sc.kind && o.id !== sc.id);
@@ -893,14 +950,15 @@ function schemaPanel(sc, data, ringId, sampleFiles) {
   return `<section class="tm-panel bm-span" data-schema="${sc.id}" aria-label="${esc(sc.name || `Schema ${sc.id}`)}">
     <header class="tm-panel__head bm-schema__head">
       <input class="tm-input tm-input--sm bm-schema__name" data-schema-name value="${esc(sc.name ?? "")}" placeholder="Schema ${sc.id}" aria-label="Name" maxlength="80">
+      <input class="tm-input tm-input--sm bm-schema__desc" data-schema-desc value="${esc(sc.description ?? "")}" placeholder="Description" aria-label="Description" maxlength="300">
       <span class="tm-badge">${esc(KIND_LABEL[sc.kind] || sc.kind)}</span>
       ${sc.state === "new" ? '<span class="tm-badge tm-badge--warning">New</span>' : ""}
       <span class="tm-panel__meta">${plural(sc.files, "file", "files")}${sc.waiting ? ` · ${num(sc.waiting)} waiting` : ""} · ${picked}/${sc.fields.length} fields${sc.sets > 1 ? ` · ${sc.sets} sets` : ""}</span>
     </header>
     ${sc.closest ? `<p class="tm-meta bm-schema__like${sc.closest.very_like ? " bm-schema__like--very" : ""}">${sc.closest.shared} of ${sc.closest.all} fields like <strong>${esc(sc.closest.name || `Schema ${sc.closest.id}`)}</strong>${sc.closest.active ? "" : " (new)"}</p>` : ""}
     <div class="tm-panel__body tm-panel__body--flush bm-schema__body"><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table bm-schema">
-      <thead><tr><th>Field</th><th>Example</th><th>Index as</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="bm-schema__side"><div class="bm-schema__files" data-schema-files aria-label="Files">${schemaFilesHtml(ringId, sc, sampleFiles.get(sc.id))}</div></div></div>
+      <thead><tr><th>Field</th><th><span class="bm-schema__exhead">Example${sc.samples?.length > 1 ? `<button type="button" class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" data-example="-1" aria-label="Previous file's values" data-tm-tip="Previous file's values">${icon("chevronLeft", "tm-icon--sm")}</button><span class="tm-num tm-meta" data-example-pos>${ex ? `${ex.i + 1} / ${files?.length ?? 0}` : ""}</span><button type="button" class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" data-example="1" aria-label="Next file's values" data-tm-tip="Next file's values">${icon("chevronRight", "tm-icon--sm")}</button>` : ""}</span></th><th>Index as</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="bm-schema__side"><div class="bm-schema__files" data-schema-files aria-label="Files">${schemaFilesHtml(ringId, sc, files, ex?.i)}</div></div></div>
     <footer class="tm-panel__foot bm-schema__foot">
       <button class="tm-btn tm-btn--primary tm-btn--sm" type="button" data-schema-act="save">${sc.state === "new" ? "Index" : "Save"}</button>
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="all">All</button>
@@ -913,7 +971,7 @@ function schemaPanel(sc, data, ringId, sampleFiles) {
   </section>`;
 }
 
-function schemasHtml(r, data, error, sampleFiles) {
+function schemasHtml(r, data, error, opt) {
   const head = `<header class="tm-page-head"><div class="tm-page-head__text">
       <nav aria-label="Path"><ol class="tm-breadcrumbs bm-crumbs"><li><a href="${filesHref(r.ring_id)}">${esc(r.name)}</a></li><li><a href="${settingsHref(r.ring_id)}">Settings</a></li><li aria-current="page">Schemas</li></ol></nav>
       <h1 class="tm-page-title">Metadata schemas</h1></div></header>`;
@@ -922,12 +980,26 @@ function schemasHtml(r, data, error, sampleFiles) {
   if (!data.schemas.length) {
     return `${head}<div class="tm-state"><div class="tm-state__icon">${icon("info")}</div><h3 class="tm-state__title">No schemas yet</h3></div>`;
   }
-  const fresh = data.schemas.filter((s) => s.state === "new");
-  const known = data.schemas.filter((s) => s.state !== "new");
+  const counts = { all: data.schemas.length };
+  for (const s of data.schemas) counts[s.kind] = (counts[s.kind] || 0) + 1;
+  const kinds = ["all", "image", "video", "audio"].filter((k) => k === "all" || counts[k]);
+  const kindShown = counts[opt.kindShown] ? opt.kindShown : "all";
+  const label = (s) => (s.name || `Schema ${s.id}`).toLocaleLowerCase();
+  const order = opt.sortBy === "name"
+    ? (a, b) => label(a).localeCompare(label(b), undefined, { numeric: true }) || a.id - b.id
+    : (a, b) => b.files - a.files || a.id - b.id;
+  const shown = data.schemas.filter((s) => kindShown === "all" || s.kind === kindShown).sort(order);
+  const bar = `<div class="tm-toolbar bm-schema__bar">
+      <fieldset class="tm-segmented tm-segmented--sm" aria-label="Kind"><legend class="tm-sr-only">Kind</legend>${kinds.map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-kind" value="${k}" ${k === kindShown ? "checked" : ""}>${k === "all" ? "All" : KIND_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${counts[k]}</span></label>`).join("")}</fieldset>
+      <span class="tm-toolbar__spacer"></span>
+      <label class="tm-meta bm-schema__sort">Sort <select class="tm-select tm-input--sm" data-schemas-sort aria-label="Sort"><option value="files" ${opt.sortBy !== "name" ? "selected" : ""}>Most files</option><option value="name" ${opt.sortBy === "name" ? "selected" : ""}>Name</option></select></label>
+    </div>`;
+  const fresh = shown.filter((s) => s.state === "new");
+  const known = shown.filter((s) => s.state !== "new");
   const alike = fresh.filter((s) => s.closest?.very_like && s.closest.active).length;
   const joinAll = alike ? `<div class="bm-actions bm-schema__bulk"><button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schemas-act="join-alike">Join ${plural(alike, "very like schema", "very like schemas")}</button></div>` : "";
-  const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data, r.ring_id, sampleFiles)).join("")}</div>` : "";
-  return `${head}${joinAll}${group("New", fresh)}${group("Indexed", known)}`;
+  const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data, r.ring_id, opt)).join("")}</div>` : "";
+  return `${head}${bar}${joinAll}${group("New", fresh)}${group("Indexed", known)}`;
 }
 
 const TRIGGER = { start: "Start", files: "Files changed", timer: "Timer", manual: "Manual" };

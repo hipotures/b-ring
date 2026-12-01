@@ -106,6 +106,17 @@ pub fn image(path: &Path) -> Result<Extracted, ExtractError> {
         }
         None => reader.read_from_container(&mut BufReader::new(file)),
     };
+    // Some programs write WebP's EXIF chunk with JPEG's "Exif\0\0" in front;
+    // the reader wants the TIFF data right away.
+    let res = match res {
+        Err(e) if &magic[..n] == b"RIFF" && !matches!(e, exif::Error::NotFound(_) | exif::Error::Io(_)) => {
+            match webp_exif(path).map_err(io_err)? {
+                Some(tiff) => reader.read_raw(tiff),
+                None => Err(e),
+            }
+        }
+        r => r,
+    };
     let exif = match res {
         Ok(e) => e,
         Err(exif::Error::PartialResult(p)) => {
@@ -161,6 +172,28 @@ pub fn image(path: &Path) -> Result<Extracted, ExtractError> {
 }
 
 /// `lat,lon` in degrees from the GPS fields.
+/// The TIFF data of a WebP file's EXIF chunk, without a "Exif\0\0" before it.
+fn webp_exif(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let data = std::fs::read(path)?;
+    Ok(webp_exif_of(&data))
+}
+
+fn webp_exif_of(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 12 || &data[..4] != b"RIFF" || &data[8..12] != b"WEBP" {
+        return None;
+    }
+    let mut at = 12;
+    while at + 8 <= data.len() {
+        let size = u32::from_le_bytes(data[at + 4..at + 8].try_into().ok()?) as usize;
+        let body = data.get(at + 8..at + 8 + size)?;
+        if &data[at..at + 4] == b"EXIF" {
+            return Some(body.strip_prefix(b"Exif\0\0").unwrap_or(body).to_vec());
+        }
+        at += 8 + size + (size & 1);
+    }
+    None
+}
+
 fn gps(exif: &exif::Exif) -> Option<String> {
     let deg = |tag: Tag, ref_tag: Tag, neg: &[u8]| -> Option<f64> {
         let f = exif.get_field(tag, In::PRIMARY)?;
@@ -181,6 +214,23 @@ fn gps(exif: &exif::Exif) -> Option<String> {
         return None;
     }
     Some(format!("{lat:.6},{lon:.6}"))
+}
+
+/// A `.ts`/`.mts`/`.m2ts` file without MPEG-TS sync bytes: TypeScript or
+/// another text, named like a video.
+fn not_a_transport_stream(file: &Path) -> std::io::Result<bool> {
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    // TS packets are 188 bytes; M2TS ones have a 4-byte time code in front.
+    let (first, packet) = match ext.as_deref() {
+        Some("ts") => (0, 188),
+        Some("mts" | "m2ts") => (4, 192),
+        _ => return Ok(false),
+    };
+    let mut head = vec![0u8; first + packet + 1];
+    let mut f = std::fs::File::open(file)?;
+    let n = f.read(&mut head)?;
+    let sync = |at: usize| at >= n || head[at] == 0x47;
+    Ok(n <= first || !(sync(first) && sync(first + packet)))
 }
 
 /// The ffprobe next to `ffmpeg` (or on the PATH).
@@ -277,6 +327,9 @@ fn tags_into(fields: &mut Vec<(String, String)>, tags: &serde_json::Value, prefi
 /// under their own names; tags of its first video or audio stream as
 /// `video:<name>`, `audio:<name>`.
 pub fn media(ffprobe: &Path, file: &Path) -> Result<Extracted, ExtractError> {
+    if not_a_transport_stream(file).map_err(io_err)? {
+        return Err(ExtractError::Nothing);
+    }
     let json = run_ffprobe(ffprobe, file)?;
     let format = &json["format"];
     let streams = json["streams"].as_array().cloned().unwrap_or_default();
