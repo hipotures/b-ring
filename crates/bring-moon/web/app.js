@@ -940,7 +940,11 @@ function schemaPanel(sc, data, ringId, opt) {
   const { sampleFiles, examples } = opt;
   const ex = examples.get(sc.id);
   const files = sampleFiles.get(sc.id);
-  const opts = (cur) => `<option value="">—</option>${data.targets.map((t) => `<option value="${t.id}" ${t.id === cur ? "selected" : ""}>${esc(t.label)}</option>`).join("")}`;
+  // "—", "As is" (the field under its own name), then the common fields.
+  const opt = (t, cur) => `<option value="${t.id}" ${t.id === cur ? "selected" : ""}>${esc(t.label)}</option>`;
+  const asIs = data.targets.filter((t) => t.id === "extra");
+  const common = data.targets.filter((t) => t.id !== "extra");
+  const opts = (cur) => `<option value="">—</option>${asIs.map((t) => opt(t, cur)).join("")}<optgroup label="Common field">${common.map((t) => opt(t, cur)).join("")}</optgroup>`;
   const rows = sc.fields.map((f) => {
     const cur = f.target ?? (f.decided ? null : f.suggested);
     return `<tr class="${cur ? "" : "bm-schema__off"}">

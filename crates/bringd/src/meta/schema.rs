@@ -73,8 +73,9 @@ pub fn suggest(kind: Kind, name: &str) -> Option<&'static str> {
             "Make" => "make",
             "Model" => "model",
             "LensModel" => "lens",
-            "PixelXDimension" => "width",
-            "PixelYDimension" => "height",
+            // Exif's size, or TIFF's (screenshots, scans: no Exif sub-IFD).
+            "PixelXDimension" | "ImageWidth" => "width",
+            "PixelYDimension" | "ImageLength" => "height",
             GPS_FIELD => "gps",
             "PhotographicSensitivity" => "iso",
             "ExposureTime" => "exposure",
