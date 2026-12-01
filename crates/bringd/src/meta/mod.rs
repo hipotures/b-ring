@@ -963,6 +963,8 @@ impl MetaJob {
         c.execute("DETACH DATABASE m", [])?;
         remove_db_files(&self.file);
         *c = connect(&self.ring_db, &self.file)?;
+        // Everything is read anew anyway (XMP included).
+        c.execute("INSERT INTO m.kv (key, value) VALUES ('xmp_read', 1)", [])?;
         buf.queue.clear();
         self.forget_counts();
         info!(kind = self.kind.as_str(), "metadata database made anew");
