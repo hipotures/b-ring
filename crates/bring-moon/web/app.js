@@ -789,10 +789,15 @@ function metaHtml(m, ringId) {
   const state = ix ? META_STATUS[ix.status] || ix.status : "Not read yet";
   const schema = m.schema_name ? ` · <a href="${schemasHref(ringId)}">${esc(m.schema_name)}</a>` : ix?.status === "waiting" ? ` · <a href="${schemasHref(ringId)}">Decide</a>` : "";
   const err = ix?.error || m.read_error;
+  const at = (n) => ix?.values?.find((r) => r.name === n)?.value;
+  const [lat, lon] = [Number(at("lat")), Number(at("lon"))];
+  const place = at("lat") != null && at("lon") != null && Number.isFinite(lat) && Number.isFinite(lon)
+    ? `<a class="tm-btn tm-btn--outline tm-btn--sm bm-meta-map" href="${mapHref(ringId)}" data-map-at="${lat},${lon}">${icon("pin", "tm-icon--sm")}On the map</a>` : "";
   return `<h2 class="tm-label">Metadata</h2>
-    <p class="tm-meta">${esc(state)}${schema}</p>
+    <p class="tm-meta bm-meta-state">${esc(state)}${schema}</p>
     ${err ? `<p class="tm-meta tm-text-danger">${esc(err)}</p>` : ""}
     ${ix?.values?.length ? kv(ix.values.map(value), (n) => META_LABEL[n] || n) : ""}
+    ${place}
     ${ix?.extras?.length ? kv(ix.extras) : ""}
     ${m.all.length ? `<details class="bm-meta-all"><summary class="tm-label">In the file · ${m.all.length}</summary>${kv(m.all)}</details>` : ""}`;
 }
@@ -807,6 +812,17 @@ document.addEventListener("click", (e) => {
   setPref("bm-schemas-kind", a.dataset.scKind);
   setPref("bm-schemas-state", a.dataset.scState);
   setPref("bm-schemas-grouped", "0");
+}, true);
+/* "On the map" of a file: the map opens there, the place ringed. */
+document.addEventListener("click", (e) => {
+  const a = e.target.closest?.("a[data-map-at]");
+  if (!a) return;
+  const ringId = a.getAttribute("href").split("/")[2];
+  const [lat, lon] = a.dataset.mapAt.split(",").map(Number);
+  try {
+    localStorage.setItem(`bm-map-view-${ringId}`, JSON.stringify({ lat, lon, z: 17 }));
+    sessionStorage.setItem(`bm-map-mark-${ringId}`, JSON.stringify({ lat, lon }));
+  } catch { /* private mode */ }
 }, true);
 
 function schemasView(ringId) {
@@ -2473,6 +2489,8 @@ function viewer(ringId, files, start, more) {
   document.body.append(d);
   const trigger = document.activeElement;
   const stage = $("#vw-stage", d);
+  // A link out of the viewer (a schema, the map) closes it, not opens under it.
+  d.addEventListener("click", (e) => { if (e.target.closest?.('#vw-meta a[href^="#/"]')) d.close(); });
 
   /* Stop a playing video/audio and drop its connection before the stage
      changes; a detached element would otherwise keep downloading. */
@@ -3014,7 +3032,7 @@ function viewer(ringId, files, start, more) {
       <dt>Modified</dt><dd>${esc(fmtDate(f.mtime, true))}</dd>
       ${f.added ? `<dt>Added to the Ring</dt><dd>${esc(fmtDate(f.added, true))}</dd>` : ""}
       <dt>Type</dt><dd>${esc(f.mime || "unknown")}</dd>
-      ${f.source ? `<dt>Source</dt><dd class="tm-wrap-anywhere">${sourceHtml(f.source)}</dd>` : ""}
+      ${f.source ? `<dt>Source</dt><dd class="tm-wrap-anywhere bm-kv__text">${sourceHtml(f.source)}</dd>` : ""}
       ${f.trashed ? `<dt>Trash</dt><dd><span class="tm-badge">In the Trash</span> <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" data-act="vw-restore">${icon("refresh", "tm-icon--sm")}Restore</button></dd>` : ""}
       ${f.state !== "local" && ringById(ringId)?.show_tags !== false ? `<dt>Tags</dt><dd><div class="bm-chips">${(f.tags || []).map(([t, via]) => tagChip(t, via, true)).join("")}
         <button type="button" class="tm-chip" data-act="vw-tag">${icon("plus", "tm-icon--sm")}Tag</button></div></dd>` : ""}
@@ -3936,6 +3954,9 @@ function mapView(ringId) {
     const features = build();
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(viewKey) || "null"); } catch { /* private mode */ }
+    let mark = null;
+    try { mark = JSON.parse(sessionStorage.getItem(`bm-map-mark-${ringId}`) || "null"); sessionStorage.removeItem(`bm-map-mark-${ringId}`); } catch { /* private mode */ }
+    if (mark) L.circleMarker([mark.lat, mark.lon], { radius: 22, className: "bm-map__mark", interactive: false }).addTo(map);
     if (saved) map.setView([saved.lat, saved.lon], saved.z);
     else if (features.length) {
       const lats = features.map((f) => f.geometry.coordinates[1]);

@@ -3,10 +3,12 @@
 # also bring-moon (the desktop Moon) when it is installed on this computer.
 #
 # Usage:
-#   ./dist/update-ring.sh [--pull] [--force] [--no-backup] [--no-moon]
+#   ./dist/update-ring.sh [--pull] [--force] [--no-wait] [--no-backup] [--no-moon]
 #
+#   Waits (checking every 30 s) while uploads are in progress.
 #   --pull       Run `git pull --ff-only` in the repository before building.
 #   --force      Restart bringd even if uploads are currently in progress.
+#   --no-wait    Stop instead of waiting while uploads are in progress.
 #   --no-backup  Skip the copy of ring.db made before the restart (the new
 #                bringd may migrate it; the 3 newest copies are kept).
 #   --no-moon    Leave bring-moon alone even if it is installed.
@@ -15,6 +17,7 @@ set -euo pipefail
 
 PULL=0
 FORCE=0
+NO_WAIT=0
 BACKUP=1
 MOON=1
 
@@ -22,10 +25,11 @@ for arg in "$@"; do
     case "$arg" in
         --pull)  PULL=1 ;;
         --force) FORCE=1 ;;
+        --no-wait) NO_WAIT=1 ;;
         --no-backup) BACKUP=0 ;;
         --no-moon) MOON=0 ;;
         -h|--help)
-            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -43,14 +47,22 @@ UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/bringd.service"
 check_uploads() {
     [ "$FORCE" -eq 1 ] && return 0
     command -v bring >/dev/null 2>&1 || return 0
-    local status_out uploads
-    status_out="$(bring status 2>/dev/null || true)"
-    uploads="$(printf '%s\n' "$status_out" | awk '/^Uploads[[:space:]]+/ { print $2; exit }')"
-    if [ -n "${uploads:-}" ] && [ "$uploads" -gt 0 ] 2>/dev/null; then
-        echo "bringd has $uploads upload(s) in progress; refusing to restart." >&2
-        echo "Wait for uploads to finish or re-run with --force." >&2
-        return 1
-    fi
+    local status_out uploads waited=0
+    while :; do
+        status_out="$(bring status 2>/dev/null || true)"
+        uploads="$(printf '%s\n' "$status_out" | awk '/^Uploads[[:space:]]+/ { print $2; exit }')"
+        if [ -n "${uploads:-}" ] && [ "$uploads" -gt 0 ] 2>/dev/null; then
+            if [ "$NO_WAIT" -eq 1 ]; then
+                echo "bringd has $uploads upload(s) in progress; refusing to restart (or use --force)." >&2
+                return 1
+            fi
+            echo "bringd has $uploads upload(s) in progress; waiting (${waited}s, Ctrl+C to stop, --force to skip)..." >&2
+            sleep 30
+            waited=$((waited + 30))
+        else
+            return 0
+        fi
+    done
 }
 
 if [ "$PULL" -eq 1 ]; then

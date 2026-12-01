@@ -187,6 +187,10 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-viewer__info { width: 20rem; flex: none; overflow: auto; padding: var(--tm-space-4); border-left: var(--tm-bw-1) solid var(--tm-line-1); background: var(--tm-surface); display: flex; flex-direction: column; gap: var(--tm-space-3); }
 .bm-kv--stack { grid-template-columns: minmax(0, 1fr); gap: var(--tm-space-0-5); }
 .bm-kv--stack dd { margin-bottom: var(--tm-space-2); }
+.bm-kv--stack dt { color: var(--tm-text-3); font-size: var(--tm-text-xs); }
+.bm-kv dd.bm-kv__text { display: block; }
+.bm-meta-state { margin-bottom: var(--tm-space-3); }
+.bm-meta-map { margin-bottom: var(--tm-space-3); }
 
 @media (max-width: 899px) {
   .bm-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--tm-space-1); }
@@ -417,6 +421,7 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 .bm-map { height: calc(100vh - 15rem); min-height: 22rem; margin-top: .75rem; border: 1px solid var(--tm-line-1); border-radius: 4px; z-index: 0; }
 /* Markers in the theme's ink (dark on a light map, light on a dark one):
    green or orange would sink into parks, roads and fields. */
+.bm-map .bm-map__mark { stroke: var(--tm-accent); stroke-width: 3; fill: var(--tm-accent); fill-opacity: 0.15; }
 .bm-map .bm-map__pt {
   display: grid; place-items: center; border-radius: 50%;
   background: var(--tm-ink); color: var(--tm-surface);
@@ -439,3 +444,4 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 .bm-spot__days { display: grid; grid-template-columns: repeat(auto-fill, minmax(1.9rem, 1fr)); gap: 3px; margin-top: .6rem; max-width: 56rem; }
 .bm-cal__d.bm-spot__day { width: auto; height: 1.6rem; display: grid; place-items: center; font-size: .7rem; color: var(--tm-ink); }
 .bm-cal__d.bm-spot__day span { opacity: .8; }
+#vw-media > .tm-label, #vw-meta > .tm-label { margin-top: var(--tm-space-5); }
