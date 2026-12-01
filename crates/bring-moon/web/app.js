@@ -943,8 +943,8 @@ function schemaPanel(sc, data, ringId, opt) {
   // "—", the field kept under its own name, then the common fields.
   const option = (id, label, cur) => `<option value="${id}" ${id === cur ? "selected" : ""}>${esc(label)}</option>`;
   const common = data.targets.filter((t) => t.id !== "extra");
-  // <hr> in a select draws a line (Chromium, Safari); elsewhere it is left out.
-  const opts = (cur, name) => `<option value="">—</option>${option("extra", `Keep as “${name}”`, cur)}<hr>${common.map((t) => option(t.id, t.label, cur)).join("")}`;
+  // A line no one can pick (Firefox draws no <hr> in a select).
+  const opts = (cur, name) => `<option value="">—</option>${option("extra", `Keep as “${name}”`, cur)}<option disabled aria-hidden="true">──────────</option>${common.map((t) => option(t.id, t.label, cur)).join("")}`;
   const rows = sc.fields.map((f) => {
     const cur = f.target ?? (f.decided ? null : f.suggested);
     return `<tr class="${cur ? "" : "bm-schema__off"}">
