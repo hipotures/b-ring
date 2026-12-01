@@ -230,15 +230,23 @@ file and tag, `via` = `user` (by hand) · `folder` (a tagged folder) · `rule`
 - **Jobs** (`bringd::jobs`): one scheduler for work that follows the index.
   A job (`trait Job`) hands out one unit at a time (`next`), runs it (`run`)
   and keeps its own state in the database, so nothing waits in a long queue
-  in memory. Jobs run by priority: `hash` (hashes and thumbnails, 100), then
-  `meta-image` (50), `meta-video` (40), `meta-audio` (30). A unit is never
+  in memory. Jobs run by priority: `library` (library scans, 200), `hash`
+  (hashes and thumbnails, 100), then `meta-image` (50), `meta-video` (40), `meta-audio` (30). A unit is never
   stopped halfway: when a more important job has work, a lower one ends its
   current file and waits. `slots` (default 1, ≤ 16) caps the threads
   (`bring-job-N`) of all jobs, `workers` the threads of one job, `paused`
   stops one; all kept as JSON in `meta.jobs`. A unit that fails as *busy*
   (`JobError::Retry`: locked disk, missing tool, timeout) is tried 3 times
   with 2 s, 4 s sleeps; a *broken* one (`Fail`, or a panic) is recorded with
-  its message and the job goes on. Library scanning is not a job yet.
+  its message and the job goes on. A `library` unit is a slice of at most
+  5 s of one scan (or of clearing a removed library): the scan saves its
+  `scan_cursor` and stops, and the next unit goes on from there, so pausing
+  it takes effect within seconds. A scan only lists folders, so it goes
+  before hashing the files it finds; with `slots` 1 the other jobs wait
+  for its end (raise `slots` to run them beside it). It runs one
+  slice at a time (its `workers` stays 1), reports files looked at per
+  minute as its rate, lists the libraries' file errors, and *Retry errors*
+  scans again the libraries that had some.
 - **Metadata**: Exif of pictures (`kamadak-exif`: JPEG, HEIC/AVIF, PNG, WebP,
   TIFF, raw formats on TIFF incl. RW2/ORF; GPS is joined into one made-up
   field `GPSPosition = "lat,lon"`), tags and stream facts of videos and audio

@@ -103,6 +103,10 @@ pub trait Job: Send + Sync + 'static {
     fn errors(&self, limit: usize) -> Vec<ErrorRow>;
     /// Puts failed units back to be done again; returns how many.
     fn retry_errors(&self) -> u64;
+    /// Its own rate, when a unit is not one file (a slice of a scan).
+    fn per_minute(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Settings of one job (kept in the Ring's `meta` table).
@@ -467,7 +471,7 @@ impl Jobs {
                     workers: js.workers,
                     paused: js.paused,
                     running: run.running,
-                    per_minute: run.recent.len() as u32,
+                    per_minute: job.per_minute().unwrap_or(run.recent.len() as u32),
                     counts,
                 }
             })

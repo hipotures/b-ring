@@ -657,6 +657,9 @@ function jobLine(j, ringId, counts) {
   if (j.id === "hash") {
     parts.push(`${num(j.done)} done`);
     if (j.pending) parts.push(`${num(j.pending)} queued`);
+  } else if (j.id === "library") {
+    parts.push(plural(j.done, "file", "files"));
+    if (j.pending) parts.push(`${plural(j.pending, "library", "libraries")} to scan`);
   } else {
     const all = j.done + j.pending + j.waiting + (j.ignored || 0) + j.errors;
     parts.push(`${num(j.done)} / ${num(all)}`);
@@ -683,7 +686,7 @@ function jobsPanel(r, jobs) {
     return `<li class="tm-row bm-job">
       <span class="bm-job__state">${status(mk, label, true)}</span>
       <span class="bm-folder__text"><span class="tm-truncate">${esc(j.title)}</span><span class="tm-meta tm-truncate">${jobLine(j, r.ring_id, jobs.schemas)}</span></span>
-      <input class="tm-input tm-input--sm tm-input--mono bm-job__workers" type="number" min="1" max="${jobs.max_slots}" value="${j.workers}" data-job-workers="${esc(j.id)}" aria-label="Workers for ${esc(j.title)}" data-tm-tip="Workers">
+      <input class="tm-input tm-input--sm tm-input--mono bm-job__workers" type="number" min="1" max="${j.id === "library" ? 1 : jobs.max_slots}" value="${j.workers}"${j.id === "library" ? " disabled" : ""} data-job-workers="${esc(j.id)}" aria-label="Workers for ${esc(j.title)}" data-tm-tip="Workers">
       <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-pause="${esc(j.id)}" data-paused="${j.paused}" aria-label="${j.paused ? "Resume" : "Pause"}" data-tm-tip="${j.paused ? "Resume" : "Pause"}">${icon(j.paused ? "play" : "pause")}</button>
       <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-job-more="${esc(j.id)}" aria-label="Errors and more" data-tm-tip="Errors and more">${icon("more")}</button>
     </li>`;

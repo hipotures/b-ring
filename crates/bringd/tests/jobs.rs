@@ -63,10 +63,13 @@ async fn jobs_are_listed_set_and_files_show_their_metadata() {
         .iter()
         .map(|j| j["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["hash", "meta-image", "meta-video", "meta-audio"]);
+    assert_eq!(
+        ids,
+        ["library", "hash", "meta-image", "meta-video", "meta-audio"]
+    );
     assert_eq!(jobs["slots"], 1);
     assert_eq!(jobs["new_schemas"], 0);
-    assert_eq!(jobs["jobs"][1]["done"], 1);
+    assert_eq!(jobs["jobs"][2]["done"], 1);
 
     let (st, _, body) = t
         .call(
@@ -77,9 +80,9 @@ async fn jobs_are_listed_set_and_files_show_their_metadata() {
     assert_eq!(st, StatusCode::OK);
     let jobs: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(jobs["slots"], 3);
-    assert_eq!(jobs["jobs"][3]["paused"], true);
-    assert_eq!(jobs["jobs"][3]["state"], "paused");
-    assert_eq!(jobs["jobs"][3]["workers"], 2);
+    assert_eq!(jobs["jobs"][4]["paused"], true);
+    assert_eq!(jobs["jobs"][4]["state"], "paused");
+    assert_eq!(jobs["jobs"][4]["workers"], 2);
 
     let (st, errs) = t.get_json::<Value>("/api/v1/jobs/meta-image/errors").await;
     assert_eq!((st, errs), (StatusCode::OK, json!([])));

@@ -5,7 +5,8 @@
 //! reads. Files are not hashed (millions of photos would take days);
 //! thumbnails are made when someone first looks at them.
 //!
-//! One background thread scans the libraries, one at a time. A scan walks
+//! The library job of the scheduler ([`crate::jobs`]) scans the libraries,
+//! one at a time, in slices of a few seconds. A scan walks
 //! the folder in path order (children sorted by name, a folder as
 //! `name/`), which is the order of the `files.path` index, and merges the
 //! walk with the library's rows: new files are added, changed ones updated,
@@ -15,7 +16,8 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bring_core::RelPath;
@@ -26,6 +28,7 @@ use tracing::{info, warn};
 
 use crate::devices;
 use crate::hasher::HashQueue;
+use crate::jobs::{Counts, ErrorRow, Item, JobError, Jobs};
 use crate::store::{self, Db, DiskStat, FileRow};
 use crate::thumbs::{self, ThumbStore};
 
@@ -74,10 +77,11 @@ fn ring_path_of(name: &str, mount: Option<&str>) -> String {
     p
 }
 
-/// Handle to the scanning thread.
+/// Handle to the library job: commands call [`Libraries::wake`] after they
+/// start a scan or remove a library.
 #[derive(Clone)]
 pub struct Libraries {
-    wake: Arc<(Mutex<bool>, Condvar)>,
+    job: Arc<LibraryJob>,
 }
 
 /// Where the scan sends the files that need their hash, thumbnail or
@@ -89,76 +93,236 @@ pub struct Handoff<'a> {
 }
 
 impl Libraries {
-    /// Starts the scanning thread; it picks up scans left running by the
-    /// last run of the daemon.
-    pub fn spawn(db: Db, hashq: HashQueue, thumbs: ThumbStore) -> Self {
-        let wake = Arc::new((Mutex::new(true), Condvar::new()));
-        let w = wake.clone();
-        let spawned = std::thread::Builder::new()
-            .name("bring-libraries".into())
-            .spawn(move || {
-                let send = |p: RelPath| hashq.enqueue(p);
-                worker(
-                    &db,
-                    &w,
-                    &Handoff {
-                        send: &send,
-                        thumbs: Some(&thumbs),
-                    },
-                )
-            });
-        if let Err(e) = spawned {
-            warn!(error = %e, "cannot start the library scanner");
+    /// The job; register `job()` with the scheduler, then [`Self::attach`].
+    /// Scans left running by the last run of the daemon go on from where
+    /// they stopped.
+    pub fn new(db: Db, hashq: HashQueue, thumbs: ThumbStore) -> Self {
+        Self {
+            job: Arc::new(LibraryJob {
+                db,
+                hashq,
+                thumbs,
+                busy: Mutex::new(false),
+                maybe: AtomicBool::new(true),
+                recent: Mutex::new(VecDeque::new()),
+                jobs: OnceLock::new(),
+            }),
         }
-        Self { wake }
+    }
+
+    pub fn job(&self) -> Arc<LibraryJob> {
+        self.job.clone()
+    }
+
+    pub fn attach(&self, jobs: &Jobs) {
+        let _ = self.job.jobs.set(jobs.clone());
+        jobs.wake();
     }
 
     /// Looks for work now (after an add, rescan or remove).
     pub fn wake(&self) {
-        let (lock, cv) = &*self.wake;
-        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
-        cv.notify_one();
+        self.job.maybe.store(true, Ordering::SeqCst);
+        if let Some(jobs) = self.job.jobs.get() {
+            jobs.wake();
+        }
     }
 }
 
-fn worker(db: &Db, wake: &(Mutex<bool>, Condvar), hand: &Handoff) {
-    loop {
-        {
-            let (lock, cv) = wake;
-            let mut flag = lock.lock().unwrap_or_else(|p| p.into_inner());
-            // Woken by a command, or once a minute to look anyway.
-            if !*flag {
-                flag = cv
-                    .wait_timeout(flag, Duration::from_secs(60))
-                    .unwrap_or_else(|p| p.into_inner())
-                    .0;
-            }
-            *flag = false;
-        }
-        loop {
-            // Not `match next_job(&db.lock())`: the guard would live through
-            // the whole match, and the scan locks the database itself.
-            let job = next_job(&db.lock());
-            match job {
-                Ok(Some(Job::Scan(lib))) => {
-                    if let Err(e) = scan(db, &lib, hand) {
-                        warn!(library = %lib.name, error = %e, "library scan failed");
-                        let _ = finish(&db.lock(), &lib, "failed", Some(&e.to_string()));
-                    }
-                }
-                Ok(Some(Job::Drop(id))) => {
-                    if let Err(e) = drop_rows(db, id, hand.thumbs) {
-                        warn!(error = %e, "removing a library's files failed");
-                        break;
-                    }
-                }
-                Ok(None) => break,
+/// Scans of libraries and clearing of removed ones, as a job of the
+/// scheduler. One unit is a slice of [`SLICE`]: the scan saves how far it
+/// got and stops, so a paused job or a more important one gets its turn,
+/// and the next unit goes on from there.
+pub struct LibraryJob {
+    db: Db,
+    hashq: HashQueue,
+    thumbs: ThumbStore,
+    /// A slice is handed out (one at a time: a scan is one walk).
+    busy: Mutex<bool>,
+    /// There may be a scan or a removal to do. `next` runs under the
+    /// scheduler's lock, so it does not ask the database; a unit that finds
+    /// nothing clears this, and [`Libraries::wake`] sets it.
+    maybe: AtomicBool,
+    /// Files looked at by recent slices, for the rate.
+    recent: Mutex<VecDeque<(Instant, u64)>>,
+    jobs: OnceLock<Jobs>,
+}
+
+/// Longest run of one unit of the library job.
+const SLICE: Duration = Duration::from_secs(5);
+/// Failures listed in the job's errors.
+const ERRORS_SHOWN: usize = 1000;
+
+impl LibraryJob {
+    /// Does one slice; `None` when there was nothing to do.
+    fn slice(&self, until: Instant) -> Result<Option<u64>, DbError> {
+        let send = |p: RelPath| self.hashq.enqueue(p);
+        let hand = Handoff {
+            send: &send,
+            thumbs: Some(&self.thumbs),
+        };
+        // Not `match next_job(&self.db.lock())`: the guard would live
+        // through the whole match, and the scan locks the database itself.
+        let job = next_job(&self.db.lock())?;
+        match job {
+            Some(Job::Scan(lib)) => match scan(&self.db, &lib, &hand, Some(until)) {
+                Ok(n) => Ok(Some(n)),
                 Err(e) => {
-                    warn!(error = %e, "reading libraries failed");
-                    break;
+                    warn!(library = %lib.name, error = %e, "library scan failed");
+                    finish(&self.db.lock(), &lib, "failed", Some(&e.to_string()))?;
+                    Ok(Some(0))
                 }
+            },
+            Some(Job::Drop(id)) => {
+                drop_rows(&self.db, id, Some(&self.thumbs), Some(until))?;
+                Ok(Some(0))
             }
+            None => Ok(None),
         }
+    }
+}
+
+impl crate::jobs::Job for LibraryJob {
+    fn id(&self) -> &'static str {
+        "library"
+    }
+    fn title(&self) -> &'static str {
+        "Library scans"
+    }
+    fn priority(&self) -> i32 {
+        // Above hashing: a scan only lists folders, and the files it finds
+        // are what the hasher then works on.
+        200
+    }
+    fn next(&self) -> Option<Item> {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if *busy || !self.maybe.load(Ordering::SeqCst) {
+            return None;
+        }
+        *busy = true;
+        Some(Item {
+            id: 0,
+            label: "libraries".into(),
+        })
+    }
+    fn run(&self, _item: &Item) -> Result<(), JobError> {
+        // Cleared first: a wake while this unit looks is not lost.
+        self.maybe.store(false, Ordering::SeqCst);
+        let n = match self.slice(Instant::now() + SLICE) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok(()),
+            Err(e) => {
+                self.maybe.store(true, Ordering::SeqCst);
+                return Err(JobError::Retry(e.to_string()));
+            }
+        };
+        self.maybe.store(true, Ordering::SeqCst);
+        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        recent.push_back((now, n));
+        while recent
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(60))
+        {
+            recent.pop_front();
+        }
+        Ok(())
+    }
+    fn failed(&self, item: &Item, message: &str) {
+        warn!(library = %item.label, error = %message, "library job failed");
+    }
+    fn release(&self, _item: &Item) {
+        *self.busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+    fn counts(&self) -> Counts {
+        let res = self.db.lock().query_row(
+            "SELECT COALESCE(SUM(state IN ('scanning', 'removed')), 0),
+                    COALESCE(SUM(CASE WHEN state != 'removed' THEN files END), 0),
+                    COALESCE(SUM(CASE WHEN state != 'removed' THEN errors END), 0)
+             FROM libraries",
+            [],
+            |r| {
+                Ok(Counts {
+                    pending: r.get::<_, i64>(0)? as u64,
+                    done: r.get::<_, i64>(1)? as u64,
+                    errors: r.get::<_, i64>(2)? as u64,
+                    ..Counts::default()
+                })
+            },
+        );
+        res.unwrap_or_else(|e| {
+            warn!(error = %e, "cannot count libraries");
+            Counts::default()
+        })
+    }
+    fn per_minute(&self) -> Option<u32> {
+        let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        Some(
+            recent
+                .iter()
+                .filter(|(t, _)| now.duration_since(*t) <= Duration::from_secs(60))
+                .map(|(_, n)| *n)
+                .sum::<u64>() as u32,
+        )
+    }
+    fn errors(&self, limit: usize) -> Vec<ErrorRow> {
+        let c = self.db.lock();
+        let rows = c
+            .prepare(
+                "SELECT l.name, e.path, e.error, e.at FROM library_errors e
+                 JOIN libraries l ON l.id = e.library_id
+                 WHERE l.state != 'removed'
+                 UNION ALL
+                 SELECT name, NULL, last_error, COALESCE(scan_finished_at, 0) FROM libraries
+                 WHERE state = 'failed' AND last_error IS NOT NULL
+                 ORDER BY 4 DESC LIMIT ?1",
+            )
+            .and_then(|mut st| {
+                st.query_map([limit.min(ERRORS_SHOWN) as i64], |r| {
+                    let lib: String = r.get(0)?;
+                    let path: Option<String> = r.get(1)?;
+                    Ok(ErrorRow {
+                        label: match path {
+                            Some(p) => format!("{lib}/{p}"),
+                            None => lib,
+                        },
+                        message: r.get(2)?,
+                        at: r.get(3)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            });
+        rows.unwrap_or_else(|e| {
+            warn!(error = %e, "cannot read library errors");
+            Vec::new()
+        })
+    }
+    /// Scans again the libraries with errors; returns the errors they had.
+    fn retry_errors(&self) -> u64 {
+        let res = (|| -> Result<u64, DbError> {
+            let c = self.db.lock();
+            let n: i64 = c.query_row(
+                "SELECT COALESCE(SUM(errors + (state = 'failed')), 0) FROM libraries
+                 WHERE state IN ('done', 'failed') AND (errors > 0 OR state = 'failed')",
+                [],
+                |r| r.get(0),
+            )?;
+            c.execute(
+                "UPDATE libraries SET state = 'scanning', scan_started_at = ?1, scan_finished_at = NULL,
+                   scan_cursor = NULL, dirs = 0, files = 0, bytes = 0, added = 0, changed = 0,
+                   removed = 0, errors = 0, last_error = NULL
+                 WHERE state IN ('done', 'failed') AND (errors > 0 OR state = 'failed')",
+                params![devices::now_secs()],
+            )?;
+            Ok(n as u64)
+        })();
+        if let Some(jobs) = self.jobs.get() {
+            jobs.wake();
+        }
+        res.unwrap_or_else(|e| {
+            warn!(error = %e, "cannot rescan libraries");
+            0
+        })
     }
 }
 
@@ -219,8 +383,16 @@ fn next_job(c: &Connection) -> Result<Option<Job>, DbError> {
 /// its previews and the thumbnails nothing else uses are deleted, and at
 /// the end the library, its errors and its device list go. Its folder is
 /// not touched.
-fn drop_rows(db: &Db, id: i64, thumbs: Option<&ThumbStore>) -> Result<(), DbError> {
+fn drop_rows(
+    db: &Db,
+    id: i64,
+    thumbs: Option<&ThumbStore>,
+    until: Option<Instant>,
+) -> Result<(), DbError> {
     loop {
+        if until.is_some_and(|u| Instant::now() >= u) {
+            return Ok(()); // the next unit goes on
+        }
         let mut c = db.lock();
         type Row = (i64, bool, u64, i64, Option<Vec<u8>>);
         let rows: Vec<Row> = c
@@ -347,10 +519,17 @@ struct Scan<'a> {
     last_flush: Instant,
     /// The library was removed or rescanned meanwhile: stop.
     stale: bool,
+    /// End of this slice: after the batch that passes it, the scan stops
+    /// with its progress saved.
+    until: Option<Instant>,
+    yielded: bool,
+    /// Files looked at in this slice.
+    looked: u64,
 }
 
-/// Scans one library to the end (or until it is removed or restarted).
-fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
+/// Scans one library to the end (or until it is removed or restarted, or
+/// `until` passes). Returns how many files it looked at.
+fn scan(db: &Db, lib: &Lib, hand: &Handoff, until: Option<Instant>) -> Result<u64, LibraryErr> {
     let prefix = lib.prefix.clone();
     // Safety net for an unmounted disk: an empty or missing folder must not
     // tombstone the whole library.
@@ -367,7 +546,7 @@ fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
                 lib.root.display()
             );
             finish(&db.lock(), lib, "failed", Some(&msg))?;
-            return Ok(());
+            return Ok(0);
         }
     };
     if empty && live > 0 {
@@ -376,7 +555,7 @@ fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
             lib.root.display()
         );
         finish(&db.lock(), lib, "failed", Some(&msg))?;
-        return Ok(());
+        return Ok(0);
     }
     if lib.cursor.is_none() {
         db.lock()
@@ -405,17 +584,20 @@ fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
         last_rel: lib.cursor.clone(),
         last_flush: Instant::now(),
         stale: false,
+        until,
+        yielded: false,
+        looked: 0,
     };
     s.walk_dir(&lib.root.clone(), "")?;
-    if s.stale {
-        return Ok(());
+    if s.stopped() {
+        return Ok(s.looked);
     }
     // Whatever is left in the index is gone from the disk.
     while let Some(r) = s.next_row()? {
         s.gone(r);
         s.maybe_flush()?;
-        if s.stale {
-            return Ok(());
+        if s.stopped() {
+            return Ok(s.looked);
         }
     }
     s.flush()?;
@@ -429,10 +611,15 @@ fn scan(db: &Db, lib: &Lib, hand: &Handoff) -> Result<(), LibraryErr> {
         finish(&c, lib, "done", None)?;
         info!(library = %lib.name, errors, "library scan done");
     }
-    Ok(())
+    Ok(s.looked)
 }
 
 impl Scan<'_> {
+    /// Removed or rescanned meanwhile, or the slice is over.
+    fn stopped(&self) -> bool {
+        self.stale || self.yielded
+    }
+
     fn walk_dir(&mut self, dir: &Path, rel: &str) -> Result<(), LibraryErr> {
         let entries = match std::fs::read_dir(dir) {
             Ok(e) => e,
@@ -467,18 +654,23 @@ impl Scan<'_> {
         // Path order: a folder sorts as "name/".
         kids.sort_by_cached_key(|k| key(&k.0, k.2));
         for (name, entry, is_dir) in kids {
-            if self.stale {
+            if self.stopped() {
                 return Ok(());
             }
             let child = join(rel, &name);
             if is_dir {
+                let mut counted = false;
                 if let Some(cur) = &self.resume {
                     let as_dir = format!("{child}/");
                     if !cur.starts_with(&as_dir) && as_dir.as_str() < cur.as_str() {
                         continue; // done before the restart
                     }
+                    // A folder the last slice was in is counted already.
+                    counted = cur.starts_with(&as_dir);
                 }
-                self.delta.dirs += 1;
+                if !counted {
+                    self.delta.dirs += 1;
+                }
                 self.walk_dir(&entry.path(), &child)?;
             } else {
                 if let Some(cur) = &self.resume {
@@ -553,6 +745,7 @@ impl Scan<'_> {
 
     fn progress(&mut self, rel: &str) -> Result<(), LibraryErr> {
         self.seen += 1;
+        self.looked += 1;
         self.last_rel = Some(rel.to_owned());
         self.maybe_flush()
     }
@@ -645,6 +838,7 @@ impl Scan<'_> {
         if self.ops.len() >= BATCH_OPS
             || self.seen >= BATCH_SEEN
             || self.last_flush.elapsed() >= BATCH_TIME
+            || self.until.is_some_and(|u| Instant::now() >= u)
         {
             self.flush()?;
         }
@@ -744,7 +938,11 @@ impl Scan<'_> {
         for path in to_hand {
             (self.hand.send)(path);
         }
-        std::thread::sleep(YIELD);
+        if self.until.is_some_and(|u| Instant::now() >= u) {
+            self.yielded = true;
+        } else {
+            std::thread::sleep(YIELD);
+        }
         Ok(())
     }
 }

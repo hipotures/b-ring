@@ -81,12 +81,35 @@ impl T {
                             send: &send,
                             thumbs: None,
                         },
+                        None,
                     )
-                    .unwrap()
+                    .unwrap();
                 }
-                Some(Job::Drop(id)) => drop_rows(&self.db, id, self.thumbs.as_ref()).unwrap(),
+                Some(Job::Drop(id)) => drop_rows(&self.db, id, self.thumbs.as_ref(), None).unwrap(),
                 None => return,
             }
+        }
+    }
+
+    /// Like `run`, but in the shortest slices: every file ends one.
+    fn run_sliced(&self) -> usize {
+        let mut slices = 0;
+        loop {
+            let job = next_job(&self.db.lock()).unwrap();
+            slices += 1;
+            match job {
+                Some(Job::Scan(l)) => {
+                    let send = |p: RelPath| self.handed.lock().unwrap().push(p.as_str().to_owned());
+                    let hand = Handoff {
+                        send: &send,
+                        thumbs: None,
+                    };
+                    scan(&self.db, &l, &hand, Some(Instant::now())).unwrap();
+                }
+                Some(Job::Drop(id)) => drop_rows(&self.db, id, None, Some(Instant::now())).unwrap(),
+                None => return slices,
+            }
+            assert!(slices < 1000, "slices do not get anywhere");
         }
     }
 
@@ -240,6 +263,9 @@ fn a_stopped_scan_goes_on_from_its_cursor() {
             last_rel: None,
             last_flush: Instant::now(),
             stale: false,
+            until: None,
+            yielded: false,
+            looked: 0,
         };
         s.delta.dirs += 1;
         s.walk_dir(&lib.root.join("d0"), "d0").unwrap();
@@ -613,4 +639,79 @@ fn scan_hands_files_to_the_hasher_until_they_are_done() {
     rescan(&t.db.lock(), "photos").unwrap();
     t.run();
     assert_eq!(taken(&t), ["desk/photos/a.jpg", "desk/photos/b.jpg"]);
+}
+
+#[test]
+fn a_scan_in_slices_ends_like_one_in_one_go() {
+    let t = setup();
+    for n in 0..30 {
+        write(t.lib.path(), &format!("d{}/e/f{n:02}.jpg", n % 3), "x");
+    }
+    t.add();
+    assert!(t.run_sliced() > 30);
+    let i = t.info();
+    assert_eq!(
+        (i.files, i.added, i.dirs, i.state.as_str()),
+        (30, 30, 6, "done")
+    );
+    assert_eq!(t.live().len(), 30);
+
+    fs::remove_file(t.lib.path().join("d1/e/f04.jpg")).unwrap();
+    write(t.lib.path(), "d2/new.jpg", "y");
+    rescan(&t.db.lock(), "photos").unwrap();
+    t.run_sliced();
+    let i = t.info();
+    assert_eq!(
+        (i.files, i.added, i.removed, i.dirs, i.state.as_str()),
+        (30, 1, 1, 6, "done")
+    );
+    assert_eq!(t.live().len(), 30);
+}
+
+#[test]
+fn the_job_scans_in_the_scheduler_and_stops_when_paused() {
+    use crate::jobs::{JobSettingsUpdate, SettingsUpdate};
+    let t = setup();
+    for n in 0..20 {
+        write(t.lib.path(), &format!("d{}/f{n:02}.jpg", n % 2), "x");
+    }
+    let store_dir = tempfile::tempdir().unwrap();
+    let thumbs = ThumbStore::new(store_dir.path().join("thumbs"), "ffmpeg".into()).unwrap();
+    let hashq = crate::hasher::new(t.ring.path().to_owned(), t.db.clone(), thumbs.clone());
+    let libs = Libraries::new(t.db.clone(), hashq.clone(), thumbs);
+    let jobs = Jobs::new(t.db.clone(), vec![libs.job(), hashq.job()]);
+    hashq.attach(&jobs);
+    libs.attach(&jobs);
+    let pause = |p: bool| {
+        jobs.update(&SettingsUpdate {
+            slots: None,
+            jobs: [(
+                "library".to_owned(),
+                JobSettingsUpdate {
+                    workers: None,
+                    paused: Some(p),
+                },
+            )]
+            .into(),
+        })
+    };
+    pause(true);
+    jobs.start();
+    t.add();
+    libs.wake();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(t.info().state, "scanning");
+    let v = pause(false);
+    assert_eq!(v.jobs[0].id, "library");
+    assert_eq!(v.jobs[0].counts.pending, 1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while t.info().state != "done" {
+        assert!(Instant::now() < deadline, "the scan did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let v = jobs.view();
+    let lib = &v.jobs[0];
+    assert_eq!((lib.counts.done, lib.counts.pending), (20, 0));
+    assert_eq!(lib.per_minute, 20);
+    jobs.stop();
 }

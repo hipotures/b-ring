@@ -130,10 +130,13 @@ impl Ring {
             thumbs.clone(),
             db.clone(),
         )?;
-        let mut all_jobs: Vec<std::sync::Arc<dyn crate::jobs::Job>> = vec![hashq.job()];
+        let libraries = crate::library::Libraries::new(db.clone(), hashq.clone(), thumbs.clone());
+        let mut all_jobs: Vec<std::sync::Arc<dyn crate::jobs::Job>> =
+            vec![libraries.job(), hashq.job()];
         all_jobs.extend(meta.jobs());
         let jobs = Jobs::new(db.clone(), all_jobs);
         hashq.attach(&jobs);
+        libraries.attach(&jobs);
         meta.attach(&jobs);
         jobs.start();
         // Watch first, then scan: nothing that happens in between is missed.
@@ -149,7 +152,6 @@ impl Ring {
         // Metadata patches that reached the Ring as ordinary files.
         let (sweep_root, sweep_db) = (root.clone(), db.clone());
         tokio::task::spawn_blocking(move || crate::notes::sweep(&sweep_root, &sweep_db));
-        let libraries = crate::library::Libraries::spawn(db.clone(), hashq.clone(), thumbs.clone());
 
         Ok(Self {
             libraries,

@@ -78,6 +78,9 @@ private fun JobRow.line(): String = buildList {
     if (id == "hash") {
         add("${nf.format(done)} done")
         if (pending > 0) add("${nf.format(pending)} queued")
+    } else if (id == "library") {
+        add("${nf.format(done)} ${if (done == 1L) "file" else "files"}")
+        if (pending > 0) add("${nf.format(pending)} to scan")
     } else {
         add("${nf.format(done)} / ${nf.format(done + pending + waiting + ignored + errors)}")
         if (waiting > 0) add("${nf.format(waiting)} wait")
