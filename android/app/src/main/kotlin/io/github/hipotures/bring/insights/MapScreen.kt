@@ -33,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -155,7 +156,8 @@ fun MapScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
                 CircularProgressIndicator()
             }
             else -> {
-                Box(Modifier.fillMaxWidth().weight(1f)) {
+                // osmdroid draws tiles past its edges (over the bar above) unless clipped.
+                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                     ClusterMap(d, kind, layer, view, onView = { view = it }, onGroup = ::openIds)
                 }
                 spot?.let { (total, files) ->
@@ -275,7 +277,7 @@ private fun ClusterMap(
                 }
             }
         },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().clipToBounds(),
     )
 }
 
