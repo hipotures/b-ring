@@ -304,7 +304,16 @@ impl Schemas {
 
     /// Recognizes the schema of a file's fields, adding a new one (or new
     /// fields to a known one) as needed.
-    fn classify(&self, kind: Kind, fields: &[(String, String)]) -> Result<Class, DbError> {
+    ///
+    /// `fields` make the schema (its signature); `more` (a picture's XMP)
+    /// only join its fields, to be indexed like the others: optional ones
+    /// would otherwise split one schema into many.
+    fn classify(
+        &self,
+        kind: Kind,
+        fields: &[(String, String)],
+        more: &[(String, String)],
+    ) -> Result<Class, DbError> {
         let sig = schema::signature(fields.iter().map(|(n, _)| n.as_str()));
         let mut cache = self.lock();
         self.load(&mut cache)?;
@@ -333,6 +342,7 @@ impl Schemas {
         let known = &mut cache.list[idx];
         let new: Vec<&(String, String)> = fields
             .iter()
+            .chain(more)
             .filter(|(n, _)| !known.fields.contains_key(n))
             .collect();
         if !new.is_empty() {
@@ -468,7 +478,7 @@ impl Columns {
     fn from(targets: &HashMap<String, String>, ex: &Extracted) -> (Self, Vec<(String, String)>) {
         let mut cols = Self::default();
         let mut extras = Vec::new();
-        for (name, value) in &ex.fields {
+        for (name, value) in ex.fields.iter().chain(&ex.xmp) {
             let Some(target) = targets.get(name) else {
                 continue;
             };
@@ -538,16 +548,16 @@ impl MetaJob {
         let file = dir.join(format!("{}.db", kind.as_str()));
         let conn = connect(ring_db, &file)?;
         if kind == Kind::Image {
-            // Pictures read before XMP was read: once more, for their XMP.
+            // Pictures read before their XMP joined schemas: once more.
             let done: Option<i64> = conn
-                .query_row("SELECT value FROM m.kv WHERE key = 'xmp_read'", [], |r| {
+                .query_row("SELECT value FROM m.kv WHERE key = 'xmp_fields'", [], |r| {
                     r.get(0)
                 })
                 .optional()?;
             if done.is_none() {
                 conn.execute_batch(
                     "UPDATE m.items SET status = 'pending', error = NULL WHERE status != 'pending';
-                     INSERT INTO m.kv (key, value) VALUES ('xmp_read', 1);",
+                     INSERT INTO m.kv (key, value) VALUES ('xmp_fields', 1);",
                 )?;
             }
         }
@@ -751,7 +761,7 @@ impl MetaJob {
                 cols: Columns::default(),
                 extras: Vec::new(),
             },
-            Some(ex) if ex.fields.is_empty() => {
+            Some(ex) if ex.fields.is_empty() && ex.xmp.is_empty() => {
                 let mut cols = Columns::default();
                 cols.props(&ex.props);
                 self.cover(&row, before, &ex.props, &fs_path);
@@ -766,7 +776,7 @@ impl MetaJob {
                 self.cover(&row, before, &ex.props, &fs_path);
                 let class = self
                     .schemas
-                    .classify(self.kind, &ex.fields)
+                    .classify(self.kind, &ex.fields, &ex.xmp)
                     .map_err(retry)?;
                 if class.active {
                     let (cols, extras) = Columns::from(&class.targets, &ex);
@@ -964,7 +974,7 @@ impl MetaJob {
         remove_db_files(&self.file);
         *c = connect(&self.ring_db, &self.file)?;
         // Everything is read anew anyway (XMP included).
-        c.execute("INSERT INTO m.kv (key, value) VALUES ('xmp_read', 1)", [])?;
+        c.execute("INSERT INTO m.kv (key, value) VALUES ('xmp_fields', 1)", [])?;
         buf.queue.clear();
         self.forget_counts();
         info!(kind = self.kind.as_str(), "metadata database made anew");
