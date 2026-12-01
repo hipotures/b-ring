@@ -942,9 +942,9 @@ function schemasView(ringId) {
               break;
             }
             case "forget": {
-              if (!await confirmDialog({ title: "Forget this schema?", confirm: "Forget", danger: true })) return;
+              if (!await confirmDialog({ title: "Reset this schema?", confirm: "Reset", danger: true })) return;
               await api("DELETE", base);
-              toast({ tone: "success", title: "Forgotten" });
+              toast({ tone: "success", title: "Reset" });
               break;
             }
             case "all": case "none": {
@@ -1036,7 +1036,7 @@ function schemaPanel(sc, data, ringId, opt) {
       ${others.length ? `<select class="tm-select tm-input--sm" data-merge-into aria-label="Merge into"><option value="">Merge into…</option>${others.map((o) => `<option value="${o.id}" ${o.id === sc.closest?.id ? "selected" : ""}>${esc(o.name || `Schema ${o.id}`)}${o.state === "new" ? " (new)" : ""}</option>`).join("")}</select>
         <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schema-act="merge">Merge</button>` : ""}
       ${sc.state === "new" ? `<button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-ignore="${sc.ignored ? "0" : "1"}">${sc.ignored ? "Restore" : "Ignore"}</button>` : ""}
-      <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="forget">${icon("trash", "tm-icon--sm")}Forget</button>
+      ${sc.state === "new" ? "" : `<button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="forget" data-tm-tip="Drops its choices; its files wait for a decision again">${icon("refresh", "tm-icon--sm")}Reset</button>`}
     </footer>
   </section>`;
 }
