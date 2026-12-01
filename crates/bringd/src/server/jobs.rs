@@ -205,9 +205,14 @@ pub struct DayQuery {
     date: String,
     /// image, video or audio; all when left out.
     kind: Option<String>,
+    /// Files to skip, for the next page of a busy day.
+    #[serde(default)]
+    offset: i64,
+    /// Page size, at most (and by default) 5000.
+    limit: Option<i64>,
 }
 
-/// Ring file ids taken on one day (at most 5000).
+/// Ring file ids taken on one day, a page at a time.
 pub async fn day(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<DayQuery>,
@@ -221,7 +226,7 @@ pub async fn day(
         None => None,
     };
     let meta = state.meta.clone();
-    let ids = tokio::task::spawn_blocking(move || meta.taken_on(&q.date, kind, 5000))
+    let ids = tokio::task::spawn_blocking(move || meta.taken_on(&q.date, kind, q.offset, q.limit.unwrap_or(5000).clamp(0, 5000)))
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(ids))

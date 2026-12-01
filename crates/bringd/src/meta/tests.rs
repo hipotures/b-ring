@@ -665,8 +665,10 @@ fn calendar_day_and_points_count_live_shown_files() {
     }
     let cal = e.meta.calendar().unwrap();
     assert_eq!(cal.days, vec![("2025-06-01".to_owned(), 2, 0, 0)]);
-    assert_eq!(e.meta.taken_on("2025-06-01", None, 10).unwrap(), vec![a, b]);
-    assert_eq!(e.meta.taken_on("2025-06-01", Some(Kind::Video), 10).unwrap(), Vec::<i64>::new());
+    assert_eq!(e.meta.taken_on("2025-06-01", None, 0, 10).unwrap(), vec![a, b]);
+    assert_eq!(e.meta.taken_on("2025-06-01", None, 1, 10).unwrap(), vec![b]);
+    assert_eq!(e.meta.taken_on("2025-06-01", None, 0, 1).unwrap(), vec![a]);
+    assert_eq!(e.meta.taken_on("2025-06-01", Some(Kind::Video), 0, 10).unwrap(), Vec::<i64>::new());
     let p = e.meta.points().unwrap();
     let mut ids = p.ids.clone();
     ids.sort();

@@ -1311,15 +1311,15 @@ impl Meta {
     }
 
     /// Ring file ids taken on `day`, of `kind` (all kinds if None), in the
-    /// order taken; at most `limit`.
-    pub fn taken_on(&self, day: &str, kind: Option<Kind>, limit: i64) -> Result<Vec<i64>, DbError> {
+    /// order taken; `limit` of them, after skipping `offset`.
+    pub fn taken_on(&self, day: &str, kind: Option<Kind>, offset: i64, limit: i64) -> Result<Vec<i64>, DbError> {
+        let (offset, limit) = (offset.max(0), limit.max(0));
         let mut all = Vec::new();
         for j in self.jobs.iter().filter(|j| kind.is_none_or(|k| j.kind == k)) {
-            all.extend(j.taken_on(day, limit)?);
+            all.extend(j.taken_on(day, offset + limit)?);
         }
         all.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-        all.truncate(limit.max(0) as usize);
-        Ok(all.into_iter().map(|(id, _)| id).collect())
+        Ok(all.into_iter().skip(offset as usize).take(limit as usize).map(|(id, _)| id).collect())
     }
 
     pub fn points(&self) -> Result<Points, DbError> {
