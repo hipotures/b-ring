@@ -52,6 +52,14 @@ pub enum Kind {
     Audio,
 }
 
+fn kind_slot(k: Kind) -> usize {
+    match k {
+        Kind::Image => 0,
+        Kind::Video => 1,
+        Kind::Audio => 2,
+    }
+}
+
 impl Kind {
     pub const ALL: [Kind; 3] = [Kind::Image, Kind::Video, Kind::Audio];
 
@@ -824,6 +832,57 @@ impl MetaJob {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Live files with a capture date per day ("YYYY-MM-DD"), and how many
+    /// have none. Files in the Trash or hidden are left out.
+    fn calendar(&self) -> Result<(Vec<(String, u64)>, u64), DbError> {
+        let c = self.conn();
+        let mut stmt = c.prepare(&format!(
+            "SELECT substr(i.taken_at, 1, 10) AS d, count(*) FROM m.items i
+             JOIN files f ON f.id = i.file_id AND f.deleted = 0
+             WHERE i.taken_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' AND {SHOWN}
+             GROUP BY d ORDER BY d"
+        ))?;
+        let days = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let undated: i64 = c.query_row(
+            &format!(
+                "SELECT count(*) FROM m.items i JOIN files f ON f.id = i.file_id AND f.deleted = 0
+                 WHERE (i.taken_at IS NULL OR i.taken_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*')
+                   AND {SHOWN}"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((days, undated as u64))
+    }
+
+    /// Files taken on `day` ("YYYY-MM-DD"), in the order taken.
+    fn taken_on(&self, day: &str, limit: i64) -> Result<Vec<(i64, String)>, DbError> {
+        let c = self.conn();
+        let mut stmt = c.prepare(&format!(
+            "SELECT i.file_id, i.taken_at FROM m.items i
+             JOIN files f ON f.id = i.file_id AND f.deleted = 0
+             WHERE i.taken_at >= ?1 AND i.taken_at < ?1 || '~' AND {SHOWN}
+             ORDER BY i.taken_at, i.file_id LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![day, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Live files with a location: (file id, lat, lon).
+    fn points(&self) -> Result<Vec<(i64, f64, f64)>, DbError> {
+        let c = self.conn();
+        let mut stmt = c.prepare(&format!(
+            "SELECT i.file_id, i.lat, i.lon FROM m.items i
+             JOIN files f ON f.id = i.file_id AND f.deleted = 0
+             WHERE i.lat IS NOT NULL AND i.lon IS NOT NULL
+               AND NOT (i.lat = 0 AND i.lon = 0) AND {SHOWN}"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Up to `n` files of each schema (Ring file ids), to look at.
     fn samples(&self, n: i64) -> Result<HashMap<i64, Vec<i64>>, DbError> {
         let c = self.conn();
@@ -1065,6 +1124,30 @@ pub struct SchemaField {
     pub suggested: Option<&'static str>,
 }
 
+/// A file not in the Trash and not hidden (`f` is its `files` row).
+const SHOWN: &str = "NOT EXISTS (SELECT 1 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
+     WHERE ft.file_id = f.id AND ft.via <> 'off'
+       AND (t.kind = 'trash' OR t.id = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'hidden_tag')))";
+
+/// One day of the calendar: files taken that day, by kind.
+#[derive(Debug, Serialize, Default)]
+pub struct Calendar {
+    /// [day, photos, videos, audio], days in order.
+    pub days: Vec<(String, u64, u64, u64)>,
+    /// Files with no capture date, by kind: [photos, videos, audio].
+    pub undated: [u64; 3],
+}
+
+/// Files with a location, as columns (one entry per file).
+#[derive(Debug, Serialize, Default)]
+pub struct Points {
+    pub ids: Vec<i64>,
+    pub lat: Vec<f64>,
+    pub lon: Vec<f64>,
+    /// 0 photo, 1 video, 2 audio.
+    pub kind: Vec<u8>,
+}
+
 /// Files of a schema listed beside it.
 const SAMPLES: i64 = 50;
 
@@ -1210,6 +1293,48 @@ impl Meta {
 
     fn job(&self, kind: Kind) -> &MetaJob {
         self.jobs.iter().find(|j| j.kind == kind).expect("a job per kind")
+    }
+
+    pub fn calendar(&self) -> Result<Calendar, DbError> {
+        let mut by_day: std::collections::BTreeMap<String, [u64; 3]> = Default::default();
+        let mut cal = Calendar::default();
+        for j in &self.jobs {
+            let k = kind_slot(j.kind);
+            let (days, undated) = j.calendar()?;
+            for (d, n) in days {
+                by_day.entry(d).or_default()[k] += n;
+            }
+            cal.undated[k] += undated;
+        }
+        cal.days = by_day.into_iter().map(|(d, n)| (d, n[0], n[1], n[2])).collect();
+        Ok(cal)
+    }
+
+    /// Ring file ids taken on `day`, of `kind` (all kinds if None), in the
+    /// order taken; at most `limit`.
+    pub fn taken_on(&self, day: &str, kind: Option<Kind>, limit: i64) -> Result<Vec<i64>, DbError> {
+        let mut all = Vec::new();
+        for j in self.jobs.iter().filter(|j| kind.is_none_or(|k| j.kind == k)) {
+            all.extend(j.taken_on(day, limit)?);
+        }
+        all.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        all.truncate(limit.max(0) as usize);
+        Ok(all.into_iter().map(|(id, _)| id).collect())
+    }
+
+    pub fn points(&self) -> Result<Points, DbError> {
+        let mut p = Points::default();
+        for j in &self.jobs {
+            let k = kind_slot(j.kind) as u8;
+            for (id, lat, lon) in j.points()? {
+                p.ids.push(id);
+                // ~1 m is plenty on a map, and keeps the answer small.
+                p.lat.push((lat * 1e5).round() / 1e5);
+                p.lon.push((lon * 1e5).round() / 1e5);
+                p.kind.push(k);
+            }
+        }
+        Ok(p)
     }
 
     /// The job with this scheduler id (`meta-image`, …).

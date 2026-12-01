@@ -639,3 +639,38 @@ fn an_ignored_schema_is_not_asked_about_and_comes_back() {
     assert_eq!(e.meta.ignore(&[sid], false).unwrap(), 1);
     assert_eq!(e.meta.new_schemas().unwrap(), 1);
 }
+
+#[test]
+fn calendar_day_and_points_count_live_shown_files() {
+    let e = env();
+    let mut fields = camera("Panasonic", "DC-GH7", "2025:06:01 10:20:30", &[]);
+    fields.extend(gps((52, 13, 47), true, (21, 0, 42), true));
+    let a = e.put("DCIM/a.jpg", &jpeg(&fields));
+    let mut later = camera("Panasonic", "DC-GH7", "2025:06:01 18:00:00", &[]);
+    later.extend(gps((50, 3, 41), true, (19, 56, 18), true));
+    let b = e.put("DCIM/b.jpg", &jpeg(&later));
+    let mut other = camera("Panasonic", "DC-GH7", "2025:06:02 08:00:00", &[]);
+    other.extend(gps((54, 21, 8), true, (18, 38, 47), true));
+    let trashed = e.put("DCIM/c.jpg", &jpeg(&other));
+    e.drain();
+    e.accept(e.schema_of(Kind::Image, a), &[]);
+    e.drain();
+    {
+        let c = e.db.lock();
+        c.execute(
+            "INSERT INTO file_tags (file_id, tag_id, via) SELECT ?1, id, 'user' FROM tags WHERE kind = 'trash'",
+            [trashed],
+        )
+        .unwrap();
+    }
+    let cal = e.meta.calendar().unwrap();
+    assert_eq!(cal.days, vec![("2025-06-01".to_owned(), 2, 0, 0)]);
+    assert_eq!(e.meta.taken_on("2025-06-01", None, 10).unwrap(), vec![a, b]);
+    assert_eq!(e.meta.taken_on("2025-06-01", Some(Kind::Video), 10).unwrap(), Vec::<i64>::new());
+    let p = e.meta.points().unwrap();
+    let mut ids = p.ids.clone();
+    ids.sort();
+    assert_eq!(ids, vec![a, b]);
+    let i = p.ids.iter().position(|&x| x == a).unwrap();
+    assert!((p.lat[i] - 52.22972).abs() < 1e-4 && (p.lon[i] - 21.01167).abs() < 1e-4, "{p:?}");
+}

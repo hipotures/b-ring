@@ -191,6 +191,50 @@ pub async fn forget(
 }
 
 /// `GET /files/{id}/meta`
+pub async fn calendar(State(state): State<AppState>) -> Result<Json<crate::meta::Calendar>, ApiError> {
+    let meta = state.meta.clone();
+    let cal = tokio::task::spawn_blocking(move || meta.calendar())
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(cal))
+}
+
+#[derive(Deserialize)]
+pub struct DayQuery {
+    /// "YYYY-MM-DD".
+    date: String,
+    /// image, video or audio; all when left out.
+    kind: Option<String>,
+}
+
+/// Ring file ids taken on one day (at most 5000).
+pub async fn day(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<DayQuery>,
+) -> Result<Json<Vec<i64>>, ApiError> {
+    let ok = q.date.len() == 10 && q.date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    if !ok {
+        return Err(ApiError::bad_request("date: YYYY-MM-DD"));
+    }
+    let kind = match q.kind.as_deref().filter(|k| !k.is_empty() && *k != "all") {
+        Some(k) => Some(crate::meta::Kind::parse(k).ok_or_else(|| ApiError::bad_request("kind: image, video or audio"))?),
+        None => None,
+    };
+    let meta = state.meta.clone();
+    let ids = tokio::task::spawn_blocking(move || meta.taken_on(&q.date, kind, 5000))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(ids))
+}
+
+pub async fn points(State(state): State<AppState>) -> Result<Json<crate::meta::Points>, ApiError> {
+    let meta = state.meta.clone();
+    let p = tokio::task::spawn_blocking(move || meta.points())
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(p))
+}
+
 pub async fn file_meta(
     State(state): State<AppState>,
     Path(id): Path<i64>,
