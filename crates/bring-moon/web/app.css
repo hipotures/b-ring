@@ -426,5 +426,7 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 /* The street map dimmed to the dark theme; satellite stays as it is. */
 :root[data-tm-theme="dark"] .bm-map--street .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
 :root[data-tm-theme="dark"] .bm-map--street { background: #1d1f21; }
+.bm-map--pick, .bm-map--pick .leaflet-interactive { cursor: crosshair; }
+.bm-map .bm-map__area { stroke: var(--tm-ink); fill: var(--tm-ink); }
 .bm-map .leaflet-control-attribution { font-size: 10px; }
 @media (max-width: 899px) { .bm-map { height: calc(100vh - 17rem); } }

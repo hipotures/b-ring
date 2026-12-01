@@ -95,6 +95,9 @@ pub(super) struct FilesReq {
     ids: Vec<i64>,
     tag: String,
     add: bool,
+    /// `ids` are Ring file ids (from the Ring's metadata), not list entries.
+    #[serde(default)]
+    ring_ids: bool,
 }
 
 /// A tag on (or off) some files.
@@ -106,11 +109,12 @@ pub(super) async fn files(
     let app = web.app.clone();
     blocking(move || {
         let r = app.pick_ring(Some(&ring))?;
-        Ok(Json(
-            app.moon
-                .tag_entries_for(r.ring_id, req.ids, req.tag, req.add)?
-                .into(),
-        ))
+        let change = if req.ring_ids {
+            app.moon.tag_ring_files_for(r.ring_id, req.ids, req.tag, req.add)?
+        } else {
+            app.moon.tag_entries_for(r.ring_id, req.ids, req.tag, req.add)?
+        };
+        Ok(Json(change.into()))
     })
     .await
 }

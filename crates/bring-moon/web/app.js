@@ -46,6 +46,7 @@ const PATHS = {
   x: "M3.5 3.5l9 9M12.5 3.5l-9 9",
   search: "M7 12.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM11 11l3.5 3.5",
   tag: "M1.5 2.5v5l7 7 6-6-7-7h-5zM5 5.5h.01",
+  select: "M2 2h2M6 2h2M10 2h2M14 2v2M14 6v2M14 10v2M14 14h-2M10 14h-2M6 14h-2M2 14v-2M2 10v-2M2 6v-2",
   pause: "M5 3v10M11 3v10",
   play: "M4.5 2.5v11l9-5.5z",
   more: "M3 8h.01M8 8h.01M13 8h.01",
@@ -1651,13 +1652,13 @@ const askBeforeTrash = (n) => trashAsk() === "always" || (trashAsk() === "many" 
 
 /* Files into the Trash (`add`) or out of it, by id or every match of a
    filter; Undo for 5 s. Resolves to the change, or null. */
-async function trashFiles(ringId, { ids = null, filter = null, n, name = "" }, add, after) {
+async function trashFiles(ringId, { ids = null, filter = null, n, name = "", ringIds = false }, add, after) {
   const what = n === 1 && name ? `“${name}”` : plural(n, "file", "files");
   if (add && askBeforeTrash(n) && !await confirmDialog({
     title: `Move ${what} to the Trash?`,
     confirm: "Move to Trash",
   })) return null;
-  const body = ids ? { ids, tag: TRASH_TAG, add } : { ...filter, tag: TRASH_TAG, add };
+  const body = ids ? { ids, tag: TRASH_TAG, add, ...(ringIds ? { ring_ids: true } : {}) } : { ...filter, tag: TRASH_TAG, add };
   return tagChange(ringId, ids ? "files" : "found", body,
     (r) => add ? `Moved to the Trash: ${n === 1 && name ? name : plural(r.changed, "file", "files")}` : `Restored: ${n === 1 && name ? name : plural(r.changed, "file", "files")}`,
     after, 5000);
@@ -3485,6 +3486,45 @@ const MAP_LAYERS = {
 };
 const MAP_MAX = 19;
 const MAP_LIST = 1000;
+/* Files closer than this (metres) are one spot: GPS wanders a few metres
+   between shots in one room. This browser's choice (Settings); 0 = off. */
+const mapGroupM = () => { const v = parseInt(pref("bm-map-group", "30"), 10); return Number.isFinite(v) ? Math.min(1000, Math.max(0, v)) : 30; };
+
+/* Points (indexes into lat/lon) as spots within `r` metres of their first
+   point: [{ lat, lon, members }], the place being the members' average. */
+function mapSpots(lat, lon, idx, r) {
+  const spots = [];
+  if (r <= 0) {
+    for (const i of idx) spots.push({ lat: lat[i], lon: lon[i], members: [i] });
+    return spots;
+  }
+  const xy = (i) => [lon[i] * 111320 * Math.cos(lat[i] * Math.PI / 180), lat[i] * 110540];
+  const grid = new Map();
+  for (const i of idx) {
+    const [x, y] = xy(i);
+    const cx = Math.floor(x / r);
+    const cy = Math.floor(y / r);
+    let hit = null;
+    for (let dx = -1; dx <= 1 && !hit; dx++) {
+      for (let dy = -1; dy <= 1 && !hit; dy++) {
+        for (const sp of grid.get(`${cx + dx},${cy + dy}`) || []) {
+          if ((sp.x - x) ** 2 + (sp.y - y) ** 2 <= r * r) { hit = sp; break; }
+        }
+      }
+    }
+    if (hit) { hit.members.push(i); continue; }
+    const sp = { x, y, members: [i] };
+    spots.push(sp);
+    const key = `${cx},${cy}`;
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(sp);
+  }
+  return spots.map((sp) => ({
+    lat: sp.members.reduce((a, i) => a + lat[i], 0) / sp.members.length,
+    lon: sp.members.reduce((a, i) => a + lon[i], 0) / sp.members.length,
+    members: sp.members,
+  }));
+}
 
 function mapView(ringId) {
   let root;
@@ -3496,7 +3536,9 @@ function mapView(ringId) {
   let tiles = null;
   let markers = null;
   let index = null;
-  let spot = null; // { ids, files, error } of the open group
+  let spot = null; // { ids, files, error, picked } of the open group or picked area
+  let picking = false; // the next drag picks an area
+  let area = null; // the picked area on the map (an L.rectangle)
   const viewKey = `bm-map-view-${ringId}`;
   const slot = () => CAL_KINDS.find((k) => k[0] === kind)?.[2] ?? -1;
 
@@ -3513,6 +3555,7 @@ function mapView(ringId) {
       <label class="tm-segmented__option"><input type="radio" name="map-layer" value="map" ${layerId === "map" ? "checked" : ""}>Map</label>
       <label class="tm-segmented__option"><input type="radio" name="map-layer" value="sat" ${layerId === "sat" ? "checked" : ""}>Satellite</label>
     </fieldset>
+    <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" id="map-pick" aria-pressed="false" data-tm-tip="Drag over the map to pick its files (or Shift + drag)">${icon("select", "tm-icon--sm")}Select</button>
     <span class="tm-toolbar__spacer"></span>
     <span class="tm-meta tm-num" id="map-n">${n == null ? "" : `${num(n)} with a place`}</span>
   </div>`;
@@ -3523,17 +3566,28 @@ function mapView(ringId) {
     tiles = L.tileLayer(url, { attribution, maxNativeZoom, maxZoom: MAP_MAX, referrerPolicy: "origin", crossOrigin: false }).addTo(map);
     map.getContainer().classList.toggle("bm-map--street", (MAP_LAYERS[layerId] ? layerId : "map") === "map");
   };
-  const build = () => {
+  /* The shown points: indexes into data, of the picked kind. */
+  const shown = () => {
     const k = slot();
-    const features = [];
-    for (let i = 0; i < data.ids.length; i++) {
-      if (k >= 0 && data.kind[i] !== k) continue;
-      features.push({ type: "Feature", properties: { id: data.ids[i] }, geometry: { type: "Point", coordinates: [data.lon[i], data.lat[i]] } });
-    }
-    index = new Supercluster({ radius: 60, maxZoom: MAP_MAX - 1 });
+    const idx = [];
+    for (let i = 0; i < data.ids.length; i++) if (k < 0 || data.kind[i] === k) idx.push(i);
+    return idx;
+  };
+  const build = () => {
+    const idx = shown();
+    const features = mapSpots(data.lat, data.lon, idx, mapGroupM()).map((sp) => ({
+      type: "Feature",
+      properties: { ids: sp.members.map((i) => data.ids[i]) },
+      geometry: { type: "Point", coordinates: [sp.lon, sp.lat] },
+    }));
+    index = new Supercluster({
+      radius: 60, maxZoom: MAP_MAX - 1,
+      map: (p) => ({ n: p.ids.length }),
+      reduce: (acc, p) => { acc.n += p.n; },
+    });
     index.load(features);
     const n = root.querySelector("#map-n");
-    if (n) n.textContent = `${num(features.length)} with a place`;
+    if (n) n.textContent = `${num(idx.length)} with a place`;
     return features;
   };
   const paint = () => {
@@ -3544,7 +3598,7 @@ function mapView(ringId) {
     markers.clearLayers();
     for (const f of items) {
       const [lon, lat] = f.geometry.coordinates;
-      const n = f.properties.cluster ? f.properties.point_count : 1;
+      const n = f.properties.cluster ? f.properties.n : f.properties.ids.length;
       const size = n === 1 ? 16 : Math.round(26 + Math.min(26, Math.log10(n) * 9));
       const html = n === 1 ? "" : `<span>${n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n}</span>`;
       const m = L.marker([lat, lon], {
@@ -3562,14 +3616,16 @@ function mapView(ringId) {
         map.flyTo([f.geometry.coordinates[1], f.geometry.coordinates[0]], zoom, { duration: 0.5 });
         return;
       }
-      const ids = index.getLeaves(f.properties.cluster_id, Infinity).map((x) => x.properties.id);
-      return openSpot(ids);
+      return openSpot(index.getLeaves(f.properties.cluster_id, Infinity).flatMap((x) => x.properties.ids));
     }
-    openSpot([f.properties.id]);
+    openSpot(f.properties.ids);
   };
-  const openSpot = async (ids) => {
-    spot = { ids, files: null };
+  const clearArea = () => { area?.remove(); area = null; };
+  const openSpot = async (ids, picked = false) => {
+    if (!picked) clearArea();
+    spot = { ids, files: null, picked };
     paintSpot();
+    if (!ids.length) { spot.files = []; return paintSpot(); }
     try {
       const want = ids.slice(0, MAP_LIST);
       const files = [];
@@ -3578,7 +3634,7 @@ function mapView(ringId) {
       }
       if (spot?.ids !== ids) return;
       spot.files = files;
-      if (files.length === 1 && ids.length === 1) {
+      if (!picked && files.length === 1 && ids.length === 1) {
         spot = null;
         paintSpot();
         viewer(ringId, files, 0, { has: () => false, load: async () => files, changed: () => {} });
@@ -3591,6 +3647,7 @@ function mapView(ringId) {
     }
     paintSpot();
   };
+  const closeSpot = () => { spot = null; clearArea(); paintSpot(); };
   const paintSpot = () => {
     const el = root?.querySelector("#map-spot");
     if (!el) return;
@@ -3599,15 +3656,89 @@ function mapView(ringId) {
     let body;
     if (spot.error) body = `<p class="tm-meta tm-text-danger bm-pad">${esc(spot.error)}</p>`;
     else if (!spot.files) body = `<div class="tm-skeleton bm-schema__wait"></div>`;
+    else if (!spot.ids.length) body = "";
     else if (!spot.files.length) body = `<p class="tm-meta bm-pad">Not on this computer's list</p>`;
     else body = `<ul class="bm-cal__files">${spot.files.map((f, i) => {
       const t = thumbUrl(r.ring_id, f);
       return `<li><button type="button" class="bm-cal__file" data-map-file="${i}" data-tm-tip="${esc(f.ring_path)}" aria-label="${esc(f.name)}">${t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : `<span class="bm-schema__noimg">${icon(f.kind === "video" ? "video" : f.kind === "image" ? "image" : "file")}</span>`}</button></li>`;
     }).join("")}</ul>`;
-    const shown = spot.files && spot.files.length < spot.ids.length ? `${num(spot.files.length)} of ${num(spot.ids.length)} here` : `${num(spot.ids.length)} ${spot.ids.length === 1 ? "file" : "files"}`;
-    el.innerHTML = `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>In this place</strong><span class="tm-meta tm-num">${shown}</span><span class="tm-toolbar__spacer"></span>
-      <button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-map-close aria-label="Close" data-tm-tip="Close">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
+    const n = spot.ids.length;
+    const count = spot.files && spot.files.length < Math.min(n, MAP_LIST) ? `${num(spot.files.length)} of ${plural(n, "file", "files")} here` : plural(n, "file", "files");
+    const acts = n ? `${r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-map-act="tag">${icon("tag", "tm-icon--sm")}Tag…</button>` : ""}
+      <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-map-act="hide">Hide</button>
+      ${r.show_trash !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-map-act="trash">${icon("trash", "tm-icon--sm")}Trash</button>` : ""}` : "";
+    el.innerHTML = `<div class="tm-panel bm-cal__day"><div class="bm-cal__dayhead"><strong>${spot.picked ? "Picked" : "In this place"}</strong><span class="tm-meta tm-num">${count}</span><span class="tm-toolbar__spacer"></span>
+      ${acts}<button class="tm-btn tm-btn--ghost tm-btn--icon tm-btn--sm" type="button" data-map-close aria-label="Close" data-tm-tip="Close (Esc)">${icon("x", "tm-icon--sm")}</button></div>${body}</div>`;
     el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+  /* After a change the files may have left the map (Trash, hidden). */
+  const reload = async () => {
+    try { data = await api("GET", `/api/rings/${ringId}/ring-api/meta/points`); } catch { return; }
+    if (!root?.isConnected || !map) return;
+    build();
+    paint();
+  };
+  const act = async (what) => {
+    const ids = spot?.ids;
+    if (!ids?.length) return;
+    const n = ids.length;
+    const done = () => { closeSpot(); reload(); };
+    if (what === "trash") {
+      await trashFiles(ringId, { ids, n, ringIds: true }, true, done);
+    } else if (what === "hide") {
+      await tagChange(ringId, "files", { ids, tag: HIDDEN_TAG, add: true, ring_ids: true }, (r) => `Hidden: ${plural(r.changed, "file", "files")}`, done, 5000);
+    } else if (what === "tag") {
+      const a = await askTag({ ringId, title: `Tag ${plural(n, "file", "files")}` });
+      if (a) await tagChange(ringId, "files", { ids, tag: a.tag, add: true, ring_ids: true }, (r) => `${a.tag}: ${plural(r.changed, "file", "files")} tagged`, done);
+    }
+  };
+  const setPicking = (on) => {
+    picking = on;
+    const b = root?.querySelector("#map-pick");
+    if (b) { b.setAttribute("aria-pressed", String(on)); b.classList.toggle("tm-btn--active", on); }
+    map?.getContainer().classList.toggle("bm-map--pick", on);
+  };
+  /* Drag a rectangle (Select on, or Shift held): its files open below. */
+  const pickByDrag = () => {
+    const box = map.getContainer();
+    map.boxZoom.disable();
+    let from = null;
+    let dragging = false;
+    box.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !(picking || e.shiftKey) || e.target.closest(".leaflet-control")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragging = map.dragging.enabled();
+      map.dragging.disable();
+      box.setPointerCapture(e.pointerId);
+      from = map.mouseEventToLatLng(e);
+      clearArea();
+      area = L.rectangle([from, from], { className: "bm-map__area", weight: 2, dashArray: "4 3", fillOpacity: 0.12, interactive: false }).addTo(map);
+    }, true);
+    box.addEventListener("pointermove", (e) => {
+      if (!from) return;
+      area.setBounds(L.latLngBounds(from, map.mouseEventToLatLng(e)));
+    }, true);
+    const end = (e) => {
+      if (!from) return;
+      const b = L.latLngBounds(from, map.mouseEventToLatLng(e));
+      from = null;
+      if (dragging) map.dragging.enable();
+      setPicking(false);
+      const p1 = map.latLngToContainerPoint(b.getNorthWest());
+      const p2 = map.latLngToContainerPoint(b.getSouthEast());
+      if (Math.abs(p1.x - p2.x) < 6 || Math.abs(p1.y - p2.y) < 6) { clearArea(); return; }
+      area.setBounds(b);
+      const ids = shown().filter((i) => b.contains([data.lat[i], data.lon[i]])).map((i) => data.ids[i]);
+      openSpot(ids, true);
+    };
+    box.addEventListener("pointerup", end, true);
+    box.addEventListener("pointercancel", end, true);
+  };
+  const onKey = (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (picking) { setPicking(false); e.preventDefault(); return; }
+    if (spot || area) { e.preventDefault(); closeSpot(); }
   };
 
   const start = async () => {
@@ -3625,6 +3756,7 @@ function mapView(ringId) {
     map = L.map(box, { worldCopyJump: true, maxZoom: MAP_MAX, minZoom: 2 });
     setLayer();
     markers = L.layerGroup().addTo(map);
+    pickByDrag();
     const features = build();
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(viewKey) || "null"); } catch { /* private mode */ }
@@ -3651,7 +3783,7 @@ function mapView(ringId) {
       root.addEventListener("change", (e) => {
         if (e.target.matches('input[name="map-kind"]')) {
           kind = e.target.value; setPref("bm-map-kind", kind);
-          spot = null; paintSpot();
+          closeSpot();
           if (data && map) { build(); paint(); }
         } else if (e.target.matches('input[name="map-layer"]')) {
           layerId = e.target.value; setPref("bm-map-layer", layerId);
@@ -3661,12 +3793,16 @@ function mapView(ringId) {
       root.addEventListener("click", (e) => {
         const f = e.target.closest("[data-map-file]");
         if (f && spot?.files) viewer(ringId, spot.files.slice(), Number(f.dataset.mapFile), { has: () => false, load: async () => spot.files, changed: () => {} });
-        if (e.target.closest("[data-map-close]")) { spot = null; paintSpot(); }
+        if (e.target.closest("[data-map-close]")) closeSpot();
+        const a = e.target.closest("[data-map-act]");
+        if (a) act(a.dataset.mapAct);
+        if (e.target.closest("#map-pick")) setPicking(!picking);
       });
+      document.addEventListener("keydown", onKey);
       start();
     },
     update() {},
-    leave() { map?.remove(); map = null; },
+    leave() { document.removeEventListener("keydown", onKey); map?.remove(); map = null; },
   };
 }
 
@@ -3869,6 +4005,11 @@ function settingsView() {
           </fieldset>
           <label class="tm-field"><span class="tm-label">Auto-hide after (minutes)</span>
             <input class="tm-input bm-num-input" type="number" id="hidden-min" min="1" max="1440" value="${hiddenMinutes()}"></label></div></section>
+      <section class="tm-panel" aria-labelledby="h-map"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-map">Map</h2></header>
+        <div class="tm-panel__body bm-stack">
+          <label class="tm-field"><span class="tm-label">One spot within (metres)</span>
+            <input class="tm-input bm-num-input" type="number" id="map-group" min="0" max="1000" value="${mapGroupM()}"></label>
+          <p class="tm-meta">Files taken this close together stay one group at any zoom; 0 splits them down to single files. Saved in this browser only.</p></div></section>
       <section class="tm-panel" aria-labelledby="h-trash"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-trash">Trash</h2></header>
         <div class="tm-panel__body bm-stack">
           <span class="tm-label" id="trash-ask-l">Ask before moving files to the Trash</span>
@@ -3897,6 +4038,11 @@ function settingsView() {
         <p class="tm-meta bm-mt">The daemon does the uploads; closing this page does not stop them. After a restart the daemon prints a new link (or run <span class="tm-mono">bring-moon open</span>).</p></div></section>`;
       main.append(root);
       $("#theme", root).addEventListener("change", (e) => window.bmTheme.set(e.target.value));
+      $("#map-group", root).addEventListener("change", (e) => {
+        const v = parseInt(e.target.value, 10);
+        setPref("bm-map-group", String(Number.isFinite(v) ? Math.min(1000, Math.max(0, v)) : 30));
+        e.target.value = mapGroupM();
+      });
       $("#date-format", root).addEventListener("change", (e) => {
         dateFormat = e.target.value;
         setPref("bm-date", dateFormat);

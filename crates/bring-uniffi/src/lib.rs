@@ -1989,6 +1989,19 @@ impl Moon {
         self.tag_files(&ring_id, file_ids, tag, add, local)
     }
 
+    /// Gives `tag` to these Ring files (Ring file ids, listed here or not),
+    /// or takes it off, as one change [`Moon::undo_tags_for`] can take back.
+    pub fn tag_ring_files_for(
+        &self,
+        ring_id: String,
+        file_ids: Vec<i64>,
+        tag: String,
+        add: bool,
+    ) -> Result<TagChange, MoonError> {
+        self.ring_row(&ring_id)?;
+        self.tag_files(&ring_id, file_ids, tag, add, 0)
+    }
+
     /// Gives `tag` to every file `q` finds (all of them, not one page), or
     /// takes it off them, as one change that can be undone.
     pub fn tag_found_for(
