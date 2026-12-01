@@ -78,6 +78,30 @@ pub struct IndexEntry {
     /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<FileTag>,
+    /// Set by a metadata patch (see [`crate::patch`]); kept on the Ring next
+    /// to the file, never written into it. Older Rings do not send them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// `POST /files/{id}/meta-patch`: fields of a metadata patch for a file the
+/// calling device uploaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaPatchRequest {
+    pub fields: Vec<crate::patch::PatchField>,
+    /// The app that wrote the patch (`bring:createdBy`).
+    #[serde(default)]
+    pub producer: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaPatchResponse {
+    /// Fields set or taken off.
+    pub applied: u32,
+    /// Tags given from `subject`.
+    pub tagged: u32,
 }
 
 /// Where a file's tag came from.

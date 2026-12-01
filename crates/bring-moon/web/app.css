@@ -445,3 +445,4 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 .bm-cal__d.bm-spot__day { width: auto; height: 1.6rem; display: grid; place-items: center; font-size: .7rem; color: var(--tm-ink); }
 .bm-cal__d.bm-spot__day span { opacity: .8; }
 #vw-media > .tm-label, #vw-meta > .tm-label { margin-top: var(--tm-space-5); }
+.bm-note { white-space: pre-line; }

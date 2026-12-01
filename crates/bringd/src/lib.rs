@@ -10,6 +10,7 @@ pub mod hasher;
 pub mod jobs;
 pub mod library;
 pub mod meta;
+pub mod notes;
 pub mod notify;
 pub mod pairing;
 pub mod preview;

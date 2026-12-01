@@ -27,6 +27,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0010_meta_schemas.sql"),
     include_str!("ring/0011_schema_description.sql"),
     include_str!("ring/0012_schema_ignored.sql"),
+    include_str!("ring/0013_file_notes.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -42,6 +43,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0011_tags.sql"),
     include_str!("moon/0012_tag_colors.sql"),
     include_str!("moon/0013_trash_and_switches.sql"),
+    include_str!("moon/0014_notes.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -174,12 +176,14 @@ mod tests {
             [
                 "device_folders",
                 "devices",
+                "file_notes",
                 "file_tags",
                 "files",
                 "libraries",
                 "library_devices",
                 "library_errors",
                 "meta",
+                "meta_patches",
                 "meta_schema_fields",
                 "meta_schema_sigs",
                 "meta_schemas",

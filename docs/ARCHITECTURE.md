@@ -422,6 +422,7 @@ Authenticated:
 | POST   | `/meta/schemas/{id}/merge` | `{into}` → `{requeued}` |
 | DELETE | `/meta/schemas/{id}` | forget; its files are classified again → `{requeued}` |
 | GET    | `/files/{id}/meta` | `{kind, indexed:{status, schema_id, error, values, extras}, schema_name, all, read_error}` (`all`: read from the file now) |
+| POST   | `/files/{id}/meta-patch` | `{fields:[{name, value?}], producer?}` → `{applied, tagged}`; only for a file the calling device uploaded (403 otherwise), see §5.3 |
 
 **Stream URLs.** `url` is *relative* (`/api/v1/files/{id}/content?st=…`); the
 client prefixes the base URL it is using (LAN or WAN). The token is
@@ -829,6 +830,38 @@ Android app. It polls `/api/status` every 3 s (1 s while syncing).
    - A `local-only` entry is dropped, along with any pending `outbox` row.
 3. **Moon edits a `synced` file.** The new content is uploaded as a new file
    under a conflict name and never overwrites the Ring copy.
+   - **Only metadata changes: a metadata patch** (`bring_core::patch`). An
+     app that wants to add metadata to a file (Subdicta: a dictated
+     description of a screenshot) does not rewrite it; it writes
+     `<target>.xmp` next to it, an XMP packet with the namespace
+     `https://github.com/hipotures/b-ring/ns/patch/1.0/` and
+     `bring:mode="patch"`, `bring:target="<target file name>"`,
+     `bring:createdBy="<app id>"` (attributes of `rdf:Description`, or
+     elements). Any other `.xmp` (darktable, digiKam) is an ordinary file.
+   - Fields: `dc:description` and `dc:title` (an `rdf:Alt`: `x-default`, else
+     the first; empty takes the field off; at most 4000 characters) and
+     `dc:subject` (an `rdf:Bag`: each keyword becomes a tag, at most 50 of
+     100 characters). Anything else is left alone. A patch is at most 64 KiB.
+   - The Moon's scan never makes a patch an entry (and drops a row an older
+     Moon made for one). After the round's uploads, a patch whose target is
+     on the Ring (`synced`, or `remote-only` after offload) is sent with
+     `POST /files/{id}/meta-patch`; then the Moon deletes the patch file,
+     unless it changed since the scan (the next round sends it again). A
+     target still waiting to upload: the patch waits. The Ring turns it
+     down (not this device's file, gone, bad fields): the patch is deleted.
+     No target this device knows for 7 days: deleted. A file named like a
+     patch but unreadable, or not named `<target>.xmp`, is left alone and
+     not uploaded.
+   - The Ring never writes into the file: `file_notes` keeps `description`
+     and `title` next to it, so its hash, dedup, verification and offload
+     stay as they were. The file gets a new seq; the index carries the
+     fields, and Moons search them with the name (FTS, `moon/0014`). Every
+     patch, applied or turned down, is kept in `meta_patches` (file, path,
+     device, producer, fields, outcome, time).
+   - A patch that reached the Ring as an ordinary file (from a Moon before
+     patches) is applied to its target and deleted when `bringd` starts.
+   - With several Rings watching the same folder, the first Ring the patch
+     reaches gets it.
 4. **LAN TLS:** a self-signed certificate plus a fingerprint pin (§3.1).
 5. **Thumbnails:** JPEG, max 320 px, from the `image` crate. Video frames and
    files `image` fails to decode go through `ffmpeg` — decided by the decode

@@ -11,6 +11,7 @@ pub mod db;
 pub mod hash;
 pub mod model;
 pub mod offload;
+pub mod patch;
 pub mod pairing;
 pub mod transfer;
 

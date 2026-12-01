@@ -152,6 +152,8 @@ object DemoData {
                 addedAt = null,
                 tags = emptyList(),
                 trashed = false,
+                description = null,
+                title = null,
             )
         }
 

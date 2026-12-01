@@ -328,7 +328,9 @@ pub fn index_since(
                           || CASE WHEN t.id IS (SELECT value FROM meta WHERE key = 'hidden_tag') THEN 'hidden' ELSE t.kind END,
                         char(30))
                  FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
-                 WHERE ft.file_id = f.id AND ft.via <> 'off')
+                 WHERE ft.file_id = f.id AND ft.via <> 'off'),
+                (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'description'),
+                (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'title')
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
          WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
     )?;
@@ -349,6 +351,8 @@ pub fn index_since(
                 source: r.get(11)?,
                 added_at: r.get(12)?,
                 tags: parse_tags(r.get::<_, Option<String>>(13)?.as_deref()),
+                description: r.get(14)?,
+                title: r.get(15)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

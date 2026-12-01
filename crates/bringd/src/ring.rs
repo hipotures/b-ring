@@ -146,6 +146,9 @@ impl Ring {
                 .expect("initial scan panicked")?;
         info!(root = %root.display(), pending_hashes = to_hash.len(), "initial scan done");
         hashq.enqueue_all(to_hash);
+        // Metadata patches that reached the Ring as ordinary files.
+        let (sweep_root, sweep_db) = (root.clone(), db.clone());
+        tokio::task::spawn_blocking(move || crate::notes::sweep(&sweep_root, &sweep_db));
         let libraries = crate::library::Libraries::spawn(db.clone(), hashq.clone(), thumbs.clone());
 
         Ok(Self {

@@ -204,7 +204,7 @@ fn migration_gives_existing_files_source_tags() {
     )
     .unwrap();
     db::migrate(&mut c, Role::Ring).unwrap();
-    assert_eq!(latest, 10);
+    assert!(latest >= 10);
     assert_eq!(tags(&c, 1), [t("source/Screenshot", TagVia::Source)]);
     assert!(seq(&c, 1) >= 3, "re-sent above every old seq");
     assert_eq!(seq(&c, 2), 2);

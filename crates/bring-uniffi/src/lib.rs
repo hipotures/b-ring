@@ -14,6 +14,7 @@ mod channels;
 mod client;
 mod error;
 mod pairing;
+mod patches;
 mod store;
 mod sync;
 
@@ -210,6 +211,9 @@ pub struct Entry {
     pub tags: Vec<EntryTag>,
     /// In its Ring's Trash.
     pub trashed: bool,
+    /// From a metadata patch (a dictated description), kept on the Ring.
+    pub description: Option<String>,
+    pub title: Option<String>,
 }
 
 /// Where a file's tag came from.
@@ -523,6 +527,8 @@ pub struct Moon {
     sources: Mutex<Option<Arc<dyn SourceLookup>>>,
     /// Until when (unix ms) hidden files show; 0, or a time gone by, hides them.
     hidden_until: std::sync::atomic::AtomicI64,
+    /// Metadata patches the last scan found, by Ring row id.
+    patches: Mutex<HashMap<i64, patches::ScanPatches>>,
 }
 
 impl Moon {
@@ -630,7 +636,8 @@ impl Moon {
             "SELECT {cols}, r.ring_id, o.entry_id IS NOT NULL, o.last_error,
                     (SELECT group_concat(t.tag || char(31) || t.via, char(30))
                      FROM entry_tags t WHERE t.entry_id = e.id AND (t.kind IS NULL OR (t.kind = 'hidden' AND NOT {hide}))),
-                    EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.kind = 'trash')
+                    EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.kind = 'trash'),
+                    e.description, e.title
              FROM entries e
              JOIN rings r ON r.id = e.ring_id
              LEFT JOIN outbox o ON o.entry_id = e.id
@@ -659,6 +666,8 @@ impl Moon {
                 added_at: e.added_at,
                 tags: unpack_tags(r.get(18)?),
                 trashed: r.get(19)?,
+                description: r.get(20)?,
+                title: r.get(21)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -946,6 +955,7 @@ impl Moon {
             cancel: AtomicBool::new(false),
             hidden_until: std::sync::atomic::AtomicI64::new(0),
             sources: Mutex::new(None),
+            patches: Mutex::default(),
         }))
     }
 
@@ -1509,6 +1519,8 @@ impl Moon {
             let mut index = self.sync_index_inner(&s).await?;
             let scan = self.scan_local_inner(s.ring.id)?;
             let (outbox, uploaded_ids) = self.process_outbox_tracked(&s, listener.as_ref()).await?;
+            // After the uploads: their targets are on the Ring now.
+            let patches = self.send_patches(&s).await;
             let after = self.sync_index_inner(&s).await?;
             index.absorb(after);
             self.wait_for_thumbs(&s, &uploaded_ids, &mut index).await;
@@ -1516,6 +1528,7 @@ impl Moon {
                 index,
                 scan,
                 outbox,
+                patches,
             })
         })
     }

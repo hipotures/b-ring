@@ -2,7 +2,7 @@
 //! `/files/{id}/meta`.
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -252,6 +252,32 @@ pub async fn points(State(state): State<AppState>) -> Result<Json<crate::meta::P
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(p))
+}
+
+/// `POST /files/{id}/meta-patch` — a metadata patch for a file this device
+/// uploaded (see [`crate::notes`]).
+pub async fn meta_patch(
+    State(state): State<AppState>,
+    Extension(dev): Extension<super::auth::AuthDevice>,
+    Path(id): Path<i64>,
+    Json(req): Json<bring_core::api::MetaPatchRequest>,
+) -> Result<Json<bring_core::api::MetaPatchResponse>, ApiError> {
+    use crate::notes::{self, NoteError};
+    let r = state
+        .db
+        .call(move |c| notes::apply(c, id, Some(dev.id), req.producer.as_deref(), &req.fields))
+        .await;
+    match r {
+        Ok(r) => Ok(Json(r)),
+        Err(NoteError::NotFound) => Err(ApiError::not_found("no such file")),
+        Err(e @ NoteError::NotYours) => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            bring_core::api::ErrorCode::Rejected,
+            e.to_string(),
+        )),
+        Err(NoteError::Invalid(m)) => Err(ApiError::bad_request(m)),
+        Err(NoteError::Db(e)) => Err(ApiError::internal(e)),
+    }
 }
 
 pub async fn file_meta(

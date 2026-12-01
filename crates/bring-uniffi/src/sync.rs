@@ -28,6 +28,7 @@ use bring_core::{FileState, RelPath};
 use rusqlite::{Connection, params};
 
 use crate::error::MoonError;
+use crate::patches::{self, FoundPatch, ScanPatches};
 use crate::store::{self, EntryRow, OutboxRow, WatchedFolder};
 use crate::{Moon, Session, TransferListener, now_secs};
 
@@ -109,6 +110,8 @@ pub struct SyncReport {
     pub index: IndexReport,
     pub scan: ScanReport,
     pub outbox: OutboxReport,
+    /// Metadata patches sent (and deleted) in this round.
+    pub patches: crate::patches::PatchReport,
 }
 
 /// Result of [`Moon::verify_sync`].
@@ -339,12 +342,23 @@ pub(crate) fn is_under(path: &str, dir: &Path) -> bool {
 }
 
 /// Applies a scan of the watched folders for one Ring to its index (§5.2, §5.3).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn apply_scan(
     c: &mut Connection,
     ring_db_id: i64,
     folders: &[WatchedFolder],
 ) -> Result<ScanReport, MoonError> {
+    Ok(scan_with_patches(c, ring_db_id, folders)?.0)
+}
+
+/// [`apply_scan`], and the metadata patches it found (never entries).
+pub(crate) fn scan_with_patches(
+    c: &mut Connection,
+    ring_db_id: i64,
+    folders: &[WatchedFolder],
+) -> Result<(ScanReport, ScanPatches), MoonError> {
     let mut report = ScanReport::default();
+    let mut patches = ScanPatches::default();
     // Never treat files under an unreadable or missing root as deleted.
     let mut unavailable: Vec<PathBuf> = Vec::new();
     let mut found: Vec<(&WatchedFolder, Vec<Found>)> = Vec::new();
@@ -366,6 +380,33 @@ pub(crate) fn apply_scan(
                 report.skipped += 1;
                 continue;
             };
+            let name = file.rel.rsplit('/').next().unwrap_or(&file.rel);
+            let patch = patches::read(Path::new(&file.local), name, file.stat.size);
+            if !matches!(patch, Ok(None)) {
+                // A metadata patch is not a file to sync; a row a Moon
+                // before patches made for it goes.
+                tx.execute(
+                    "DELETE FROM entries WHERE ring_id = ?1 AND local_path = ?2",
+                    params![ring_db_id, file.local],
+                )?;
+                match patch {
+                    Ok(Some(p)) => {
+                        let sibling = |base: &str| match base.rsplit_once('/') {
+                            Some((dir, _)) => format!("{dir}/{}", p.target),
+                            None => p.target.clone(),
+                        };
+                        patches.found.push(FoundPatch {
+                            target_local: sibling(&file.local),
+                            target_ring_path: sibling(ring_path.as_str()),
+                            local: file.local.clone(),
+                            stat: file.stat,
+                            patch: p,
+                        });
+                    }
+                    _ => patches.broken += 1,
+                }
+                continue;
+            }
             seen.insert(file.local.clone());
             if let Some(r) = store::entry_by_local_path(&tx, ring_db_id, &file.local)? {
                 if r.state == FileState::LocalOnly
@@ -498,7 +539,7 @@ pub(crate) fn apply_scan(
         }
     }
     tx.commit()?;
-    Ok(report)
+    Ok((report, patches))
 }
 
 // ---------------------------------------------------------------------------
@@ -599,11 +640,11 @@ pub(crate) fn apply_index_entry(
         None => {
             c.execute(
                 "INSERT INTO entries (ring_id, ring_path, remote_file_id, size, mtime_ns, mime,
-                   blake3, thumb_blake3, state, source, added_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only', ?9, ?10)",
+                   blake3, thumb_blake3, state, source, added_at, description, title)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'remote-only', ?9, ?10, ?11, ?12)",
                 params![
                     ring_db_id, e.path, e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb,
-                    e.source, e.added_at
+                    e.source, e.added_at, e.description, e.title
                 ],
             )?;
             set_entry_tags(c, c.last_insert_rowid(), &e.tags)?;
@@ -613,11 +654,11 @@ pub(crate) fn apply_index_entry(
                 c.execute(
                     "UPDATE entries SET remote_file_id = ?1, size = ?2, mtime_ns = ?3, mime = ?4,
                        blake3 = ?5, thumb_blake3 = ?6, source = ?8,
-                       added_at = COALESCE(?9, added_at)
+                       added_at = COALESCE(?9, added_at), description = ?10, title = ?11
                      WHERE id = ?7",
                     params![
                         e.id, e.size, e.mtime_ns, e.mime, e.blake3, e.thumb, r.id, e.source,
-                        e.added_at
+                        e.added_at, e.description, e.title
                     ],
                 )?;
                 set_entry_tags(c, r.id, &e.tags)?;
@@ -626,9 +667,9 @@ pub(crate) fn apply_index_entry(
                 c.execute(
                     "UPDATE entries SET remote_file_id = ?1, mime = COALESCE(?2, mime),
                        thumb_blake3 = ?3, source = COALESCE(?5, source),
-                       added_at = COALESCE(?6, added_at)
+                       added_at = COALESCE(?6, added_at), description = ?7, title = ?8
                      WHERE id = ?4",
-                    params![e.id, e.mime, e.thumb, r.id, e.source, e.added_at],
+                    params![e.id, e.mime, e.thumb, r.id, e.source, e.added_at, e.description, e.title],
                 )?;
                 set_entry_tags(c, r.id, &e.tags)?;
             }
@@ -690,7 +731,7 @@ impl Moon {
         Ok(reply.libraries)
     }
 
-    fn check_cancel(&self) -> Result<(), MoonError> {
+    pub(crate) fn check_cancel(&self) -> Result<(), MoonError> {
         if self.cancel.load(Ordering::Relaxed) {
             Err(MoonError::Cancelled)
         } else {
@@ -750,7 +791,9 @@ impl Moon {
             // files are never uploaded or freed).
             .filter(|f| store::mount_overlap(&mounts, &f.local_dir, &f.ring_folder).is_none())
             .collect();
-        apply_scan(&mut self.db(), ring_db_id, &folders)
+        let (report, found) = scan_with_patches(&mut self.db(), ring_db_id, &folders)?;
+        self.patches.lock().expect("patches lock").insert(ring_db_id, found);
+        Ok(report)
     }
 
     /// Pending `local-only` entry ids due for upload, ordered smallest &

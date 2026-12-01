@@ -152,6 +152,11 @@ pub(super) struct FileDto {
     tags: Vec<(String, &'static str)>,
     /// In the Ring's Trash.
     trashed: bool,
+    /// From a metadata patch (a dictated description).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -294,6 +299,8 @@ impl From<Entry> for FileDto {
                 })
                 .collect(),
             trashed: e.trashed,
+            description: e.description,
+            title: e.title,
             ring_path: e.ring_path,
         }
     }

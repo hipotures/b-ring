@@ -98,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/meta/day", get(jobs::day))
         .route("/api/v1/meta/points", get(jobs::points))
         .route("/api/v1/files/{id}/meta", get(jobs::file_meta))
+        .route("/api/v1/files/{id}/meta-patch", post(jobs::meta_patch))
         .route("/api/v1/tags", get(tags::list))
         .route("/api/v1/tags/rules", get(tags::rules).post(tags::add_rule))
         .route(

@@ -3026,6 +3026,8 @@ function viewer(ringId, files, start, more) {
     const adv = pref("bm-info-advanced", "0") === "1";
     $("#vw-info", d).innerHTML = `<h2 class="tm-label">Details</h2><dl class="bm-kv bm-kv--stack">
       <dt>Name</dt><dd class="tm-wrap-anywhere">${copyable(f.name)}</dd>
+      ${f.title ? `<dt>Title</dt><dd class="bm-kv__text">${copyable(f.title)}</dd>` : ""}
+      ${f.description ? `<dt>Description</dt><dd class="bm-kv__text bm-note">${copyable(f.description)}</dd>` : ""}
       <dt>Folder</dt><dd><button type="button" class="bm-folderlink" data-v="folder" title="Go to ${esc(fileDir(f) || "the top folder")}" data-tm-tip="Show in folder">${icon("folder", "tm-icon--sm")}<span class="bm-folderlink__path"><span dir="ltr">${esc(fileDir(f) || "All files")}</span></span></button></dd>
       <dt>Size</dt><dd class="tm-num">${bytes(f.size)}</dd>
       ${media ? `<dt>Duration</dt><dd class="tm-num" id="vw-duration">…</dd>` : ""}

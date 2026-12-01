@@ -475,6 +475,8 @@ private fun InfoBar(
                             })
                         }
                     }
+                    e.title?.let { KeyValue("Title", it, copy = true) }
+                    e.description?.let { KeyValue("Description", it, copy = true) }
                     KeyValue("On the Ring", e.ringPath, copy = true)
                     KeyValue("On this device", e.localPath ?: "—", copy = e.localPath != null)
                     KeyValue("Size", "${formatBytes(e.size)} (${e.size} B)")
