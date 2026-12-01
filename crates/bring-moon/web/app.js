@@ -795,11 +795,20 @@ function xmpHtml(rows) {
   if (!rows?.length) return "";
   const rank = (r) => { const i = XMP_ORDER.indexOf(xmpLocal(r.name)); return i < 0 ? XMP_ORDER.length : i; };
   const sorted = [...rows].sort((a, b) => rank(a) - rank(b));
-  const ocr = sorted.find((r) => xmpLocal(r.name) === "OcrText");
-  const row = (r) => `<dt>${esc(XMP_LABEL[xmpLocal(r.name)] || r.name)}</dt><dd class="bm-kv__text${xmpLocal(r.name) === "Dictation" ? " bm-note" : ""}"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`;
-  return `<dl class="bm-kv bm-kv--stack">${sorted.filter((r) => r !== ocr).map(row).join("")}</dl>
-    ${ocr ? `<details class="bm-meta-all"><summary class="tm-label">Text on screen</summary><p class="bm-note bm-meta-ocr"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(ocr.value)}</span></p></details>` : ""}`;
+  const long = (r) => ["Dictation", "OcrText"].includes(xmpLocal(r.name)) && r.value.length > 120;
+  const val = (r) => `<span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span>`;
+  const row = (r) => `<dt>${esc(XMP_LABEL[xmpLocal(r.name)] || r.name)}</dt>${long(r)
+    ? `<dd class="bm-kv__text bm-note bm-clamp"><div class="bm-clamp__text">${val(r)}</div><button type="button" class="tm-btn tm-btn--ghost tm-btn--sm bm-clamp__btn" data-expand aria-expanded="false">${icon("chevronRight", "tm-icon--sm")}<span class="tm-num">${num(r.value.length)} chars</span></button></dd>`
+    : `<dd class="bm-kv__text${xmpLocal(r.name) === "Dictation" ? " bm-note" : ""}">${val(r)}</dd>`}`;
+  return `<dl class="bm-kv bm-kv--stack">${sorted.map(row).join("")}</dl>`;
 }
+/* A long note or screen text opens and closes in place. */
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-expand]");
+  if (!b) return;
+  const open = b.closest(".bm-clamp").classList.toggle("bm-clamp--open");
+  b.setAttribute("aria-expanded", String(open));
+});
 
 function metaHtml(m, ringId) {
   const notes = m.notes?.length ? `<dl class="bm-kv bm-kv--stack">${m.notes.map((r) => `<dt>${esc(META_LABEL[r.name] || r.name)}</dt><dd class="bm-kv__text bm-note"><span class="bm-copyval" role="button" tabindex="0" title="Copy">${esc(r.value)}</span></dd>`).join("")}</dl>` : "";

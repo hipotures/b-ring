@@ -62,22 +62,20 @@ internal fun FileMetadata(ringId: String, fileId: Long) {
         modifier = Modifier.padding(top = TmDimens.space3),
     )
     val xmp = m.xmp.sortedBy { (n, _) -> XMP_ORDER.indexOf(local(n)).let { if (it < 0) XMP_ORDER.size else it } }
-    var ocrOpen by remember(fileId) { mutableStateOf(false) }
+    var opened by remember(fileId) { mutableStateOf(emptySet<String>()) }
     xmp.forEach { (n, v) ->
         val label = XMP_LABEL[local(n)] ?: n
-        if (local(n) == "OcrText") {
-            if (ocrOpen) {
-                KeyValue(label, v, copy = true)
-            } else {
-                Text(
-                    "$label · ${v.length} chars",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Tm.colors.link,
-                    modifier = Modifier.clickable { ocrOpen = true }.padding(vertical = TmDimens.space1),
-                )
-            }
+        val long = local(n) in setOf("Dictation", "OcrText") && v.length > 120
+        if (long && n !in opened) {
+            KeyValue(label, v.take(120).trimEnd() + "…")
+            Text(
+                "› ${v.length} chars",
+                style = MaterialTheme.typography.labelMedium,
+                color = Tm.colors.link,
+                modifier = Modifier.clickable { opened = opened + n }.padding(vertical = TmDimens.space1),
+            )
         } else {
-            KeyValue(label, v, copy = local(n) == "Dictation")
+            KeyValue(label, v, copy = local(n) in setOf("Dictation", "OcrText"))
         }
     }
     m.all.forEach { (n, v) -> KeyValue(n, v) }

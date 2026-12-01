@@ -445,5 +445,9 @@ button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink); outli
 .bm-cal__d.bm-spot__day { width: auto; height: 1.6rem; display: grid; place-items: center; font-size: .7rem; color: var(--tm-ink); }
 .bm-cal__d.bm-spot__day span { opacity: .8; }
 #vw-media > .tm-label, #vw-meta > .tm-label { margin-top: var(--tm-space-5); }
-.bm-meta-ocr { margin: var(--tm-space-2) 0 0; font-size: var(--tm-text-sm); }
+.bm-clamp__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.bm-clamp--open .bm-clamp__text { display: block; }
+.bm-clamp__btn { margin-top: var(--tm-space-1); padding-left: 0; }
+.bm-clamp__btn .tm-icon { transition: transform .15s; }
+.bm-clamp--open .bm-clamp__btn .tm-icon { transform: rotate(90deg); }
 .bm-note { white-space: pre-line; }
