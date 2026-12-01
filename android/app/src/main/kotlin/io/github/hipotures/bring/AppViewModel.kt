@@ -1,5 +1,6 @@
 package io.github.hipotures.bring
 
+import io.github.hipotures.bring.ui.HIDDEN_TAG
 import android.app.Application
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
@@ -717,6 +718,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val name = files.singleOrNull()?.ringPath?.substringAfterLast('/')
             val what = name ?: "${r.changed} ${if (r.changed == 1uL) "file" else "files"}"
             UndoOffer(if (add) "Moved to the Trash: $what" else "Restored: $what", id, r.batch)
+        }
+    }
+
+    /**
+     * [tag] on Ring files by their Ring file ids (the map's files, listed here or not): Trash
+     * and Hidden too. Offers Undo; [then] runs when it is done.
+     */
+    fun tagRingFiles(ringId: String, fileIds: List<Long>, tag: String, then: () -> Unit = {}) {
+        if (isDemo() || fileIds.isEmpty()) return
+        trashCall(ringId, then) {
+            val r = bring.moon.tagRingFilesFor(ringId, fileIds, tag, true)
+            val n = "${r.changed} ${if (r.changed == 1uL) "file" else "files"}"
+            UndoOffer(
+                when (tag) {
+                    TRASH_TAG -> "Moved to the Trash: $n"
+                    HIDDEN_TAG -> "Hidden: $n"
+                    else -> "Tagged “$tag”: $n"
+                },
+                ringId,
+                r.batch,
+            )
         }
     }
 

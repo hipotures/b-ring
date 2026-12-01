@@ -327,7 +327,14 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
             Screen.MAP -> {
                 TopStrip("Map · ${active.name}", route = route, sync = sync, onBack = { screen = Screen.HOME })
                 home.SaveableStateProvider("map") {
-                    io.github.hipotures.bring.insights.MapScreen(active.ringId, openFrom(Screen.MAP))
+                    io.github.hipotures.bring.insights.MapScreen(
+                        active.ringId,
+                        openFrom(Screen.MAP),
+                        showTags = active.showTags,
+                        showTrash = active.showTrash,
+                        knownTags = browse?.tags.orEmpty().map { it.value },
+                        onTag = { ids, tag, then -> vm.tagRingFiles(active.ringId, ids, tag, then) },
+                    )
                 }
             }
             Screen.SETTINGS -> {

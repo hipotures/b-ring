@@ -177,6 +177,23 @@ fun AppSettingsScreen(vm: AppViewModel) {
             )
         }
 
+        Panel(title = "Map") {
+            val prefs = context.bring.prefs
+            var m by remember { mutableStateOf(prefs.mapGroupM.toString()) }
+            OutlinedTextField(
+                value = m,
+                onValueChange = { v ->
+                    m = v.filter(Char::isDigit).take(4)
+                    m.toIntOrNull()?.let { prefs.mapGroupM = it }
+                },
+                label = { Text("One spot within (metres)") },
+                singleLine = true,
+                colors = tmFieldColors(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(240.dp),
+            )
+        }
+
         Panel(title = "Trash") {
             val prefs = context.bring.prefs
             var ask by remember { mutableStateOf(prefs.trashAsk) }

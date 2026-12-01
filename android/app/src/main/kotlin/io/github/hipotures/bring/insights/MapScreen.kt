@@ -42,6 +42,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import io.github.hipotures.bring.ffi.Entry
+import io.github.hipotures.bring.ui.SharpButton
+import io.github.hipotures.bring.ui.ConfirmDialog
+import io.github.hipotures.bring.ui.TagDialog
+import io.github.hipotures.bring.ui.HIDDEN_TAG
+import io.github.hipotures.bring.TRASH_TAG
+import io.github.hipotures.bring.bring
 import io.github.hipotures.bring.ui.ErrorLine
 import io.github.hipotures.bring.ui.Segmented
 import kotlinx.coroutines.launch
@@ -106,16 +112,31 @@ private val ESRI = object : OnlineTileSourceBase(
  * down to single files. A group that cannot split (taken in one spot) lists
  * its files below the map; a single file opens.
  */
+/** The files below the map: a tapped group, or a picked area ([picked]). */
+private class Spot(val ids: LongArray, val files: List<Entry>?, val picked: Boolean)
+
 @Composable
-fun MapScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
+fun MapScreen(
+    ringId: String,
+    onOpen: (ids: LongArray, id: Long) -> Unit,
+    showTags: Boolean = true,
+    showTrash: Boolean = true,
+    knownTags: List<String> = emptyList(),
+    /** [tag] (also Trash or Hidden) on these Ring files; then runs when done. */
+    onTag: (ids: List<Long>, tag: String, then: () -> Unit) -> Unit = { _, _, _ -> },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var kind by rememberSaveable { mutableStateOf(MetaKind.ALL) }
     var layer by rememberSaveable { mutableStateOf(Layer.MAP) }
     var data by remember(ringId) { mutableStateOf<PointsData?>(null) }
     var failed by remember(ringId) { mutableStateOf(false) }
-    var spot by remember(ringId) { mutableStateOf<Pair<Int, List<Entry>?>?>(null) }
+    var spot by remember(ringId) { mutableStateOf<Spot?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var askTag by remember { mutableStateOf(false) }
+    var askTrash by remember { mutableStateOf(false) }
     var view by rememberSaveable(ringId) { mutableStateOf<DoubleArray?>(null) } // lat, lon, zoom
+    val groupM = remember { context.bring.prefs.mapGroupM }
     LaunchedEffect(ringId) {
         val d = RingMeta.points(context, ringId)
         data = d
@@ -123,17 +144,45 @@ fun MapScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
     }
     val nf = remember { NumberFormat.getIntegerInstance() }
 
-    fun openIds(ids: LongArray) {
-        spot = ids.size to null
+    fun openIds(ids: LongArray, picked: Boolean = false) {
+        spot = Spot(ids, null, picked)
+        if (ids.isEmpty()) {
+            spot = Spot(ids, emptyList(), picked)
+            return
+        }
         scope.launch {
             val entries = RingMeta.entries(context, ringId, ids.copyOf(min(ids.size, LIST_MAX)))
-            if (ids.size == 1 && entries.size == 1) {
+            if (spot?.ids !== ids) return@launch
+            if (!picked && ids.size == 1 && entries.size == 1) {
                 spot = null
                 onOpen(longArrayOf(entries[0].id), entries[0].id)
             } else {
-                spot = ids.size to entries
+                spot = Spot(ids, entries, picked)
             }
         }
+    }
+    // After a change files may have left the map (Trash, hidden).
+    val done: () -> Unit = {
+        spot = null
+        scope.launch { RingMeta.points(context, ringId)?.let { data = it } }
+    }
+    val s = spot
+    if (askTag && s != null) {
+        TagDialog(
+            title = "Tag ${nf.format(s.ids.size)} ${if (s.ids.size == 1) "file" else "files"}",
+            known = knownTags,
+            onTag = { tag -> askTag = false; onTag(s.ids.toList(), tag, done) },
+            onDismiss = { askTag = false },
+        )
+    }
+    if (askTrash && s != null) {
+        ConfirmDialog(
+            title = "Move ${nf.format(s.ids.size)} files to the Trash?",
+            text = null,
+            action = "Move to Trash",
+            onConfirm = { askTrash = false; onTag(s.ids.toList(), TRASH_TAG, done) },
+            onDismiss = { askTrash = false },
+        )
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -142,11 +191,12 @@ fun MapScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Segmented(Layer.entries, layer, { layer = it }, { it.label }, Modifier.weight(1f))
                 Spacer(Modifier.padding(start = TmDimens.space3))
-                val d = data
-                if (d != null) {
-                    val n = if (kind.slot < 0) d.ids.size else d.kind.count { it == kind.slot }
-                    Text("${nf.format(n)} with a place", style = Tm.text.numeric, color = Tm.colors.text2)
-                }
+                SharpButton(if (picking) "Drag…" else "Select", { picking = !picking }, primary = picking)
+            }
+            val d = data
+            if (d != null) {
+                val n = if (kind.slot < 0) d.ids.size else d.kind.count { it == kind.slot }
+                Text("${nf.format(n)} with a place", style = Tm.text.numeric, color = Tm.colors.text2)
             }
         }
         val d = data
@@ -158,25 +208,49 @@ fun MapScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
             else -> {
                 // osmdroid draws tiles past its edges (over the bar above) unless clipped.
                 Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
-                    ClusterMap(d, kind, layer, view, onView = { view = it }, onGroup = ::openIds)
+                    ClusterMap(
+                        d, kind, layer, view, groupM,
+                        picking = picking,
+                        showArea = spot?.picked == true,
+                        onView = { view = it },
+                        onGroup = { openIds(it) },
+                        onPick = { ids -> picking = false; openIds(ids, picked = true) },
+                    )
                 }
-                spot?.let { (total, files) ->
+                spot?.let { sp ->
+                    val total = sp.ids.size
+                    val files = sp.files
                     HorizontalDivider(thickness = TmDimens.bw2, color = Tm.colors.line2)
                     Column(Modifier.fillMaxWidth().fillMaxHeight(0.45f).padding(horizontal = TmDimens.space4)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("In this place", style = MaterialTheme.typography.titleSmall, color = Tm.colors.text)
+                                Text(if (sp.picked) "Picked" else "In this place", style = MaterialTheme.typography.titleSmall, color = Tm.colors.text)
                                 Text(
-                                    if (files != null && files.size < total) "${nf.format(files.size)} of ${nf.format(total)} on this device" else nf.format(total),
+                                    if (files != null && files.size < min(total, LIST_MAX)) "${nf.format(files.size)} of ${nf.format(total)} on this device" else nf.format(total),
                                     style = Tm.text.numeric,
                                     color = Tm.colors.text2,
                                 )
                             }
                             TextButton(onClick = { spot = null }) { Text("Close") }
                         }
+                        if (total > 0) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(bottom = TmDimens.space2),
+                                horizontalArrangement = Arrangement.spacedBy(TmDimens.space2),
+                            ) {
+                                if (showTags) SharpButton("Tag…", { askTag = true })
+                                SharpButton("Hide", { onTag(sp.ids.toList(), HIDDEN_TAG, done) })
+                                if (showTrash) {
+                                    SharpButton("Trash", {
+                                        if (context.bring.prefs.asksBeforeTrash(total)) askTrash = true
+                                        else onTag(sp.ids.toList(), TRASH_TAG, done)
+                                    }, danger = true)
+                                }
+                            }
+                        }
                         if (files == null) {
                             Box(Modifier.fillMaxWidth().padding(TmDimens.space4), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        } else if (files.isEmpty()) {
+                        } else if (files.isEmpty() && total > 0) {
                             Text("Not on this device's list", style = MaterialTheme.typography.bodyMedium, color = Tm.colors.text2)
                         } else {
                             val ids = remember(files) { files.map { it.id }.toLongArray() }
@@ -202,8 +276,12 @@ private fun ClusterMap(
     kind: MetaKind,
     layer: Layer,
     view: DoubleArray?,
+    groupM: Int,
+    picking: Boolean,
+    showArea: Boolean,
     onView: (DoubleArray) -> Unit,
     onGroup: (LongArray) -> Unit,
+    onPick: (LongArray) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -230,12 +308,18 @@ private fun ClusterMap(
     }
     val overlay = remember(map) { ClusterOverlay(density, accent, onAccent) }
     overlay.onGroup = onGroup
+    overlay.onPick = onPick
+    overlay.picking = picking
+    LaunchedEffect(showArea) {
+        if (!showArea) overlay.area = null
+        map.invalidate()
+    }
     overlay.onZoomTo = { box, single ->
         if (single) map.controller.animateTo(box.centerWithDateLine, MAX_ZOOM, 400L)
         else map.zoomToBoundingBox(box.increaseByScale(1.3f), true, (40 * density).toInt(), MAX_ZOOM - 1, 400L)
     }
     LaunchedEffect(data, kind) {
-        overlay.setPoints(data, kind)
+        overlay.setPoints(data, kind, groupM)
         map.invalidate()
     }
     LaunchedEffect(layer, dark) {
@@ -291,6 +375,12 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
     }
 
     var onGroup: (LongArray) -> Unit = {}
+    var onPick: (LongArray) -> Unit = {}
+    /** A drag picks an area instead of moving the map. */
+    var picking = false
+    /** The picked (or being picked) area: north, east, south, west. */
+    var area: BoundingBox? = null
+    private var dragFrom: GeoPoint? = null
     var onZoomTo: (BoundingBox, Boolean) -> Unit = { _, _ -> }
 
     private var ids = LongArray(0)
@@ -300,8 +390,14 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
     private var my = DoubleArray(0)
     private var groupsZoom = -1
     private var groups: List<Group> = emptyList()
+    // Spots: points within the set distance of each other, never split.
+    private var spotMembers: List<IntArray> = emptyList()
+    private var spotLat = DoubleArray(0)
+    private var spotLon = DoubleArray(0)
+    private var spotMx = DoubleArray(0)
+    private var spotMy = DoubleArray(0)
 
-    private class Group(val members: IntArray, val lat: Double, val lon: Double)
+    private class Group(val members: IntArray, val lat: Double, val lon: Double, val spots: Int)
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -321,10 +417,17 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
         isFakeBoldText = true
         typeface = android.graphics.Typeface.MONOSPACE
     }
+    private val areaFill = Paint().apply { color = accent; alpha = 30 }
+    private val areaLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accent
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f * density, 5f * density), 0f)
+    }
     private val pt = android.graphics.Point()
     private val drawn = ArrayList<Pair<Group, FloatArray>>()
 
-    fun setPoints(d: PointsData, kind: MetaKind) {
+    fun setPoints(d: PointsData, kind: MetaKind, groupM: Int) {
         val keep = (0 until d.ids.size).filter { kind.slot < 0 || d.kind[it] == kind.slot }
         ids = LongArray(keep.size) { d.ids[keep[it]] }
         lat = DoubleArray(keep.size) { d.lat[keep[it]] }
@@ -334,7 +437,37 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
             val r = lat[it].coerceIn(-85.0, 85.0) * PI / 180
             (1 - ln(tan(r) + 1 / kotlin.math.cos(r)) / PI) / 2
         }
+        spotMembers = spots(groupM.toDouble())
+        spotLat = DoubleArray(spotMembers.size) { s -> spotMembers[s].sumOf { lat[it] } / spotMembers[s].size }
+        spotLon = DoubleArray(spotMembers.size) { s -> spotMembers[s].sumOf { lon[it] } / spotMembers[s].size }
+        spotMx = DoubleArray(spotMembers.size) { s -> spotMembers[s].sumOf { mx[it] } / spotMembers[s].size }
+        spotMy = DoubleArray(spotMembers.size) { s -> spotMembers[s].sumOf { my[it] } / spotMembers[s].size }
         groupsZoom = -1
+    }
+
+    /** Points within [r] metres of a spot's first point join it (a grid of r-metre cells finds them). */
+    private fun spots(r: Double): List<IntArray> {
+        if (r <= 0) return ids.indices.map { intArrayOf(it) }
+        class S(val x: Double, val y: Double, val members: MutableList<Int>)
+        val all = ArrayList<S>()
+        val grid = HashMap<Long, MutableList<S>>()
+        for (i in ids.indices) {
+            val x = lon[i] * 111_320.0 * kotlin.math.cos(lat[i] * PI / 180)
+            val y = lat[i] * 110_540.0
+            val cx = floor(x / r).toLong()
+            val cy = floor(y / r).toLong()
+            var hit: S? = null
+            loop@ for (dx in -1..1) for (dy in -1..1) {
+                for (s in grid[(cx + dx) * 4_000_000_000L + (cy + dy)] ?: continue) {
+                    if ((s.x - x) * (s.x - x) + (s.y - y) * (s.y - y) <= r * r) { hit = s; break@loop }
+                }
+            }
+            if (hit != null) { hit.members.add(i); continue }
+            val s = S(x, y, mutableListOf(i))
+            all.add(s)
+            grid.getOrPut(cx * 4_000_000_000L + cy) { ArrayList() }.add(s)
+        }
+        return all.map { it.members.toIntArray() }
     }
 
     fun bounds(): BoundingBox? {
@@ -346,12 +479,13 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
         if (zoom == groupsZoom) return groups
         val cells = 256.0 * 2.0.pow(zoom) / (CELL * density)
         val byCell = HashMap<Long, MutableList<Int>>()
-        for (i in ids.indices) {
-            val key = floor(mx[i] * cells).toLong() * 4_000_000_000L + floor(my[i] * cells).toLong()
-            byCell.getOrPut(key) { ArrayList() }.add(i)
+        for (s in spotMembers.indices) {
+            val key = floor(spotMx[s] * cells).toLong() * 4_000_000_000L + floor(spotMy[s] * cells).toLong()
+            byCell.getOrPut(key) { ArrayList() }.add(s)
         }
-        groups = byCell.values.map { m ->
-            Group(m.toIntArray(), m.sumOf { lat[it] } / m.size, m.sumOf { lon[it] } / m.size)
+        groups = byCell.values.map { ss ->
+            val m = ss.flatMap { spotMembers[it].asList() }.toIntArray()
+            Group(m, m.sumOf { lat[it] } / m.size, m.sumOf { lon[it] } / m.size, ss.size)
         }
         groupsZoom = zoom
         return groups
@@ -363,6 +497,16 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
         val box = map.boundingBox
         val zoom = floor(map.zoomLevelDouble).toInt().coerceAtMost((MAX_ZOOM - 1).toInt())
         drawn.clear()
+        area?.let { a ->
+            val p1 = proj.toPixels(GeoPoint(a.latNorth, a.lonWest), null)
+            val p2 = proj.toPixels(GeoPoint(a.latSouth, a.lonEast), null)
+            val rect = android.graphics.RectF(
+                min(p1.x, p2.x).toFloat(), min(p1.y, p2.y).toFloat(),
+                kotlin.math.max(p1.x, p2.x).toFloat(), kotlin.math.max(p1.y, p2.y).toFloat(),
+            )
+            c.drawRect(rect, areaFill)
+            c.drawRect(rect, areaLine)
+        }
         val padLat = (box.latNorth - box.latSouth) * 0.1
         val padLon = (box.lonEast - box.lonWest).let { if (it < 0) it + 360 else it } * 0.1
         for (g in groupsAt(zoom)) {
@@ -386,6 +530,42 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
         }
     }
 
+    /** While [picking], a drag draws the area; on lift its files go to [onPick]. */
+    override fun onTouchEvent(e: MotionEvent, map: MapView): Boolean {
+        if (!picking && dragFrom == null) return false
+        val at = map.projection.fromPixels(e.x.toInt(), e.y.toInt()) as GeoPoint
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragFrom = at
+                area = null
+            }
+            MotionEvent.ACTION_MOVE -> dragFrom?.let { f ->
+                area = BoundingBox(
+                    kotlin.math.max(f.latitude, at.latitude), kotlin.math.max(f.longitude, at.longitude),
+                    min(f.latitude, at.latitude), min(f.longitude, at.longitude),
+                )
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragFrom = null
+                val a = area
+                val big = a != null && map.projection.toPixels(GeoPoint(a.latNorth, a.lonWest), null).let { p1 ->
+                    val p2 = map.projection.toPixels(GeoPoint(a.latSouth, a.lonEast), null)
+                    abs(p1.x - p2.x) > 10 * density && abs(p1.y - p2.y) > 10 * density
+                }
+                if (e.actionMasked == MotionEvent.ACTION_UP && a != null && big) {
+                    val picked = ids.indices.filter {
+                        lat[it] <= a.latNorth && lat[it] >= a.latSouth && lon[it] <= a.lonEast && lon[it] >= a.lonWest
+                    }
+                    onPick(LongArray(picked.size) { ids[picked[it]] })
+                } else {
+                    area = null
+                }
+            }
+        }
+        map.invalidate()
+        return true
+    }
+
     override fun onSingleTapConfirmed(e: MotionEvent, map: MapView): Boolean {
         val hit = drawn.lastOrNull { (_, p) ->
             val dx = e.x - p[0]
@@ -402,7 +582,7 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
         val east = m.maxOf { lon[it] }
         val west = m.minOf { lon[it] }
         // All in one spot (or already as close as the map goes): list them.
-        val oneSpot = abs(n - s) < 2e-5 && abs(east - west) < 2e-5
+        val oneSpot = hit.spots == 1 || (abs(n - s) < 2e-5 && abs(east - west) < 2e-5)
         if (oneSpot || map.zoomLevelDouble >= MAX_ZOOM - 1.01) {
             onGroup(LongArray(m.size) { ids[m[it]] })
         } else {

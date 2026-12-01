@@ -94,6 +94,11 @@ class Prefs(context: Context) {
         get() = sp.getInt(TRASH_MIN, 10)
         set(v) = sp.edit { putInt(TRASH_MIN, v.coerceAtLeast(1)) }
 
+    /** Files closer than this (metres) are one spot on the map at any zoom; 0 = off. */
+    var mapGroupM: Int
+        get() = sp.getInt(MAP_GROUP_M, 30)
+        set(v) = sp.edit { putInt(MAP_GROUP_M, v.coerceIn(0, 1000)) }
+
     /** Whether moving [n] files to the Trash asks first. */
     fun asksBeforeTrash(n: Int): Boolean = when (trashAsk) {
         TrashAsk.NEVER -> false
@@ -157,6 +162,7 @@ class Prefs(context: Context) {
         const val DENSITY = "list_density"
         const val TRASH_ASK = "trash_ask"
         const val TRASH_MIN = "trash_min"
+        const val MAP_GROUP_M = "map_group_m"
         const val BACKGROUND_ASKED = "background_asked"
         const val THEME = "theme"
         const val LEGACY_DARK = "dark_theme" // before The Mechanics
