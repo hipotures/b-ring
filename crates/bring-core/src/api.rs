@@ -88,6 +88,12 @@ pub struct IndexEntry {
     /// note and the text read off its screen, from its XMP). Only searched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Indexed metadata: the fields picked in the file's schema (`taken_at`,
+    /// `make`, … or a field kept under its own name) and the stream's facts
+    /// (`duration_ms`, `width`, …). Numbers stay numbers. Older Rings do not
+    /// send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// `POST /files/{id}/meta-patch`: fields of a metadata patch for a file the

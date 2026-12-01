@@ -848,3 +848,56 @@ fn calendar_day_and_points_count_live_shown_files() {
     // 2025-06-01 10:20:30 as written, counted as UTC.
     assert_eq!(p.t[i], Some(1_748_773_230));
 }
+
+#[test]
+fn indexed_fields_go_to_the_moons_with_a_new_seq() {
+    let e = env();
+    let a = e.put(
+        "DCIM/a.jpg",
+        &jpeg(&camera("Panasonic", "DC-GH7", "2025:06:01 10:20:30", &[])),
+    );
+    let sent = |id: i64| -> Option<serde_json::Value> {
+        let (entries, _) = crate::store::index_since(&e.db.lock(), 0, 1000, 0).unwrap();
+        entries
+            .into_iter()
+            .find(|x| x.id == id)
+            .and_then(|x| x.meta)
+            .map(serde_json::Value::Object)
+    };
+    let seq = |id: i64| -> i64 {
+        e.db.lock()
+            .query_row("SELECT seq FROM files WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap()
+    };
+    e.drain();
+    // Waiting for its schema: nothing picked yet, and a picture has no
+    // stream facts.
+    assert_eq!(sent(a), None);
+    let sid = e.schema_of(Kind::Image, a);
+    let before = seq(a);
+    e.accept(sid, &["Orientation"]);
+    e.drain();
+    let m = sent(a).unwrap();
+    assert_eq!(m["make"], "Panasonic");
+    assert_eq!(m["model"], "DC-GH7");
+    assert_eq!(m["iso"], 200);
+    assert_eq!(m["fnumber"], 2.8);
+    assert_eq!(m["taken_at"], "2025-06-01 10:20:30");
+    assert_eq!(m["Orientation"], "row 0 at top and column 0 at left");
+    assert!(m.get("lat").is_none());
+    assert!(seq(a) > before);
+
+    // Read again with the same values: no new seq.
+    let now = seq(a);
+    e.meta.job(Kind::Image).requeue_schema(sid).unwrap();
+    e.drain();
+    assert_eq!(seq(a), now);
+
+    // Sent once for files read before: the fill puts it back, then is done.
+    e.db.lock().execute("DELETE FROM file_meta", []).unwrap();
+    e.meta.job(Kind::Image).send_all().unwrap();
+    assert_eq!(sent(a).unwrap()["make"], "Panasonic");
+    e.db.lock().execute("DELETE FROM file_meta", []).unwrap();
+    e.meta.job(Kind::Image).send_all().unwrap();
+    assert_eq!(sent(a), None);
+}

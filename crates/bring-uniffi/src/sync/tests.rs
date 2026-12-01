@@ -48,6 +48,7 @@ fn remote(id: i64, path: &str, content: &[u8], deleted: bool) -> IndexEntry {
         description: None,
         title: None,
         text: None,
+        meta: None,
     }
 }
 

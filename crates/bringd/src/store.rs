@@ -331,7 +331,8 @@ pub fn index_since(
                  WHERE ft.file_id = f.id AND ft.via <> 'off'),
                 (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'description'),
                 (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'title'),
-                (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'text')
+                (SELECT value FROM file_notes n WHERE n.file_id = f.id AND n.field = 'text'),
+                (SELECT fields FROM file_meta m WHERE m.file_id = f.id AND f.deleted = 0)
          FROM files f LEFT JOIN devices d ON d.id = f.origin_device_id
          WHERE f.seq > ?1 ORDER BY f.seq LIMIT ?2",
     )?;
@@ -355,6 +356,9 @@ pub fn index_since(
                 description: r.get(14)?,
                 title: r.get(15)?,
                 text: r.get(16)?,
+                meta: r
+                    .get::<_, Option<String>>(17)?
+                    .and_then(|j| serde_json::from_str(&j).ok()),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

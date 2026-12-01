@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use bring_core::db::DbError;
+use bring_core::db::{self, DbError};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,64 @@ const COLS: &[&str] = &[
     "fps",
     "bitrate",
 ];
+
+/// Columns the Moons do not get: the position is for the map, which asks
+/// the Ring.
+const NOT_SENT: &[&str] = &["lat", "lon"];
+
+/// The file's indexed fields as one JSON object (no NULLs): its columns,
+/// then the fields kept under their own names.
+fn meta_json_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SQL.get_or_init(|| {
+        let pairs: Vec<String> = COLS
+            .iter()
+            .filter(|c| !NOT_SENT.contains(c))
+            .map(|c| format!("'{c}', i.{c}"))
+            .collect();
+        format!(
+            "SELECT json_patch(json_patch('{{}}', json_object({})),
+                    COALESCE((SELECT json_group_object(f.name, f.value) FROM m.fields f
+                              WHERE f.file_id = i.file_id), '{{}}'))
+             FROM m.items i WHERE i.file_id = ?1",
+            pairs.join(", ")
+        )
+    })
+}
+
+/// Writes what the Moons get of a file's metadata (`file_meta` in the
+/// Ring's database); a change gives the file a new seq so they get it.
+/// Returns whether it changed.
+fn send_meta(c: &Connection, file_id: i64) -> Result<bool, DbError> {
+    let new: Option<String> = c
+        .query_row(meta_json_sql(), [file_id], |r| r.get(0))
+        .optional()?
+        .filter(|j: &String| j != "{}");
+    let old: Option<String> = c
+        .query_row(
+            "SELECT fields FROM file_meta WHERE file_id = ?1",
+            [file_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if new == old {
+        return Ok(false);
+    }
+    match &new {
+        Some(j) => c.execute(
+            "INSERT INTO file_meta (file_id, fields) VALUES (?1, ?2)
+             ON CONFLICT (file_id) DO UPDATE SET fields = excluded.fields",
+            params![file_id, j],
+        )?,
+        None => c.execute("DELETE FROM file_meta WHERE file_id = ?1", [file_id])?,
+    };
+    let seq = db::next_seq(c)?;
+    c.execute(
+        "UPDATE files SET seq = ?1 WHERE id = ?2 AND deleted = 0",
+        params![seq, file_id],
+    )?;
+    Ok(true)
+}
 
 fn ddl() -> String {
     let cols: String = COLS
@@ -680,6 +738,53 @@ impl MetaJob {
         Ok(())
     }
 
+    /// Writes `file_meta` for every file read before it existed, a batch at
+    /// a time, keeping how far it got in `m.kv`.
+    fn send_all(&self) -> Result<(), DbError> {
+        const KEY: &str = "file_meta_after";
+        let mut sent = 0usize;
+        loop {
+            let mut c = self.conn();
+            let after: Option<i64> = c
+                .query_row("SELECT value FROM m.kv WHERE key = ?1", [KEY], |r| r.get(0))
+                .optional()?;
+            // -1: done.
+            let Some(after) = after.or(Some(0)).filter(|a| *a >= 0) else {
+                break;
+            };
+            let ids: Vec<i64> = c
+                .prepare_cached(
+                    "SELECT file_id FROM m.items WHERE file_id > ?1
+                       AND status IN ('done', 'waiting', 'none') ORDER BY file_id LIMIT 500",
+                )?
+                .query_map([after], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            let tx = c.transaction()?;
+            for id in &ids {
+                sent += usize::from(send_meta(&tx, *id)?);
+            }
+            tx.execute(
+                "INSERT INTO m.kv (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![KEY, ids.last().copied().unwrap_or(-1)],
+            )?;
+            tx.commit()?;
+            drop(c);
+            if ids.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if sent > 0 {
+            info!(
+                kind = self.kind.as_str(),
+                files = sent,
+                "metadata sent to the Moons"
+            );
+        }
+        Ok(())
+    }
+
     fn set_status(&self, id: i64, status: &str, error: Option<&str>) -> Result<(), DbError> {
         self.conn().execute(
             "UPDATE m.items SET status = ?2, error = ?3, updated_at = ?4 WHERE file_id = ?1",
@@ -852,6 +957,8 @@ impl MetaJob {
             for (name, value) in &extras {
                 ins.execute(params![id, name, value])?;
             }
+            drop(ins);
+            send_meta(&tx, id)?;
         }
         tx.commit()?;
         Ok(())
@@ -1380,6 +1487,20 @@ impl Meta {
 
     pub fn attach(&self, jobs: &Jobs) {
         let _ = self.scheduler.set(jobs.clone());
+        // Files read before the Moons got metadata: theirs is sent once.
+        for job in &self.jobs {
+            let job = job.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("bring-meta-send-{}", job.kind.as_str()))
+                .spawn(move || {
+                    if let Err(e) = job.send_all() {
+                        warn!(kind = job.kind.as_str(), error = %e, "cannot send metadata to the Moons");
+                    }
+                });
+            if let Err(e) = spawned {
+                warn!(error = %e, "cannot start sending metadata");
+            }
+        }
     }
 
     fn wake(&self) {
