@@ -625,3 +625,17 @@ fn typescript_named_like_a_video_has_nothing_to_read() {
     let r = extract::media(Path::new("/nonexistent/ffprobe"), &p);
     assert!(matches!(r, Err(extract::ExtractError::Nothing)), "{r:?}");
 }
+
+#[test]
+fn an_ignored_schema_is_not_asked_about_and_comes_back() {
+    let e = env();
+    e.put("DCIM/a.jpg", &jpeg(&camera("Sony", "A7", "2025:01:01 00:00:00", &[])));
+    e.drain();
+    assert_eq!(e.meta.new_schemas().unwrap(), 1);
+    let sid = e.meta.schemas().unwrap().schemas[0].id;
+    assert_eq!(e.meta.ignore(&[sid], true).unwrap(), 1);
+    assert_eq!(e.meta.new_schemas().unwrap(), 0);
+    assert!(e.meta.schemas().unwrap().schemas[0].ignored);
+    assert_eq!(e.meta.ignore(&[sid], false).unwrap(), 1);
+    assert_eq!(e.meta.new_schemas().unwrap(), 1);
+}

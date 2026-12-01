@@ -1074,6 +1074,8 @@ pub struct SchemaView {
     pub kind: Kind,
     pub name: Option<String>,
     pub description: Option<String>,
+    /// A new schema set aside by the owner.
+    pub ignored: bool,
     pub state: String,
     pub created_at: i64,
     pub decided_at: Option<i64>,
@@ -1218,7 +1220,7 @@ impl Meta {
     /// Schemas waiting for a decision.
     pub fn new_schemas(&self) -> Result<u64, DbError> {
         let n: i64 = self.db.lock().query_row(
-            "SELECT count(*) FROM meta_schemas WHERE state = 'new'",
+            "SELECT count(*) FROM meta_schemas WHERE state = 'new' AND ignored = 0",
             [],
             |r| r.get(0),
         )?;
@@ -1275,7 +1277,7 @@ impl Meta {
         }
         let rows = c
             .prepare(
-                "SELECT id, kind, name, state, created_at, decided_at, description FROM meta_schemas
+                "SELECT id, kind, name, state, created_at, decided_at, description, ignored FROM meta_schemas
                  ORDER BY state = 'active', created_at DESC, id DESC",
             )?
             .query_map([], |r| {
@@ -1287,6 +1289,7 @@ impl Meta {
                     r.get::<_, i64>(4)?,
                     r.get::<_, Option<i64>>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, bool>(7)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1316,7 +1319,7 @@ impl Meta {
         };
         let schemas = rows
             .iter()
-            .map(|(id, kind, name, state, created_at, decided_at, description)| {
+            .map(|(id, kind, name, state, created_at, decided_at, description, ignored)| {
                 let (id, name, state, created_at, decided_at) = (*id, name.clone(), state.clone(), *created_at, *decided_at);
                 let (files, waiting) = counts.get(&id).copied().unwrap_or_default();
                 SchemaView {
@@ -1324,6 +1327,7 @@ impl Meta {
                     kind: Kind::parse(kind).unwrap_or(Kind::Image),
                     name,
                     description: description.clone(),
+                    ignored: *ignored,
                     state,
                     created_at,
                     decided_at,
@@ -1383,7 +1387,7 @@ impl Meta {
                 [id],
             )?;
             tx.execute(
-                "UPDATE meta_schemas SET state = 'active', decided_at = ?2,
+                "UPDATE meta_schemas SET state = 'active', decided_at = ?2, ignored = 0,
                    name = COALESCE(?3, name) WHERE id = ?1",
                 params![id, now(), d.name.as_deref().map(str::trim).filter(|n| !n.is_empty())],
             )?;
@@ -1394,6 +1398,23 @@ impl Meta {
         let n = self.job(kind).requeue_schema(id)?;
         self.wake();
         info!(id, requeued = n, "metadata schema decided");
+        Ok(n)
+    }
+
+    /// Sets new schemas aside (or brings them back); indexed ones are left
+    /// as they are. Returns how many changed.
+    pub fn ignore(&self, ids: &[i64], ignored: bool) -> Result<usize, MetaError> {
+        let n = {
+            let c = self.db.lock();
+            let mut stmt =
+                c.prepare("UPDATE meta_schemas SET ignored = ?2 WHERE id = ?1 AND state = 'new' AND ignored <> ?2")?;
+            let mut n = 0;
+            for id in ids {
+                n += stmt.execute(params![id, ignored])?;
+            }
+            n
+        };
+        self.schemas.invalidate();
         Ok(n)
     }
 

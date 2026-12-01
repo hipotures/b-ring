@@ -131,6 +131,23 @@ pub async fn decide(
     Ok(Json(serde_json::json!({ "requeued": n })))
 }
 
+#[derive(Deserialize)]
+pub struct IgnoreReq {
+    ids: Vec<i64>,
+    ignored: bool,
+}
+
+pub async fn ignore(
+    State(state): State<AppState>,
+    Json(r): Json<IgnoreReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let meta = state.meta.clone();
+    let n = tokio::task::spawn_blocking(move || meta.ignore(&r.ids, r.ignored))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(serde_json::json!({ "changed": n })))
+}
+
 pub async fn label(
     State(state): State<AppState>,
     Path(id): Path<i64>,

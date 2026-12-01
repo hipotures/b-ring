@@ -26,6 +26,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0009_hidden.sql"),
     include_str!("ring/0010_meta_schemas.sql"),
     include_str!("ring/0011_schema_description.sql"),
+    include_str!("ring/0012_schema_ignored.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),

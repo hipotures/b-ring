@@ -893,6 +893,19 @@ function schemasView(ringId) {
         } catch (err) { toast({ tone: "danger", title: "Not saved", body: err.message }); }
       });
       root.addEventListener("click", async (e) => {
+        const ig = e.target.closest("[data-schema-ignore], [data-ignore-ones]");
+        if (ig) {
+          const ids = ig.dataset.ignoreOnes ? ig.dataset.ignoreOnes.split(",").map(Number) : [Number(ig.closest("[data-schema]").dataset.schema)];
+          const on = ig.dataset.schemaIgnore !== "0";
+          if (ig.dataset.ignoreOnes && !await confirmDialog({ title: `Ignore ${plural(ids.length, "schema", "schemas")}?`, confirm: "Ignore" })) return;
+          ig.disabled = true;
+          try {
+            await api("POST", `/api/rings/${ringId}/ring-api/meta/schemas/ignore`, { ids, ignored: on });
+            toast({ tone: "success", title: on ? `Ignored ${plural(ids.length, "schema", "schemas")}` : "Restored" });
+          } catch (err) { toast({ tone: "danger", title: "Not changed", body: err.message }); }
+          finally { ig.disabled = false; }
+          return load();
+        }
         const mg = e.target.closest("[data-group-merge]");
         if (mg) return mergeGroups([Number(mg.closest("[data-group]").dataset.group)]);
         if (e.target.closest("[data-groups-merge-all]")) {
@@ -1008,7 +1021,7 @@ function schemaPanel(sc, data, ringId, opt) {
       <input class="tm-input tm-input--sm bm-schema__name" data-schema-name value="${esc(sc.name ?? "")}" placeholder="Schema ${sc.id}" aria-label="Name" maxlength="80">
       <input class="tm-input tm-input--sm bm-schema__desc" data-schema-desc value="${esc(sc.description ?? "")}" placeholder="Description" aria-label="Description" maxlength="300">
       <span class="tm-badge">${esc(KIND_LABEL[sc.kind] || sc.kind)}</span>
-      ${sc.state === "new" ? '<span class="tm-badge tm-badge--warning">New</span>' : ""}
+      ${sc.state === "new" ? (sc.ignored ? '<span class="tm-badge">Ignored</span>' : '<span class="tm-badge tm-badge--warning">New</span>') : ""}
       <span class="tm-panel__meta">${plural(sc.files, "file", "files")}${sc.waiting ? ` · ${num(sc.waiting)} waiting` : ""} · ${picked}/${sc.fields.length} fields${sc.sets > 1 ? ` · ${sc.sets} sets` : ""}</span>
     </header>
     ${sc.closest ? `<p class="tm-meta bm-schema__like${sc.closest.very_like ? " bm-schema__like--very" : ""}">${sc.closest.shared} of ${sc.closest.all} fields like <strong>${esc(sc.closest.name || `Schema ${sc.closest.id}`)}</strong>${sc.closest.active ? "" : " (new)"}</p>` : ""}
@@ -1022,6 +1035,7 @@ function schemaPanel(sc, data, ringId, opt) {
       <span class="tm-toolbar__spacer"></span>
       ${others.length ? `<select class="tm-select tm-input--sm" data-merge-into aria-label="Merge into"><option value="">Merge into…</option>${others.map((o) => `<option value="${o.id}" ${o.id === sc.closest?.id ? "selected" : ""}>${esc(o.name || `Schema ${o.id}`)}${o.state === "new" ? " (new)" : ""}</option>`).join("")}</select>
         <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-schema-act="merge">Merge</button>` : ""}
+      ${sc.state === "new" ? `<button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-ignore="${sc.ignored ? "0" : "1"}">${sc.ignored ? "Restore" : "Ignore"}</button>` : ""}
       <button class="tm-btn tm-btn--ghost tm-btn--sm" type="button" data-schema-act="forget">${icon("trash", "tm-icon--sm")}Forget</button>
     </footer>
   </section>`;
@@ -1045,23 +1059,28 @@ function schemasHtml(r, data, error, opt) {
     ? (a, b) => label(a).localeCompare(label(b), undefined, { numeric: true }) || a.id - b.id
     : (a, b) => b.files - a.files || a.id - b.id;
   const ofKind = data.schemas.filter((s) => kindShown === "all" || s.kind === kindShown);
-  const states = { new: ofKind.filter((s) => s.state === "new").length, active: ofKind.filter((s) => s.state !== "new").length, all: ofKind.length };
+  const stateOf = (s) => (s.state !== "new" ? "active" : s.ignored ? "ignored" : "new");
+  const states = { new: 0, active: 0, ignored: 0, all: ofKind.length };
+  for (const s of ofKind) states[stateOf(s)]++;
   const stateShown = states[opt.stateShown] !== undefined ? opt.stateShown : "new";
-  const shown = ofKind.filter((s) => stateShown === "all" || (stateShown === "new") === (s.state === "new")).sort(order);
-  const STATE_LABEL = { new: "New", active: "Indexed", all: "All" };
+  const shown = ofKind.filter((s) => stateShown === "all" || stateOf(s) === stateShown).sort(order);
+  const STATE_LABEL = { new: "New", active: "Indexed", ignored: "Ignored", all: "All" };
+  const ones = shown.filter((s) => stateOf(s) === "new" && s.files <= 1);
   const bar = `<div class="tm-toolbar bm-schema__bar">
       <fieldset class="tm-segmented tm-segmented--sm" aria-label="Kind"><legend class="tm-sr-only">Kind</legend>${kinds.map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-kind" value="${k}" ${k === kindShown ? "checked" : ""}>${k === "all" ? "All" : KIND_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${counts[k]}</span></label>`).join("")}</fieldset>
-      ${opt.grouped ? "" : `<fieldset class="tm-segmented tm-segmented--sm" aria-label="State"><legend class="tm-sr-only">State</legend>${["new", "active", "all"].map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-state" value="${k}" ${k === stateShown ? "checked" : ""}>${STATE_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${states[k]}</span></label>`).join("")}</fieldset>`}
+      ${opt.grouped ? "" : `<fieldset class="tm-segmented tm-segmented--sm" aria-label="State"><legend class="tm-sr-only">State</legend>${["new", "active", "ignored", "all"].map((k) => `<label class="tm-segmented__option"><input type="radio" name="sc-state" value="${k}" ${k === stateShown ? "checked" : ""}>${STATE_LABEL[k]}&nbsp;<span class="tm-num tm-meta">${states[k]}</span></label>`).join("")}</fieldset>`}
       <label class="bm-schema__sort"><input type="checkbox" class="tm-switch" role="switch" data-grouped ${opt.grouped ? "checked" : ""}><span>Group similar</span></label>
       ${opt.grouped ? `<label class="tm-meta bm-schema__sort">Fields alike <select class="tm-select tm-input--sm" data-threshold aria-label="Fields alike">${[50, 60, 70, 80, 90, 100].map((v) => `<option value="${v}" ${v === opt.threshold ? "selected" : ""}>${v}%</option>`).join("")}</select></label>` : ""}
+      ${!opt.grouped && ones.length ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-ignore-ones="${ones.map((s) => s.id).join(",")}">Ignore all with 1 file (${num(ones.length)})</button>` : ""}
       <span class="tm-toolbar__spacer"></span>
       ${opt.grouped ? "" : `<label class="tm-meta bm-schema__sort">Sort <select class="tm-select tm-input--sm" data-schemas-sort aria-label="Sort"><option value="files" ${opt.sortBy !== "name" ? "selected" : ""}>Most files</option><option value="name" ${opt.sortBy === "name" ? "selected" : ""}>Name</option></select></label>`}
     </div>`;
   if (opt.grouped) return `${head}${bar}${groupsHtml(ofKind, opt)}`;
-  const fresh = shown.filter((s) => s.state === "new");
-  const known = shown.filter((s) => s.state !== "new");
+  const fresh = shown.filter((s) => stateOf(s) === "new");
+  const known = shown.filter((s) => stateOf(s) === "active");
+  const aside = shown.filter((s) => stateOf(s) === "ignored");
   const group = (title, list) => list.length ? `<h2 class="tm-eyebrow bm-schema__group">${title} · ${list.length}</h2><div class="bm-grid">${list.map((s) => schemaPanel(s, data, r.ring_id, opt)).join("")}</div>` : "";
-  return `${head}${bar}${group("New", fresh)}${group("Indexed", known)}`;
+  return `${head}${bar}${group("New", fresh)}${group("Indexed", known)}${group("Ignored", aside)}`;
 }
 
 /* Field names alike: shared / all names of the two. */
