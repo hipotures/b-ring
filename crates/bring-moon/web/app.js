@@ -869,13 +869,26 @@ function schemasView(ringId) {
   let settleTimers = [];
   const settle = () => {
     settleTimers.forEach(clearTimeout);
-    settleTimers = [2000, 5000, 10000, 20000, 40000].map((ms) => setTimeout(() => { if (root?.isConnected) load(); }, ms));
+    settleTimers = [2000, 5000, 10000, 20000, 40000].map((ms) => setTimeout(() => { if (root?.isConnected) load(true); }, ms));
   };
-  const render = () => {
+  let shownName = null, dataJson = null, touched = 0, laterTimer = null;
+  const render = (keep = false) => {
     const r = ringById(ringId);
     if (!r) { location.hash = "#/"; return; }
+    shownName = r.name;
+    clearTimeout(laterTimer);
+    const kept = keep ? unsavedControls(root) : new Map();
     root.innerHTML = schemasHtml(r, data, error, { sampleFiles, examples, kindShown, sortBy, stateShown, grouped, threshold, groupEdits });
+    restoreControls(root, kept);
     watchSamples();
+  };
+  /* A look from the background does not pull a list open under the
+     pointer or a choice being made: it waits for a quiet moment. */
+  const renderWhenQuiet = () => {
+    clearTimeout(laterTimer);
+    const busy = Date.now() - touched < 4000 || (root.contains(document.activeElement) && document.activeElement.matches("select, input, textarea"));
+    if (busy) laterTimer = setTimeout(() => { if (root?.isConnected) renderWhenQuiet(); }, 2000);
+    else render(true);
   };
   // Which schemas are shown and in what order (kept per browser).
   let kindShown = pref("bm-schemas-kind", "all");
@@ -962,10 +975,15 @@ function schemasView(ringId) {
       if (el.isConnected) el.innerHTML = `<p class="tm-meta bm-pad tm-text-danger">${esc(err.message)}</p>`;
     }
   };
-  const load = async () => {
+  const load = async (background = false) => {
     try { data = await api("GET", `/api/rings/${ringId}/ring-api/meta/schemas`); error = null; }
     catch (err) { error = err.message; }
-    if (root?.isConnected) render();
+    const json = JSON.stringify([data, error]);
+    const same = json === dataJson;
+    dataJson = json;
+    if (!root?.isConnected) return;
+    if (!background) render();
+    else if (!same) renderWhenQuiet();
     // Newer fields of decided schemas are new for this look only.
     for (const sc of data?.schemas || []) {
       if (sc.state !== "new" && sc.fields.some((f) => !f.decided)) {
@@ -979,6 +997,7 @@ function schemasView(ringId) {
       root = document.createElement("div");
       root.className = "bm-page";
       main.append(root);
+      for (const ev of ["pointerdown", "keydown", "input", "change"]) root.addEventListener(ev, () => { touched = Date.now(); }, true);
       root.addEventListener("change", async (e) => {
         if (e.target.matches("[data-schemas-sort]")) { sortBy = e.target.value; setPref("bm-schemas-sort", sortBy); return render(); }
         if (e.target.matches('input[name="sc-kind"]')) { kindShown = e.target.value; setPref("bm-schemas-kind", kindShown); return render(); }
@@ -1089,8 +1108,45 @@ function schemasView(ringId) {
       render();
       load();
     },
-    update() { if (data || error) render(); },
+    // The Moon's status changed: only the Ring's name is shown from it.
+    update() {
+      const r = ringById(ringId);
+      if (!r) { location.hash = "#/"; return; }
+      if ((data || error) && r.name !== shownName) renderWhenQuiet();
+    },
   };
+}
+
+/* Form controls changed but not saved, keyed by where they are (schema or
+   group panel) and their data- attributes, to survive a new render. */
+function controlKey(el) {
+  const scope = el.closest("[data-schema], [data-group]");
+  const at = [...el.attributes].filter((a) => a.name.startsWith("data-") && a.name !== "data-tm-tip").map((a) => `${a.name}=${a.value}`).join("&");
+  return `${scope ? `${scope.dataset.schema ?? ""}/${scope.dataset.group ?? ""}` : ""}|${el.name || ""}|${at}`;
+}
+function unsavedControls(root) {
+  const kept = new Map();
+  for (const el of root.querySelectorAll("select, input, textarea")) {
+    if (el.type === "radio") continue;
+    let v;
+    if (el.type === "checkbox") { if (el.checked !== el.defaultChecked) v = el.checked; }
+    else if (el.tagName === "SELECT") { const d = [...el.options].find((o) => o.defaultSelected) || el.options[0]; if (d && el.value !== d.value) v = el.value; }
+    else if (el.value !== el.defaultValue) v = el.value;
+    if (v !== undefined) kept.set(controlKey(el), { v, focused: el === document.activeElement });
+  }
+  return kept;
+}
+function restoreControls(root, kept) {
+  if (!kept.size) return;
+  for (const el of root.querySelectorAll("select, input, textarea")) {
+    const k = kept.get(controlKey(el));
+    if (!k) continue;
+    if (el.type === "checkbox") el.checked = k.v;
+    else if (el.tagName === "SELECT") { if ([...el.options].some((o) => o.value === k.v)) el.value = k.v; else continue; }
+    else el.value = k.v;
+    if (el.matches("[data-field]")) pickShown(el);
+    if (k.focused) el.focus({ preventScroll: true });
+  }
 }
 
 function schemaFilesHtml(ringId, sc, files, on) {
