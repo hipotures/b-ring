@@ -64,8 +64,9 @@ object RingMeta {
         }.getOrNull()
     }
 
-    suspend fun day(context: Context, ringId: String, date: String, kind: MetaKind): LongArray? {
-        val text = get(context, ringId, "/meta/day?date=$date&kind=${kind.query}") ?: return null
+    /** Ring file ids taken on [date], [limit] of them after skipping [offset]. */
+    suspend fun day(context: Context, ringId: String, date: String, kind: MetaKind, offset: Int, limit: Int): LongArray? {
+        val text = get(context, ringId, "/meta/day?date=$date&kind=${kind.query}&offset=$offset&limit=$limit") ?: return null
         return runCatching {
             val a = JSONArray(text)
             LongArray(a.length()) { a.getLong(it) }

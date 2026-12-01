@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,20 +64,30 @@ fun CalendarScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
     var data by remember(ringId) { mutableStateOf<CalendarData?>(null) }
     var failed by remember(ringId) { mutableStateOf(false) }
     var day by rememberSaveable(ringId) { mutableStateOf<String?>(null) }
-    var files by remember(ringId) { mutableStateOf<Pair<String, List<Entry>>?>(null) }
-    var dayTotal by remember(ringId) { mutableStateOf(0) }
+    // The open day's files, a page at a time: key "date/kind", files, ids asked so far, all asked.
+    var files by remember(ringId) { mutableStateOf<DayFiles?>(null) }
+    val list = rememberLazyListState()
     LaunchedEffect(ringId) {
         val d = RingMeta.calendar(context, ringId)
         data = d
         failed = d == null
     }
-    LaunchedEffect(ringId, day, kind) {
+    val nearEnd by remember {
+        derivedStateOf {
+            val info = list.layoutInfo
+            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(ringId, day, kind, nearEnd, files) {
         val d = day ?: return@LaunchedEffect
-        if (files?.first == "$d/$kind") return@LaunchedEffect
-        files = null
-        val ids = RingMeta.day(context, ringId, d, kind) ?: LongArray(0)
-        dayTotal = ids.size
-        files = "$d/$kind" to RingMeta.entries(context, ringId, ids)
+        val key = "$d/$kind"
+        val have = files?.takeIf { it.key == key }
+        if (have != null && (have.done || !nearEnd)) return@LaunchedEffect
+        if (have == null) files = null
+        val offset = have?.offset ?: 0
+        val ids = RingMeta.day(context, ringId, d, kind, offset, DAY_PAGE) ?: LongArray(0)
+        val more = RingMeta.entries(context, ringId, ids)
+        files = DayFiles(key, (have?.files ?: emptyList()) + more, offset + ids.size, ids.size != DAY_PAGE)
     }
     val nf = remember { NumberFormat.getIntegerInstance() }
     Column(Modifier.fillMaxSize().padding(horizontal = TmDimens.space4)) {
@@ -108,7 +119,6 @@ fun CalendarScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
                     Text("No dated files", style = MaterialTheme.typography.bodyMedium, color = Tm.colors.text2)
                     return@Column
                 }
-                val list = rememberLazyListState()
                 LazyColumn(Modifier.fillMaxSize(), state = list) {
                     years.forEach { y ->
                         item(key = "y$y") {
@@ -116,9 +126,10 @@ fun CalendarScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
                         }
                         val open = day?.takeIf { it.startsWith("$y-") }
                         if (open != null) {
-                            item(key = "h$y") { DayHead(open, files?.second?.size, dayTotal) { day = null } }
-                            val loaded = files?.takeIf { it.first == "$open/$kind" }?.second
-                            if (loaded != null) {
+                            val got = files?.takeIf { it.key == "$open/$kind" }
+                            item(key = "h$y") { DayHead(open, got, byDay[open] ?: 0) { day = null } }
+                            if (got != null) {
+                                val loaded = got.files
                                 val ids = loaded.map { it.id }.toLongArray()
                                 items(loaded.chunked(TILE_COLS), key = { "f$y-${it.first().id}" }) { row ->
                                     Row(
@@ -129,7 +140,12 @@ fun CalendarScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
                                         repeat(TILE_COLS - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
-                                if (loaded.isEmpty()) item(key = "e$y") {
+                                if (!got.done) item(key = "m$y") {
+                                    Box(Modifier.fillMaxWidth().padding(TmDimens.space4), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator()
+                                    }
+                                }
+                                if (loaded.isEmpty() && got.done) item(key = "e$y") {
                                     Text("Not on this device's list", style = MaterialTheme.typography.bodyMedium, color = Tm.colors.text2)
                                 }
                             } else {
@@ -149,7 +165,7 @@ fun CalendarScreen(ringId: String, onOpen: (ids: LongArray, id: Long) -> Unit) {
 }
 
 @Composable
-private fun DayHead(date: String, shown: Int?, total: Int, onClose: () -> Unit) {
+private fun DayHead(date: String, got: DayFiles?, total: Int, onClose: () -> Unit) {
     val title = remember(date) {
         LocalDate.parse(date).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL))
     }
@@ -160,9 +176,11 @@ private fun DayHead(date: String, shown: Int?, total: Int, onClose: () -> Unit) 
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = Tm.colors.text)
-            if (shown != null) {
+            if (got != null) {
+                // Asked files this device does not list.
+                val missing = got.offset - got.files.size
                 Text(
-                    if (shown < total) "${nf.format(shown)} of ${nf.format(total)} on this device" else nf.format(total),
+                    if (missing > 0) "${nf.format(total - missing)} of ${nf.format(total)} on this device" else nf.format(total),
                     style = Tm.text.numeric,
                     color = Tm.colors.text2,
                 )
@@ -277,3 +295,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMonthLabel(
 ) {
     drawText(measurer, text.uppercase(), at, style)
 }
+
+/** Files of the open day loaded so far. */
+private class DayFiles(val key: String, val files: List<Entry>, val offset: Int, val done: Boolean)
+
+private const val DAY_PAGE = 300

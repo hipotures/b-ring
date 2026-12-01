@@ -70,6 +70,25 @@ import kotlin.math.tan
 private const val MAX_ZOOM = 20.0
 private const val LIST_MAX = 1000
 
+/** Inverted, then hue turned 180° (water stays blue, parks green), a little dimmer. */
+private val DARK_STREETS = android.graphics.ColorMatrixColorFilter(
+    android.graphics.ColorMatrix(
+        floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f),
+    ).apply {
+        postConcat(
+            android.graphics.ColorMatrix(
+                floatArrayOf(
+                    -0.574f, 1.43f, 0.144f, 0f, 0f,
+                    0.426f, 0.43f, 0.144f, 0f, 0f,
+                    0.426f, 1.43f, -0.856f, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+        postConcat(android.graphics.ColorMatrix().apply { setScale(0.9f, 0.9f, 0.9f, 1f) })
+    },
+)
+
 private enum class Layer(val label: String) { MAP("Map"), SATELLITE("Satellite") }
 
 private val ESRI = object : OnlineTileSourceBase(
@@ -186,8 +205,10 @@ private fun ClusterMap(
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val accent = Tm.colors.accent.toArgb()
-    val onAccent = Tm.colors.accentText.toArgb()
+    // Markers in the theme's text colour: green would sink into parks and fields.
+    val accent = Tm.colors.text.toArgb()
+    val onAccent = Tm.colors.surface.toArgb()
+    val dark = Tm.colors.isDark
     val density = context.resources.displayMetrics.density
     val map = remember {
         Configuration.getInstance().apply {
@@ -215,8 +236,11 @@ private fun ClusterMap(
         overlay.setPoints(data, kind)
         map.invalidate()
     }
-    LaunchedEffect(layer) {
+    LaunchedEffect(layer, dark) {
         map.setTileSource(if (layer == Layer.SATELLITE) ESRI else TileSourceFactory.MAPNIK)
+        // The street map dimmed to a dark theme; satellite stays as it is.
+        map.overlayManager.tilesOverlay.setColorFilter(if (dark && layer == Layer.MAP) DARK_STREETS else null)
+        map.invalidate()
     }
     DisposableEffect(map) {
         if (!map.overlays.contains(overlay)) map.overlays.add(0, overlay)
@@ -279,9 +303,14 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
+        color = onAccent
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
+    }
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accent
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
     }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = onAccent
@@ -342,6 +371,7 @@ private class ClusterOverlay(private val density: Float, accent: Int, onAccent: 
             val r = if (n == 1) 7f * density else (13f + min(13f, (log10(n.toFloat()) * 4.5f))) * density
             c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), r, fill)
             c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), r, ring)
+            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), r + 1.5f * density, edge)
             if (n > 1) {
                 val label = when {
                     n >= 10_000 -> "${n / 1000}k"
