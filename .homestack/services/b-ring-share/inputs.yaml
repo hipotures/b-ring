@@ -1,11 +1,3 @@
 schema: 3
 service: b-ring-share
-inputs:
-  - id: registration_key
-    label: Ring registration key
-    description: Copy this key into the sharing settings of each paired Ring.
-    type: key
-    required: true
-    target:
-      type: environment
-      variable: BRING_SHARE_REGISTRATION_KEY
+inputs: []
