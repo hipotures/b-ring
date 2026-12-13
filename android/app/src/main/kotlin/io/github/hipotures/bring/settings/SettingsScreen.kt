@@ -276,6 +276,8 @@ fun RingSettingsScreen(
     var draftDeviceName by remember(ring.ringId, ring.deviceSlug) { mutableStateOf(ring.deviceSlug) }
     var confirmForget by remember { mutableStateOf(false) }
     var confirmTrashOff by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    if (sharing) io.github.hipotures.bring.share.ShareDialog(ring.ringId) { sharing = false }
     val multiRing = rings.size > 1
     DisposableEffect(Unit) { onDispose { vm.clearMessage() } }
 
@@ -310,6 +312,7 @@ fun RingSettingsScreen(
                     formatBytes(ring.transferredBytes.toLong()),
             )
             KeyValue("Ring ID", ring.ringId.take(16))
+            SharpButton("Sharing", onClick = { sharing = true })
             KeyValue("LAN", ring.lanUrl)
             KeyValue("WAN", ring.wanUrl ?: "— (LAN only)")
             KeyValue("TLS pin", ring.tlsCertSha256.chunked(4).take(8).joinToString(" ") + " …")

@@ -95,6 +95,15 @@ async fn main() -> ExitCode {
             info!(lan_url = %pairing.lan_url(), control = %cfg.ctl_socket_path().display(), "ready");
         }
     });
+    let sharing_listener = servers.lan.clone();
+    let sharing_ring = std::sync::Arc::new(ring);
+    let daemon = sharing_ring.clone();
+    tokio::spawn(async move {
+        if let Some(addr) = sharing_listener.listening().await {
+            daemon.run_sharing(addr).await;
+        }
+    });
+    let ring = sharing_ring;
     let served = serve::serve(
         ring.router(),
         &ring.tls,

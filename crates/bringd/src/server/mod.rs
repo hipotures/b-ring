@@ -7,6 +7,7 @@ mod health;
 mod index;
 mod jobs;
 mod pair;
+pub(crate) mod shares;
 mod tags;
 mod thumbs;
 mod uploads;
@@ -49,12 +50,16 @@ pub struct AppState {
     pub notifier: Notifier,
     pub libraries: crate::library::Libraries,
     pub zoom: crate::zoom::Zoom,
+    pub(crate) sharing: shares::Sharing,
 }
 
 /// Builds the API router.
 pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/v1/health", get(health::health))
+        .route("/api/v1/share/view", get(shares::view))
+        .route("/api/v1/share/files/{id}", get(shares::content))
+        .route("/api/v1/share/files/{id}/thumbnail", get(shares::thumbnail))
         // Bearer *or* signed `?st=` token; checked in the handler.
         .route("/api/v1/files/{id}/content", get(files::content))
         // Authenticated by SPAKE2 + SAS, not by a device token.
@@ -63,6 +68,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/pair/{id}/result", get(pair::result));
     let device = Router::new()
         .route("/api/v1/device", patch(device::rename))
+        .route("/api/v1/shares", get(shares::list).post(shares::create))
+        .route(
+            "/api/v1/shares/config",
+            axum::routing::put(shares::configure),
+        )
+        .route("/api/v1/shares/{id}", axum::routing::delete(shares::revoke))
         .route("/api/v1/devices", get(device::list))
         .route("/api/v1/index", get(index::index))
         .route("/api/v1/index/wait", get(index::wait))

@@ -2089,7 +2089,7 @@ impl Moon {
         Ok(RingInfo::from(&self.ring_row(&ring_id)?))
     }
 
-    /// A Ring's background jobs and file metadata, as JSON both ways:
+    /// A Ring's background jobs, file metadata and sharing, as JSON both ways:
     /// `method` is GET, PUT, POST or DELETE; `path` (under `/api/v1`) is
     /// `/jobs…`, `/meta/…` or `/files/{id}/meta`; `body` is JSON or empty.
     /// Returns the answer's JSON (`null` for none).
@@ -2107,10 +2107,15 @@ impl Moon {
         let allowed = path == "/jobs"
             || path.starts_with("/jobs/")
             || path.starts_with("/meta/")
+            || path == "/shares"
+            || path == "/shares/config"
+            || path
+                .strip_prefix("/shares/")
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
             || file_meta;
         if !allowed || path.contains("..") {
             return Err(MoonError::Invalid {
-                detail: format!("not a jobs path: {path}"),
+                detail: format!("unsupported Ring API path: {path}"),
             });
         }
         let s = self.session_for(&ring_id)?;
@@ -3289,4 +3294,9 @@ mod browse_tests {
         let q = m.queued_for(rid).unwrap();
         assert_eq!((q.files, q.bytes), (1, 80));
     }
+}
+
+/// Client for reading a Ring's shares over its pinned LAN HTTPS endpoint.
+pub fn share_proxy_client(pin: [u8; 32]) -> Result<reqwest::Client, MoonError> {
+    client::pinned_streaming(pin)
 }

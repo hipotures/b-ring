@@ -1467,6 +1467,100 @@ function askText({ title, label, value = "", hint = "" }) {
   });
 }
 
+async function copyShareLink(url) {
+  try {
+    await navigator.clipboard.writeText(url);
+    toast({ tone: "success", title: "Link copied" });
+  } catch {
+    const d = dialog(`<form method="dialog"><div class="tm-dialog__head"><h2 class="tm-dialog__title">Copy link</h2></div>
+      <div class="tm-dialog__body"><input class="tm-input" aria-label="Share link" readonly value="${esc(url)}"></div>
+      <div class="tm-dialog__foot"><button class="tm-btn">Close</button></div></form>`);
+    d.querySelector("input").select();
+  }
+}
+
+const shareApi = (ring, method, suffix = "", body) =>
+  api(method, `/api/rings/${ring}/ring-api/shares${suffix}`, body);
+
+async function shareItem(ringId, path, fileId = null) {
+  try {
+    const current = await shareApi(ringId, "GET");
+    if (!current.public_url) return showShares(ringId);
+    const d = dialog(`<form method="dialog">
+      <div class="tm-dialog__head"><h2 class="tm-dialog__title">Share ${esc(path.split("/").at(-1))}</h2></div>
+      <div class="tm-dialog__body"><label class="tm-field"><span class="tm-label">Expires after</span>
+      <select class="tm-select" name="expiry"><option value="86400">1 day</option><option value="604800" selected>7 days</option>
+      <option value="2592000">30 days</option><option value="">Never</option></select></label></div>
+      <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel">Cancel</button>
+      <button class="tm-btn tm-btn--primary" value="create">Create link</button></div></form>`);
+    d.addEventListener("close", async () => {
+      if (d.returnValue !== "create") return;
+      const seconds = Number(d.querySelector("select").value) || null;
+      try {
+        const share = await shareApi(ringId, "POST", "", { path, file_id: fileId, valid_for_seconds: seconds });
+        const link = dialog(`<form method="dialog"><div class="tm-dialog__head"><h2 class="tm-dialog__title">Share link</h2></div>
+          <div class="tm-dialog__body">
+            ${share.online ? "" : '<p class="tm-meta">Link saved. It will work once the Ring reconnects to the share service.</p>'}
+            <input class="tm-input" aria-label="Share link" readonly value="${esc(share.url)}"></div>
+          <div class="tm-dialog__foot"><button type="button" class="tm-btn tm-btn--primary" data-copy-link>Copy link</button>
+          <button class="tm-btn tm-btn--outline">Close</button></div></form>`);
+        link.querySelector("[data-copy-link]").onclick = () => copyShareLink(share.url);
+        link.querySelector("input").select();
+      } catch (e) { toast({ tone: "danger", title: "Link could not be created", body: e.message }); }
+    });
+  } catch (e) { toast({ tone: "danger", title: "Sharing is unavailable", body: e.message }); }
+}
+
+async function showShares(ringId) {
+  try {
+    const current = await shareApi(ringId, "GET");
+    const rows = current.shares.map((s) => {
+      const dead = s.revoked || (s.expires_at != null && s.expires_at * 1000 <= Date.now());
+      const status = s.revoked ? "Revoked" : dead ? "Expired" : s.expires_at ? clock(s.expires_at) : "Never expires";
+      return `<li><strong>${esc(s.path)}</strong><p class="tm-meta">${num(s.file_count)} ${s.file_count === 1 ? "file" : "files"} · ${esc(status)}</p>
+        ${dead ? "" : `<button type="button" class="tm-btn tm-btn--outline" data-copy="${s.id}">Copy link</button>
+        <a class="tm-btn tm-btn--outline" target="_blank" rel="noopener noreferrer" href="${esc(s.url)}">Open</a>
+        <button type="button" class="tm-btn tm-btn--outline" data-revoke="${s.id}">Revoke</button>`}</li>`;
+    }).join("");
+    const d = dialog(`<form method="dialog"><div class="tm-dialog__head"><h2 class="tm-dialog__title">Shared</h2></div>
+      <div class="tm-dialog__body bm-stack">
+        <p class="tm-meta">${!current.public_url ? "Sharing is not configured" : current.online ? "Share service connected" : "Share service unavailable"}</p>
+        <ul class="tm-list">${rows || "<li>No share links yet.</li>"}</ul>
+        <details ${current.public_url ? "" : "open"}><summary>Sharing settings</summary>
+          <label class="tm-field"><span class="tm-label">Public address</span><input type="url" class="tm-input" name="public" value="${esc(current.public_url || "")}"></label>
+          <label class="tm-field"><span class="tm-label">Private registration address</span><input type="url" class="tm-input" name="private" value="${esc(current.private_url || "")}"></label>
+          <label class="tm-field"><span class="tm-label">Registration key</span><input type="password" class="tm-input" name="key" autocomplete="off"></label>
+          <button type="button" class="tm-btn tm-btn--primary" data-save-share>Save settings</button>
+        </details>
+      </div><div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" formnovalidate>Close</button></div></form>`, { wide: true });
+    d.addEventListener("click", async (e) => {
+      const button = e.target.closest("[data-copy], [data-revoke], [data-save-share]");
+      if (!button) return;
+      if (button.dataset.copy) {
+        const item = current.shares.find((s) => s.id === Number(button.dataset.copy));
+        if (item) copyShareLink(item.url);
+        return;
+      }
+      button.disabled = true;
+      try {
+        if (button.dataset.revoke) {
+          await shareApi(ringId, "DELETE", `/${Number(button.dataset.revoke)}`);
+        } else {
+          const value = (name) => d.querySelector(`input[name="${name}"]`).value.trim();
+          await shareApi(ringId, "PUT", "/config", {
+            public_url: value("public"), private_url: value("private"), key: value("key"),
+          });
+        }
+        d.close();
+        showShares(ringId);
+      } catch (e) {
+        toast({ tone: "danger", title: "Sharing could not be updated", body: e.message });
+        button.disabled = false;
+      }
+    });
+  } catch (e) { toast({ tone: "danger", title: "Sharing is unavailable", body: e.message }); }
+}
+
 /* Folder picker: the daemon lists directories, because a browser never
    reveals a folder's full path. */
 async function addFolder(r) {
@@ -2240,6 +2334,8 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${calendarHref(ringId)}" aria-label="Calendar of ${esc(r.name)}" data-tm-tip="Calendar">${icon("calendar")}</a>
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${mapHref(ringId)}" aria-label="Map of ${esc(r.name)}" data-tm-tip="Map">${icon("pin")}</a>
         ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--icon bm-iconcount" href="${trashHref(ringId)}" id="fv-trash" aria-label="Trash of ${esc(r.name)}" data-tm-tip="Trash">${icon("trash")}<span class="tm-badge tm-badge--count" id="fv-trash-n" hidden></span></a>` : ""}
+        ${parts.length ? '<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="share-folder">Share folder</button>' : ""}
+        <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="shares">Shared</button>
         ${parts.length && r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
@@ -2660,6 +2756,8 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         if (b.dataset.act === "tag-all") return tagAll(true);
         if (b.dataset.act === "untag-all") return tagAll(false);
         if (b.dataset.act === "folder-tags") return folderTags();
+        if (b.dataset.act === "share-folder") return shareItem(ringId, dir);
+        if (b.dataset.act === "shares") return showShares(ringId);
         if (b.dataset.act === "trash-all") return trashAll(true);
         if (b.dataset.act === "restore-all") return trashAll(false);
         if (b.dataset.act === "restore-folder") {
@@ -2755,6 +2853,7 @@ function viewer(ringId, files, start, more) {
   d.innerHTML = `<div class="bm-viewer__bar">
       <span class="bm-viewer__title"><span class="tm-truncate" id="vw-name"></span><span class="tm-meta tm-num" id="vw-pos"></span></span>
       <button class="tm-btn tm-btn--ghost tm-btn--icon" type="button" data-v="info" aria-label="Details" aria-pressed="false" data-tm-tip="Details (i)">${icon("info")}</button>
+      <button class="tm-btn tm-btn--ghost" type="button" data-v="share">Share</button>
       <a class="tm-btn tm-btn--ghost tm-btn--icon" id="vw-dl" aria-label="Download" data-tm-tip="Download">${icon("download")}</a>
       <button class="tm-btn tm-btn--ghost tm-btn--icon" type="button" data-v="close" aria-label="Close" data-tm-tip="Close (Esc)">${icon("x")}</button></div>
     <div class="bm-viewer__main">
@@ -3490,6 +3589,14 @@ function viewer(ringId, files, start, more) {
     if (!b) return;
     ({
       prev: () => go(-1), next: () => go(1), close: () => d.close(), info: toggleInfo,
+      share: () => {
+        const f = files[i];
+        if (f.ring_file_id == null) {
+          toast({ tone: "danger", title: "Upload this file to the Ring first." });
+          return;
+        }
+        shareItem(ringId, f.ring_path, f.ring_file_id);
+      },
       folder: () => { const to = showHref(ringId, files[i]); d.close(); location.hash = to; },
     })[b.dataset.v]();
   });

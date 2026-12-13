@@ -33,3 +33,5 @@ mod tests {
         assert_eq!(format!("/api/v{PROTOCOL_VERSION}"), "/api/v1");
     }
 }
+
+pub mod shares;

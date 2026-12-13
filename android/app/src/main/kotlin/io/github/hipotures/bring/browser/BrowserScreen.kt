@@ -124,6 +124,7 @@ fun BrowserScreen(
     watchedFolders: List<String> = emptyList(),
     /** Quick-add a watched folder from the root breadcrumbs bar. */
     onAddFolder: (() -> Unit)? = null,
+    onShareFolder: (() -> Unit)? = null,
     /** A tag on (true) or off some files; the callback runs when it is done. */
     onTagFiles: (files: List<Entry>, tag: String, add: Boolean, done: () -> Unit) -> Unit = { _, _, _, _ -> },
     /** Tag a Ring folder (it and everything below, also later). */
@@ -298,6 +299,7 @@ fun BrowserScreen(
             } else {
                 Breadcrumbs(
                     dir, onDir, rootLabel = ringName, onAddFolder = onAddFolder,
+                    onShareFolder = onShareFolder,
                     onFolderTags = if (showTags) ({ folderTagging = true }) else null,
                 )
             }
@@ -582,6 +584,7 @@ private fun Breadcrumbs(
     rootLabel: String = "Ring",
     onAddFolder: (() -> Unit)? = null,
     onFolderTags: (() -> Unit)? = null,
+    onShareFolder: (() -> Unit)? = null,
 ) {
     val c = Tm.colors
     Row(
@@ -608,6 +611,9 @@ private fun Breadcrumbs(
         }
         if (dir.isEmpty() && onAddFolder != null) {
             ActionIcon(NewFolderGlyph, "Watch folder", onAddFolder)
+        }
+        if (dir.isNotEmpty() && onShareFolder != null) {
+            SharpButton("Share", onClick = onShareFolder)
         }
         if (dir.isNotEmpty() && onFolderTags != null) {
             ActionIcon(TagGlyph, "Folder tags", onFolderTags)

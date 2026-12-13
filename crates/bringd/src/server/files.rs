@@ -96,7 +96,7 @@ pub async fn content(
     authorize(&state, &headers, q.st, id).await?;
     let (row, fs_path) = live_file_on_disk(&state, id).await?;
 
-    let mut file = match tokio::fs::File::open(&fs_path).await {
+    let file = match tokio::fs::File::open(&fs_path).await {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(ApiError::not_found("file is gone from the Ring"));
@@ -120,9 +120,68 @@ pub async fn content(
         ));
     }
 
+    stream_file(file, row, &headers, false).await
+}
+
+pub(super) async fn shared_content(
+    row: FileRow,
+    path: std::path::PathBuf,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let file = tokio::task::spawn_blocking(move || {
+        use rustix::fs::{CWD, Mode, OFlags, openat};
+        use std::path::Component;
+
+        let mut parts = path.components().peekable();
+        if parts.next() != Some(Component::RootDir) {
+            return Err(rustix::io::Errno::ACCESS);
+        }
+        let mut directory = openat(CWD, "/", OFlags::PATH | OFlags::DIRECTORY, Mode::empty())?;
+        while let Some(Component::Normal(name)) = parts.next() {
+            if parts.peek().is_none() {
+                let file = openat(
+                    &directory,
+                    name,
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )?;
+                return Ok(std::fs::File::from(file));
+            }
+            directory = openat(
+                &directory,
+                name,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+        }
+        Err(rustix::io::Errno::ACCESS)
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(|_| ApiError::not_found("file is unavailable"))?;
+    let metadata = file.metadata().map_err(ApiError::internal)?;
+    if !metadata.is_file() || DiskStat::of(&metadata) != row.stat() {
+        return Err(ApiError::not_found("file is unavailable"));
+    }
+    stream_file(tokio::fs::File::from_std(file), row, headers, true).await
+}
+
+async fn stream_file(
+    mut file: tokio::fs::File,
+    row: FileRow,
+    headers: &HeaderMap,
+    shared: bool,
+) -> Result<Response, ApiError> {
     let size = row.size;
     let etag = row.blake3.map(|h| format!("\"{h}\""));
     let mime = row.mime.as_deref().unwrap_or("application/octet-stream");
+    let inline = !shared
+        || matches!(
+            mime,
+            "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif"
+        )
+        || mime.starts_with("video/")
+        || mime.starts_with("audio/");
 
     if let (Some(etag), Some(inm)) = (&etag, headers.get(header::IF_NONE_MATCH))
         && none_match(inm, etag)
@@ -143,7 +202,18 @@ pub async fn content(
 
     let mut resp = Response::builder()
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "private");
+        .header(
+            header::CACHE_CONTROL,
+            if shared { "no-store" } else { "private" },
+        );
+    if shared {
+        resp = resp
+            .header("x-content-type-options", "nosniff")
+            .header("content-security-policy", "sandbox");
+        if !inline {
+            resp = resp.header(header::CONTENT_DISPOSITION, "attachment");
+        }
+    }
     if let Some(e) = &etag {
         resp = resp.header(header::ETAG, e);
     }
@@ -172,7 +242,14 @@ pub async fn content(
         .map_err(ApiError::internal)?;
     let body = Body::from_stream(ReaderStream::new(file.take(len)));
     resp.status(status)
-        .header(header::CONTENT_TYPE, mime)
+        .header(
+            header::CONTENT_TYPE,
+            if inline {
+                mime
+            } else {
+                "application/octet-stream"
+            },
+        )
         .header(header::CONTENT_LENGTH, len)
         .body(body)
         .map_err(ApiError::internal)

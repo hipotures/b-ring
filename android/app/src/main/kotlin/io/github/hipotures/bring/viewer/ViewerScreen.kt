@@ -342,6 +342,8 @@ private fun InfoBar(
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var tagging by remember { mutableStateOf(false) }
+    var sharing by remember(e.id) { mutableStateOf(false) }
+    if (sharing) io.github.hipotures.bring.share.ShareDialog(e.ringId, e.ringPath, e.remoteFileId) { sharing = false }
     var askTrash by remember { mutableStateOf(false) }
     if (askTrash) {
         ConfirmDialog(
@@ -449,6 +451,7 @@ private fun InfoBar(
                     val fileId = e.remoteFileId
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TmDimens.space2)) {
                         val wide = Modifier.weight(1f)
+                        if (fileId != null && !e.trashed) SharpButton("Share", onClick = { sharing = true }, modifier = wide)
                         if (fileId != null && showTags) SharpButton("Tag…", onClick = { tagging = true }, modifier = wide)
                         if (fileId != null && showTrash) {
                             if (e.trashed) {

@@ -854,7 +854,14 @@ async fn ring_api(
             .ring_jobs_api(r.ring_id, method.as_str().to_owned(), path, Some(body))?)
     })
     .await?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], text).into_response())
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        text,
+    )
+        .into_response())
 }
 
 /// Where a Ring is and how it is: does it answer, its bringd version (older

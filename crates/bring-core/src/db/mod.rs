@@ -29,6 +29,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0012_schema_ignored.sql"),
     include_str!("ring/0013_file_notes.sql"),
     include_str!("ring/0014_file_meta.sql"),
+    include_str!("ring/0015_shares.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -191,6 +192,7 @@ mod tests {
                 "meta_schema_fields",
                 "meta_schema_sigs",
                 "meta_schemas",
+                "shares",
                 "source_names",
                 "sqlite_sequence",
                 "tag_batch_files",

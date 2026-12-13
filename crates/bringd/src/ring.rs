@@ -33,6 +33,8 @@ pub enum StartError {
     Db(#[from] bring_core::db::DbError),
     #[error(transparent)]
     Tls(#[from] TlsError),
+    #[error("cannot initialize sharing client: {0}")]
+    Sharing(#[from] reqwest::Error),
     #[error(
         "the Ring filesystem at {path} does not support hard links ({source}); \
          uploads need a POSIX filesystem such as ext4, btrfs or xfs"
@@ -58,6 +60,7 @@ pub struct Ring {
     pub tls: TlsIdentity,
     pub pairing: Pairing,
     notifier: Notifier,
+    sharing: server::shares::Sharing,
     wan_url: Option<String>,
     stream_key: [u8; 32],
     libraries: crate::library::Libraries,
@@ -89,6 +92,7 @@ impl Ring {
         }
 
         let tls = TlsIdentity::load_or_create(&config.tls_dir())?;
+        let sharing = server::shares::Sharing::new(tls.cert_sha256)?;
         let db = Db::open(&config.db_path())?;
         let ring_id = store::ring_id_hex(&db.lock())?;
         let stream_key: [u8; 32] = bring_core::db::ring_meta_blob(&db.lock(), "stream_key")?;
@@ -166,6 +170,7 @@ impl Ring {
             uploads,
             tls,
             pairing,
+            sharing,
             notifier: if config.notifications {
                 Notifier::spawn()
             } else {
@@ -192,7 +197,12 @@ impl Ring {
             notifier: self.notifier.clone(),
             libraries: self.libraries.clone(),
             zoom: self.zoom.clone(),
+            sharing: self.sharing.clone(),
         })
+    }
+
+    pub fn run_sharing(&self, address: std::net::SocketAddr) -> impl Future<Output = ()> + use<> {
+        self.sharing.clone().run(self.db.clone(), address)
     }
 
     /// Context for the `bring` control socket.

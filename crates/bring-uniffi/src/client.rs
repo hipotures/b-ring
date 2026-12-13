@@ -238,3 +238,14 @@ pub async fn send(req: RequestBuilder) -> Result<Response, MoonError> {
 pub async fn json<T: DeserializeOwned>(req: RequestBuilder) -> Result<T, MoonError> {
     Ok(send(req).await?.json().await?)
 }
+
+pub(crate) fn pinned_streaming(pin: [u8; 32]) -> Result<Client, MoonError> {
+    let tls = with_verifier(Arc::new(PinnedVerifier::new(pin)))?;
+    Ok(Client::builder()
+        .use_preconfigured_tls(tls)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()?)
+}

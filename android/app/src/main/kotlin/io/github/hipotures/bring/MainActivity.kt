@@ -108,6 +108,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
     var dir by rememberSaveable { mutableStateOf("") }
     // The Ring's Trash instead of a folder.
     var inTrash by rememberSaveable { mutableStateOf(false) }
+    var sharingFolder by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf<io.github.hipotures.bring.browser.SelectionActions?>(null) }
     // Real and Demo data are different trees: a folder open in one means nothing in the other.
     val demo by LocalContext.current.bring.prefs.demoMode.collectAsStateWithLifecycle()
@@ -265,6 +266,7 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                             if (storage) pickingFolder = true else screen = Screen.SETTINGS
                         },
                         onTagFiles = vm::tagFiles,
+                        onShareFolder = if (demo) null else ({ sharingFolder = dir }),
                         onTagFolder = vm::tagFolder,
                         onTagItems = vm::tagItems,
                         itemsTags = vm::itemsTags,
@@ -281,6 +283,9 @@ private fun Paired(p: AppViewModel.Pairing.Paired, vm: AppViewModel, openActivit
                         trashedFolders = vm::trashedFolders,
                         onActions = { selection = it },
                     )
+                    sharingFolder?.let { folder ->
+                        io.github.hipotures.bring.share.ShareDialog(active.ringId, folder) { sharingFolder = null }
+                    }
                     if (pickingFolder) {
                         FolderPicker(
                             watched = folders.map { it.localDir }.toSet(),

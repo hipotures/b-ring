@@ -1,0 +1,12 @@
+schema: 3
+service: b-ring-share
+resources:
+  cores: 1
+  memory: 64M
+  swap: 0M
+  rootfs: 128M
+deployment:
+  hostname: b-ring-share
+  instances: 1
+  placement: single
+  state_model: stateless
