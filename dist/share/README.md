@@ -18,6 +18,14 @@ for `/s/*` on this resource. Recipients use the URL created by B-Ring,
 which starts with `https://share.armum.eu/s/`. Treat these URLs as credentials
 and keep them out of Pangolin request logs.
 
+HomeStack also manages one native Pangolin Shareable Link for the gateway's
+public HTTPS resource. In deployment settings, **Pangolin Shareable Link →
+Reconcile** creates or preserves it, and **Replace** issues a new URL. The
+native URL is a gateway-wide Pangolin credential. It grants no file access
+without a B-Ring share token. Recipients need only their B-Ring URL. Enable
+the Shareable Links permissions on the HomeStack Integration API key before
+deploying.
+
 Leave TCP port 8081 on the private network, reachable directly by the Rings.
 It accepts signed registration and synchronization requests. Do not attach
 port 8081 to the public Pangolin resource. The gateway must be able to reach

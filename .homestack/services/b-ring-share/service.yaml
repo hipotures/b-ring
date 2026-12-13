@@ -22,3 +22,5 @@ exposure:
     subdomain: share
     bypass_paths:
       - /s/*
+    shareable_link:
+      title: B-Ring Share
