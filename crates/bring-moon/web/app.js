@@ -27,6 +27,7 @@ const PATHS = {
   calendar: "M2 3.5h12v10H2zM2 6.5h12M5 2v3M11 2v3",
   pin: "M8 14.5s-4.5-4.2-4.5-7.5a4.5 4.5 0 0 1 9 0c0 3.3-4.5 7.5-4.5 7.5zM8 8.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3",
   trash: "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4",
+  share: "M5.5 7l5-3M5.5 9l5 3M5.5 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14.5 3a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14.5 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0z",
   refresh: "M13 3v3.5H9.5M12.6 6.5A5 5 0 1 0 13 9",
   edit: "M10.5 2.5l3 3L6 13H3v-3zM9 4l3 3",
   arrowRight: "M3 8h10M9 4l4 4-4 4",
@@ -1517,24 +1518,18 @@ async function showShares(ringId) {
     const rows = current.shares.map((s) => {
       const dead = s.revoked || (s.expires_at != null && s.expires_at * 1000 <= Date.now());
       const status = s.revoked ? "Revoked" : dead ? "Expired" : s.expires_at ? clock(s.expires_at) : "Never expires";
-      return `<li><strong>${esc(s.path)}</strong><p class="tm-meta">${num(s.file_count)} ${s.file_count === 1 ? "file" : "files"} · ${esc(status)}</p>
-        ${dead ? "" : `<button type="button" class="tm-btn tm-btn--outline" data-copy="${s.id}">Copy link</button>
+      return `<li class="bm-stack"><div><strong>${esc(s.path)}</strong><p class="tm-meta">${num(s.file_count)} ${s.file_count === 1 ? "file" : "files"} · ${esc(status)}</p></div>
+        ${dead ? "" : `<div class="bm-actions"><button type="button" class="tm-btn tm-btn--outline" data-copy="${s.id}">Copy link</button>
         <a class="tm-btn tm-btn--outline" target="_blank" rel="noopener noreferrer" href="${esc(s.url)}">Open</a>
-        <button type="button" class="tm-btn tm-btn--outline" data-revoke="${s.id}">Revoke</button>`}</li>`;
+        <button type="button" class="tm-btn tm-btn--outline" data-revoke="${s.id}">Revoke</button></div>`}</li>`;
     }).join("");
     const d = dialog(`<form method="dialog"><div class="tm-dialog__head"><h2 class="tm-dialog__title">Shared</h2></div>
       <div class="tm-dialog__body bm-stack">
         <p class="tm-meta">${!current.public_url ? "Sharing is not configured" : current.online ? "Share service connected" : "Share service unavailable"}</p>
-        <ul class="tm-list">${rows || "<li>No share links yet.</li>"}</ul>
-        <details ${current.public_url ? "" : "open"}><summary>Sharing settings</summary>
-          <label class="tm-field"><span class="tm-label">Public address</span><input type="url" class="tm-input" name="public" value="${esc(current.public_url || "")}"></label>
-          <label class="tm-field"><span class="tm-label">Private registration address</span><input type="url" class="tm-input" name="private" value="${esc(current.private_url || "")}"></label>
-          <label class="tm-field"><span class="tm-label">Registration key</span><input type="password" class="tm-input" name="key" autocomplete="off"></label>
-          <button type="button" class="tm-btn tm-btn--primary" data-save-share>Save settings</button>
-        </details>
+        <ul class="tm-list bm-stack">${rows || "<li>No share links yet.</li>"}</ul>
       </div><div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" formnovalidate>Close</button></div></form>`, { wide: true });
     d.addEventListener("click", async (e) => {
-      const button = e.target.closest("[data-copy], [data-revoke], [data-save-share]");
+      const button = e.target.closest("[data-copy], [data-revoke]");
       if (!button) return;
       if (button.dataset.copy) {
         const item = current.shares.find((s) => s.id === Number(button.dataset.copy));
@@ -1543,14 +1538,7 @@ async function showShares(ringId) {
       }
       button.disabled = true;
       try {
-        if (button.dataset.revoke) {
-          await shareApi(ringId, "DELETE", `/${Number(button.dataset.revoke)}`);
-        } else {
-          const value = (name) => d.querySelector(`input[name="${name}"]`).value.trim();
-          await shareApi(ringId, "PUT", "/config", {
-            public_url: value("public"), private_url: value("private"), key: value("key"),
-          });
-        }
+        await shareApi(ringId, "DELETE", `/${Number(button.dataset.revoke)}`);
         d.close();
         showShares(ringId);
       } catch (e) {
@@ -2335,7 +2323,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${mapHref(ringId)}" aria-label="Map of ${esc(r.name)}" data-tm-tip="Map">${icon("pin")}</a>
         ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--icon bm-iconcount" href="${trashHref(ringId)}" id="fv-trash" aria-label="Trash of ${esc(r.name)}" data-tm-tip="Trash">${icon("trash")}<span class="tm-badge tm-badge--count" id="fv-trash-n" hidden></span></a>` : ""}
         ${parts.length ? '<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="share-folder">Share folder</button>' : ""}
-        <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="shares">Shared</button>
+        <button class="tm-btn tm-btn--outline tm-btn--icon" type="button" data-act="shares" aria-label="Shared" data-tm-tip="Shared">${icon("share")}</button>
         ${parts.length && r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>

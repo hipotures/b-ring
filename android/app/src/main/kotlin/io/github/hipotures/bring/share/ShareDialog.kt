@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
-import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.hipotures.bring.bring
 import kotlinx.coroutines.Dispatchers
@@ -39,9 +37,6 @@ fun ShareDialog(ringId: String, path: String? = null, fileId: Long? = null, onDi
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var current by remember(ringId) { mutableStateOf<JSONObject?>(null) }
-    var publicUrl by remember(ringId) { mutableStateOf("") }
-    var privateUrl by remember(ringId) { mutableStateOf("") }
-    var key by remember(ringId) { mutableStateOf("") }
     var expiry by remember { mutableStateOf<Long?>(604800L) }
     var readyUrl by remember { mutableStateOf<String?>(null) }
     var readyOnline by remember { mutableStateOf(true) }
@@ -54,10 +49,7 @@ fun ShareDialog(ringId: String, path: String? = null, fileId: Long? = null, onDi
         }
 
     suspend fun reload() {
-        val data = JSONObject(request("GET"))
-        current = data
-        publicUrl = if (data.isNull("public_url")) "" else data.getString("public_url")
-        privateUrl = if (data.isNull("private_url")) "" else data.getString("private_url")
+        current = JSONObject(request("GET"))
     }
 
     fun run(action: suspend () -> Unit) {
@@ -96,19 +88,9 @@ fun ShareDialog(ringId: String, path: String? = null, fileId: Long? = null, onDi
                 if (current != null && manage) {
                     if (configured) {
                         Text(if (current?.optBoolean("online") == true) "Share service connected" else "Share service unavailable")
+                    } else {
+                        Text("Sharing is not configured.")
                     }
-                    OutlinedTextField(publicUrl, { publicUrl = it }, label = { Text("Public address") }, singleLine = true)
-                    OutlinedTextField(privateUrl, { privateUrl = it }, label = { Text("Private registration address") }, singleLine = true)
-                    OutlinedTextField(key, { key = it }, label = { Text("Registration key") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation())
-                    TextButton(enabled = !busy && key.isNotBlank(), onClick = {
-                        run {
-                            request("PUT", "/config", JSONObject()
-                                .put("public_url", publicUrl.trim()).put("private_url", privateUrl.trim()).put("key", key.trim()))
-                            key = ""
-                            reload()
-                        }
-                    }) { Text("Save settings") }
                     val entries = current?.optJSONArray("shares")
                     for (i in 0 until (entries?.length() ?: 0)) {
                         val item = entries!!.getJSONObject(i)
