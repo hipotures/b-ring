@@ -309,6 +309,48 @@ async fn share_checks_scope_and_revocation_and_streams_ranges() {
     assert!(index.contains("one.txt"));
     assert!(!index.contains("secret.txt"));
 
+    // Static assets (The Mechanics + share app) and read-only JSON APIs.
+    let css = guest
+        .get(format!("http://{public}/assets/vendor/the-mechanics/the-mechanics.css"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(css.status(), StatusCode::OK);
+    let root_view: Value = guest
+        .get(format!("{folder}/api/view"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(root_view["name"], "Photos");
+    assert_eq!(root_view["folder_stats"][0]["name"], "Day");
+    assert_eq!(root_view["folder_stats"][0]["files"], 1);
+    let day_view: Value = guest
+        .get(format!("{folder}/api/view?dir=Day&sort=name&desc=false"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(day_view["files"][0]["name"], "one.txt");
+    assert_eq!(day_view["files"][0]["rel_dir"], "Day");
+    assert!(day_view["files"][0]["mtime"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(
+        guest.get(format!("{folder}/api/calendar")).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        guest.get(format!("{folder}/api/points")).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+
     let id = |path: &str| {
         ring.db
             .lock()
@@ -319,6 +361,19 @@ async fn share_checks_scope_and_revocation_and_streams_ranges() {
     };
     let allowed = id("Photos/Day/one.txt");
     let outside = id("Photos-other/secret.txt");
+    let by_id: Vec<Value> = guest
+        .get(format!("{folder}/api/files/by-id?ids={allowed},{outside}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0]["id"], allowed);
+    assert_eq!(by_id[0]["rel_dir"], "Day");
     let download = format!("{folder}/file/{allowed}/download");
     let response = guest
         .get(&download)

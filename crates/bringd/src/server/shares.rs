@@ -11,7 +11,7 @@ use axum::{Extension, Json};
 use bring_core::RelPath;
 use bring_core::db::DbError;
 use bring_core::shares::{
-    self, Announcement, GatewaySettings, ShareCatalog, ShareRoute, SharedFile, View,
+    self, Announcement, GatewaySettings, ShareCatalog, ShareRoute, SharedFile, SharedFolder, View,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -436,13 +436,38 @@ fn count_files(c: &Connection, path: &str, file_id: Option<i64>) -> rusqlite::Re
     }
 }
 
-fn shared_file(row: FileRow) -> SharedFile {
+fn shared_file(row: FileRow, share_root: &str, single_file: bool) -> SharedFile {
+    let rel_dir = if single_file {
+        String::new()
+    } else {
+        row.path
+            .as_str()
+            .strip_prefix(share_root)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rel| rel.rsplit_once('/').map(|(d, _)| d.to_owned()))
+            .unwrap_or_default()
+    };
     SharedFile {
         id: row.id,
         name: row.path.file_name().to_owned(),
+        rel_dir,
         mime: row.mime,
         size: row.size,
+        mtime: row.mtime_ns.div_euclid(1_000_000_000),
         thumbnail: row.thumb.is_some(),
+    }
+}
+
+fn kind_sql(kind: Option<&str>) -> Option<&'static str> {
+    match kind {
+        Some("image") => Some("f.mime LIKE 'image/%'"),
+        Some("video") => Some("f.mime LIKE 'video/%'"),
+        Some("audio") => Some("f.mime LIKE 'audio/%'"),
+        Some("pdf") => Some("f.mime = 'application/pdf'"),
+        Some("other") => Some(
+            "(f.mime IS NULL OR (f.mime NOT LIKE 'image/%' AND f.mime NOT LIKE 'video/%' AND f.mime NOT LIKE 'audio/%' AND f.mime <> 'application/pdf'))",
+        ),
+        _ => None,
     }
 }
 
@@ -452,6 +477,14 @@ pub struct FolderQuery {
     dir: String,
     #[serde(default)]
     page: u32,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    desc: Option<bool>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 pub async fn view(
@@ -477,12 +510,14 @@ pub async fn view(
                         name,
                         folder: false,
                         folders: Vec::new(),
-                        files: vec![shared_file(row)],
+                        folder_stats: Vec::new(),
+                        files: vec![shared_file(row, &path, true)],
+                        total_files: 1,
                         has_more: false,
                     });
                 }
                 let full = if query.dir.is_empty() {
-                    path
+                    path.clone()
                 } else {
                     let child = RelPath::new(&query.dir)
                         .map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -490,51 +525,339 @@ pub async fn view(
                 };
                 let prefix = format!("{full}/");
                 let end = format!("{full}0");
-                let sql = format!(
-                    "WITH entries AS (
-            SELECT id, substr(f.path, length(?1)+1) AS rel FROM files f
-            WHERE f.path>=?1 AND f.path<?2 AND {VISIBLE}
-        ), items AS (
-            SELECT id, rel AS name FROM entries WHERE instr(rel,'/')=0
-            UNION ALL
-            SELECT DISTINCT NULL, substr(rel,1,instr(rel,'/')-1) FROM entries WHERE instr(rel,'/')>0
-        )
-        SELECT id,name FROM items ORDER BY id IS NOT NULL, name LIMIT ?3 OFFSET ?4"
-                );
-                let mut stmt = c.prepare(&sql).map_err(DbError::from)?;
-                let entries = stmt
-                    .query_map(
-                        params![prefix, end, SIZE + 1, i64::from(query.page) * SIZE],
-                        |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)),
+                let search = query
+                    .q
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let kind_filter = kind_sql(query.kind.as_deref());
+                let searching = search.is_some() || kind_filter.is_some();
+
+                // Verify the requested subfolder exists inside the share.
+                if !query.dir.is_empty() {
+                    let exists: bool = c
+                        .query_row(
+                            &format!(
+                                "SELECT EXISTS(SELECT 1 FROM files f WHERE f.path>=?1 AND f.path<?2 AND {VISIBLE})"
+                            ),
+                            params![prefix, end],
+                            |r| r.get(0),
+                        )
+                        .map_err(DbError::from)?;
+                    if !exists {
+                        return Err(missing());
+                    }
+                }
+
+                // Subfolders of `full` (only when not searching/filtering by kind, on page 0).
+                let mut folders = Vec::new();
+                let mut folder_stats = Vec::new();
+                if !searching && query.page == 0 {
+                    let mut stmt = c
+                        .prepare(&format!(
+                            "SELECT substr(rel, 1, instr(rel, '/') - 1) AS sub, COUNT(*), COALESCE(SUM(size), 0)
+                             FROM (SELECT substr(f.path, length(?1)+1) AS rel, f.size FROM files f
+                                   WHERE f.path>=?1 AND f.path<?2 AND {VISIBLE})
+                             WHERE instr(rel, '/') > 0
+                             GROUP BY sub
+                             ORDER BY sub COLLATE NOCASE ASC"
+                        ))
+                        .map_err(DbError::from)?;
+                    let rows = stmt
+                        .query_map(params![prefix, end], |r| {
+                            Ok(SharedFolder {
+                                name: r.get(0)?,
+                                files: r.get::<_, i64>(1)? as u64,
+                                bytes: r.get::<_, i64>(2)? as u64,
+                            })
+                        })
+                        .map_err(DbError::from)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(DbError::from)?;
+                    for sf in rows {
+                        folders.push(sf.name.clone());
+                        folder_stats.push(sf);
+                    }
+                }
+
+                // Files in `full` (or in the subtree when searching/filtering).
+                let sort_key = query.sort.as_deref().unwrap_or("date");
+                let desc = query.desc.unwrap_or(sort_key != "name");
+                let order = match (sort_key, desc) {
+                    ("name", true) => "rel COLLATE NOCASE DESC, f.id DESC",
+                    ("name", false) => "rel COLLATE NOCASE ASC, f.id ASC",
+                    ("size", true) => "f.size DESC, f.id DESC",
+                    ("size", false) => "f.size ASC, f.id ASC",
+                    (_, false) => "f.mtime_ns ASC, f.id ASC",
+                    (_, true) => "f.mtime_ns DESC, f.id DESC",
+                };
+                let mut conds = vec![
+                    "f.path >= ?1".to_owned(),
+                    "f.path < ?2".to_owned(),
+                    VISIBLE.to_owned(),
+                ];
+                if !searching {
+                    conds.push("instr(substr(f.path, length(?1)+1), '/') = 0".to_owned());
+                }
+                if let Some(kf) = kind_filter {
+                    conds.push(kf.to_owned());
+                }
+                if search.is_some() {
+                    conds.push("instr(lower(substr(f.path, length(?1)+1)), lower(?3)) > 0".to_owned());
+                }
+                let where_sql = conds.join(" AND ");
+                let total_files: i64 = if let Some(q_str) = search {
+                    c.query_row(
+                        &format!("SELECT COUNT(*) FROM files f WHERE {where_sql}"),
+                        params![prefix, end, q_str],
+                        |r| r.get(0),
                     )
                     .map_err(DbError::from)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(DbError::from)?;
-                if entries.is_empty() && !query.dir.is_empty() {
-                    return Err(missing());
-                }
-                let has_more = entries.len() as i64 > SIZE;
-                let mut folders = Vec::new();
+                } else {
+                    c.query_row(
+                        &format!("SELECT COUNT(*) FROM files f WHERE {where_sql}"),
+                        params![prefix, end],
+                        |r| r.get(0),
+                    )
+                    .map_err(DbError::from)?
+                };
+
+                let ids_sql = if search.is_some() {
+                    format!(
+                        "SELECT f.id, substr(f.path, length(?1)+1) AS rel FROM files f
+                         WHERE {where_sql}
+                         ORDER BY {order}
+                         LIMIT ?4 OFFSET ?5"
+                    )
+                } else {
+                    format!(
+                        "SELECT f.id, substr(f.path, length(?1)+1) AS rel FROM files f
+                         WHERE {where_sql}
+                         ORDER BY {order}
+                         LIMIT ?3 OFFSET ?4"
+                    )
+                };
+                let mut stmt = c.prepare(&ids_sql).map_err(DbError::from)?;
+                let offset = i64::from(query.page) * SIZE;
+                let file_ids: Vec<i64> = if let Some(q_str) = search {
+                    stmt.query_map(params![prefix, end, q_str, SIZE + 1, offset], |r| r.get(0))
+                        .map_err(DbError::from)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(DbError::from)?
+                } else {
+                    stmt.query_map(params![prefix, end, SIZE + 1, offset], |r| r.get(0))
+                        .map_err(DbError::from)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(DbError::from)?
+                };
+                let has_more = file_ids.len() as i64 > SIZE;
                 let mut files = Vec::new();
-                for (id, name) in entries.into_iter().take(SIZE as usize) {
-                    if let Some(id) = id {
-                        if let Some(row) = store::file_by_id(c, id)? {
-                            files.push(shared_file(row));
-                        }
-                    } else {
-                        folders.push(name);
+                for id in file_ids.into_iter().take(SIZE as usize) {
+                    if let Some(row) = store::file_by_id(c, id)? {
+                        files.push(shared_file(row, &path, false));
                     }
                 }
                 Ok(View {
                     name,
                     folder: true,
                     folders,
+                    folder_stats,
                     files,
+                    total_files: total_files as u64,
                     has_more,
                 })
             })
             .await?,
     ))
+}
+
+async fn share_scope(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, Option<i64>, crate::meta::Scope), ApiError> {
+    let token = auth::bearer(headers).ok_or_else(missing)?;
+    state
+        .db
+        .call(move |c| {
+            let (path, file) = active(c, &token)?;
+            let scope = match file {
+                Some(id) => crate::meta::Scope::File(id),
+                None => crate::meta::Scope::Prefix(format!("{path}/"), format!("{path}0")),
+            };
+            Ok((path, file, scope))
+        })
+        .await
+}
+
+pub async fn calendar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<crate::meta::Calendar>, ApiError> {
+    let (_, _, scope) = share_scope(&state, &headers).await?;
+    let meta = state.meta.clone();
+    let cal = tokio::task::spawn_blocking(move || meta.calendar_in(&scope))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(cal))
+}
+
+#[derive(Deserialize)]
+pub struct DayQuery {
+    date: String,
+    #[serde(default)]
+    kind: Option<crate::meta::Kind>,
+    #[serde(default)]
+    offset: i64,
+    #[serde(default = "default_day_limit")]
+    limit: i64,
+}
+
+fn default_day_limit() -> i64 {
+    240
+}
+
+pub async fn day(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DayQuery>,
+) -> Result<Json<Vec<SharedFile>>, ApiError> {
+    if q.date.len() != 10
+        || !q
+            .date
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+    {
+        return Err(ApiError::bad_request("expected YYYY-MM-DD"));
+    }
+    let (path, file, scope) = share_scope(&state, &headers).await?;
+    let meta = state.meta.clone();
+    let limit = q.limit.clamp(1, 500);
+    let offset = q.offset.max(0);
+    let date = q.date;
+    let kind = q.kind;
+    let ids = tokio::task::spawn_blocking(move || meta.taken_on_in(&date, kind, offset, limit, &scope))
+        .await
+        .map_err(ApiError::internal)??;
+    let single = file.is_some();
+    let files = state
+        .db
+        .call(move |c| -> Result<_, DbError> {
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(row) = store::file_by_id(c, id)? {
+                    out.push(shared_file(row, &path, single));
+                }
+            }
+            Ok(out)
+        })
+        .await?;
+    Ok(Json(files))
+}
+
+pub async fn points(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<crate::meta::Points>, ApiError> {
+    let (_, _, scope) = share_scope(&state, &headers).await?;
+    let meta = state.meta.clone();
+    let pts = tokio::task::spawn_blocking(move || meta.points_in(&scope))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(pts))
+}
+
+#[derive(Deserialize)]
+pub struct ByIdQuery {
+    ids: String,
+}
+
+pub async fn files_by_id(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ByIdQuery>,
+) -> Result<Json<Vec<SharedFile>>, ApiError> {
+    let token = auth::bearer(&headers).ok_or_else(missing)?;
+    let ids = q
+        .ids
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim().parse::<i64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ApiError::bad_request("invalid ids"))?;
+    if ids.len() > 500 {
+        return Err(ApiError::bad_request("at most 500 ids"));
+    }
+    let files = state
+        .db
+        .call(move |c| -> Result<_, ApiError> {
+            let (path, file) = active(c, &token)?;
+            let single = file.is_some();
+            let mut out = Vec::new();
+            for id in ids {
+                let Some(row) = visible_file(c, id)? else {
+                    continue;
+                };
+                let allowed = match file {
+                    Some(fid) => fid == id && row.path.as_str() == path,
+                    None => row
+                        .path
+                        .as_str()
+                        .strip_prefix(&path)
+                        .is_some_and(|p| p.starts_with('/')),
+                };
+                if allowed {
+                    out.push(shared_file(row, &path, single));
+                }
+            }
+            Ok(out)
+        })
+        .await?;
+    Ok(Json(files))
+}
+
+pub async fn preview(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let row = scoped_file(&state, id, &headers).await?;
+    let root = state.root.clone();
+    let copy = row.clone();
+    let disk = state
+        .db
+        .call(move |c| crate::library::disk_path(c, &root, &copy))
+        .await?
+        .ok_or_else(missing)?;
+    let key = crate::thumbs::preview_key(id, &row.stat());
+    let thumbs = state.thumbs.clone();
+    let mime = row.mime.clone();
+    let path = tokio::task::spawn_blocking(move || thumbs.preview(&disk, mime.as_deref(), &key))
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(missing)?;
+    let bytes = tokio::fs::read(&path).await.map_err(|_| missing())?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+pub async fn file_meta(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Json<crate::meta::FileMeta>, ApiError> {
+    let _row = scoped_file(&state, id, &headers).await?;
+    let (meta, root) = (state.meta.clone(), state.root.clone());
+    let found = tokio::task::spawn_blocking(move || meta.file(&root, id))
+        .await
+        .map_err(ApiError::internal)??;
+    found.map(Json).ok_or_else(missing)
 }
 
 async fn scoped_file(state: &AppState, id: i64, headers: &HeaderMap) -> Result<FileRow, ApiError> {

@@ -40,16 +40,31 @@ pub struct View {
     pub name: String,
     pub folder: bool,
     pub folders: Vec<String>,
+    #[serde(default)]
+    pub folder_stats: Vec<SharedFolder>,
     pub files: Vec<SharedFile>,
+    #[serde(default)]
+    pub total_files: u64,
     pub has_more: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SharedFolder {
+    pub name: String,
+    pub files: u64,
+    pub bytes: u64,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct SharedFile {
     pub id: i64,
     pub name: String,
+    #[serde(default)]
+    pub rel_dir: String,
     pub mime: Option<String>,
     pub size: u64,
+    #[serde(default)]
+    pub mtime: i64,
     pub thumbnail: bool,
 }
 

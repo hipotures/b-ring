@@ -59,8 +59,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/health", get(health::health))
         .route("/api/v1/share/catalog", get(shares::catalog))
         .route("/api/v1/share/view", get(shares::view))
+        .route("/api/v1/share/calendar", get(shares::calendar))
+        .route("/api/v1/share/day", get(shares::day))
+        .route("/api/v1/share/points", get(shares::points))
+        .route("/api/v1/share/files/by-id", get(shares::files_by_id))
         .route("/api/v1/share/files/{id}", get(shares::content))
         .route("/api/v1/share/files/{id}/thumbnail", get(shares::thumbnail))
+        .route("/api/v1/share/files/{id}/preview", get(shares::preview))
+        .route("/api/v1/share/files/{id}/meta", get(shares::file_meta))
         // Bearer *or* signed `?st=` token; checked in the handler.
         .route("/api/v1/files/{id}/content", get(files::content))
         // Authenticated by SPAKE2 + SAS, not by a device token.

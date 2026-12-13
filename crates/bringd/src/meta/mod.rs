@@ -60,6 +60,32 @@ fn kind_slot(k: Kind) -> usize {
     }
 }
 
+/// Optional restriction for calendar / map queries (used for read-only shares).
+#[derive(Debug, Clone)]
+pub enum Scope {
+    All,
+    File(i64),
+    Prefix(String, String),
+}
+
+impl Scope {
+    fn sql(&self) -> (String, Option<SqlValue>, Option<SqlValue>) {
+        self.sql_offset(1)
+    }
+
+    fn sql_offset(&self, start: usize) -> (String, Option<SqlValue>, Option<SqlValue>) {
+        match self {
+            Scope::All => (String::new(), None, None),
+            Scope::File(id) => (format!("AND f.id = ?{start}"), Some(SqlValue::Integer(*id)), None),
+            Scope::Prefix(lo, hi) => (
+                format!("AND f.path >= ?{start} AND f.path < ?{}", start + 1),
+                Some(SqlValue::Text(lo.clone())),
+                Some(SqlValue::Text(hi.clone())),
+            ),
+        }
+    }
+}
+
 impl Kind {
     pub const ALL: [Kind; 3] = [Kind::Image, Kind::Video, Kind::Audio];
 
@@ -1005,56 +1031,99 @@ impl MetaJob {
 
     /// Live files with a capture date per day ("YYYY-MM-DD"), and how many
     /// have none. Files in the Trash or hidden are left out.
-    fn calendar(&self) -> Result<(Vec<(String, u64)>, u64), DbError> {
+    fn calendar_in(&self, scope: &Scope) -> Result<(Vec<(String, u64)>, u64), DbError> {
         let c = self.conn();
+        let (clause, p1, p2) = scope.sql();
         let mut stmt = c.prepare(&format!(
             "SELECT substr(i.taken_at, 1, 10) AS d, count(*) FROM m.items i
              JOIN files f ON f.id = i.file_id AND f.deleted = 0
-             WHERE i.taken_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' AND {SHOWN}
+             WHERE i.taken_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' AND {SHOWN} {clause}
              GROUP BY d ORDER BY d"
         ))?;
-        let days = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let undated: i64 = c.query_row(
-            &format!(
-                "SELECT count(*) FROM m.items i JOIN files f ON f.id = i.file_id AND f.deleted = 0
-                 WHERE (i.taken_at IS NULL OR i.taken_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*')
-                   AND {SHOWN}"
-            ),
-            [],
-            |r| r.get(0),
-        )?;
+        let days = match (&p1, &p2) {
+            (None, None) => stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+                .collect::<Result<Vec<_>, _>>()?,
+            (Some(a), None) => stmt
+                .query_map([a], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+                .collect::<Result<Vec<_>, _>>()?,
+            (Some(a), Some(b)) => stmt
+                .query_map(params![a, b], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                })?
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => unreachable!(),
+        };
+        let undated_sql = format!(
+            "SELECT count(*) FROM m.items i JOIN files f ON f.id = i.file_id AND f.deleted = 0
+             WHERE (i.taken_at IS NULL OR i.taken_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*')
+               AND {SHOWN} {clause}"
+        );
+        let undated: i64 = match (&p1, &p2) {
+            (None, None) => c.query_row(&undated_sql, [], |r| r.get(0))?,
+            (Some(a), None) => c.query_row(&undated_sql, [a], |r| r.get(0))?,
+            (Some(a), Some(b)) => c.query_row(&undated_sql, params![a, b], |r| r.get(0))?,
+            _ => unreachable!(),
+        };
         Ok((days, undated as u64))
     }
 
     /// Files taken on `day` ("YYYY-MM-DD"), in the order taken.
-    fn taken_on(&self, day: &str, limit: i64) -> Result<Vec<(i64, String)>, DbError> {
+    fn taken_on_in(
+        &self,
+        day: &str,
+        limit: i64,
+        scope: &Scope,
+    ) -> Result<Vec<(i64, String)>, DbError> {
         let c = self.conn();
+        let (clause, p1, p2) = scope.sql_offset(3);
         let mut stmt = c.prepare(&format!(
             "SELECT i.file_id, i.taken_at FROM m.items i
              JOIN files f ON f.id = i.file_id AND f.deleted = 0
-             WHERE i.taken_at >= ?1 AND i.taken_at < ?1 || '~' AND {SHOWN}
+             WHERE i.taken_at >= ?1 AND i.taken_at < ?1 || '~' AND {SHOWN} {clause}
              ORDER BY i.taken_at, i.file_id LIMIT ?2"
         ))?;
-        let rows = stmt.query_map(params![day, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let rows = match (p1, p2) {
+            (None, None) => stmt
+                .query_map(params![day, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+            (Some(a), None) => stmt
+                .query_map(params![day, limit, a], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+            (Some(a), Some(b)) => stmt
+                .query_map(params![day, limit, a, b], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => unreachable!(),
+        };
+        Ok(rows)
     }
 
     /// Live files with a location: (file id, lat, lon, when taken). The
     /// time is the capture time as written (local), counted as if UTC.
-    fn points(&self) -> Result<Vec<FileLocation>, DbError> {
+    fn points_in(&self, scope: &Scope) -> Result<Vec<FileLocation>, DbError> {
         let c = self.conn();
+        let (clause, p1, p2) = scope.sql();
         let mut stmt = c.prepare(&format!(
             "SELECT i.file_id, i.lat, i.lon, CAST(strftime('%s', substr(i.taken_at, 1, 19)) AS INTEGER) FROM m.items i
              JOIN files f ON f.id = i.file_id AND f.deleted = 0
              WHERE i.lat IS NOT NULL AND i.lon IS NOT NULL
-               AND NOT (i.lat = 0 AND i.lon = 0) AND {SHOWN}"
+               AND NOT (i.lat = 0 AND i.lon = 0) AND {SHOWN} {clause}"
         ))?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let rows = match (p1, p2) {
+            (None, None) => stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+            (Some(a), None) => stmt
+                .query_map([a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+            (Some(a), Some(b)) => stmt
+                .query_map(params![a, b], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => unreachable!(),
+        };
+        Ok(rows)
     }
 
     /// Up to `n` files of each schema (Ring file ids), to look at.
@@ -1526,11 +1595,15 @@ impl Meta {
     }
 
     pub fn calendar(&self) -> Result<Calendar, DbError> {
+        self.calendar_in(&Scope::All)
+    }
+
+    pub fn calendar_in(&self, scope: &Scope) -> Result<Calendar, DbError> {
         let mut by_day: std::collections::BTreeMap<String, [u64; 3]> = Default::default();
         let mut cal = Calendar::default();
         for j in &self.jobs {
             let k = kind_slot(j.kind);
-            let (days, undated) = j.calendar()?;
+            let (days, undated) = j.calendar_in(scope)?;
             for (d, n) in days {
                 by_day.entry(d).or_default()[k] += n;
             }
@@ -1552,6 +1625,17 @@ impl Meta {
         offset: i64,
         limit: i64,
     ) -> Result<Vec<i64>, DbError> {
+        self.taken_on_in(day, kind, offset, limit, &Scope::All)
+    }
+
+    pub fn taken_on_in(
+        &self,
+        day: &str,
+        kind: Option<Kind>,
+        offset: i64,
+        limit: i64,
+        scope: &Scope,
+    ) -> Result<Vec<i64>, DbError> {
         let (offset, limit) = (offset.max(0), limit.max(0));
         let mut all = Vec::new();
         for j in self
@@ -1559,7 +1643,7 @@ impl Meta {
             .iter()
             .filter(|j| kind.is_none_or(|k| j.kind == k))
         {
-            all.extend(j.taken_on(day, offset + limit)?);
+            all.extend(j.taken_on_in(day, offset + limit, scope)?);
         }
         all.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
         Ok(all
@@ -1571,10 +1655,14 @@ impl Meta {
     }
 
     pub fn points(&self) -> Result<Points, DbError> {
+        self.points_in(&Scope::All)
+    }
+
+    pub fn points_in(&self, scope: &Scope) -> Result<Points, DbError> {
         let mut p = Points::default();
         for j in &self.jobs {
             let k = kind_slot(j.kind) as u8;
-            for (id, lat, lon, t) in j.points()? {
+            for (id, lat, lon, t) in j.points_in(scope)? {
                 p.ids.push(id);
                 // ~1 m is plenty on a map, and keeps the answer small.
                 p.lat.push((lat * 1e5).round() / 1e5);

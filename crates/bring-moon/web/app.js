@@ -27,7 +27,8 @@ const PATHS = {
   calendar: "M2 3.5h12v10H2zM2 6.5h12M5 2v3M11 2v3",
   pin: "M8 14.5s-4.5-4.2-4.5-7.5a4.5 4.5 0 0 1 9 0c0 3.3-4.5 7.5-4.5 7.5zM8 8.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3",
   trash: "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4",
-  share: "M5.5 7l5-3M5.5 9l5 3M5.5 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14.5 3a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14.5 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0z",
+  share: "M1.5 6h3.5v4h-3.5zM11 1.5h3.5v4h-3.5zM11 10.5h3.5v4h-3.5zM5 7l6-3M5 9l6 3",
+  shareAdd: "M6.7 8a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM5 3.5v2.8M5 9.7v2.8M1.5 8h1.8M14.2 4a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM14.2 12a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM6.5 7.2l4.5-2.4M6.5 8.8l4.5 2.4",
   refresh: "M13 3v3.5H9.5M12.6 6.5A5 5 0 1 0 13 9",
   edit: "M10.5 2.5l3 3L6 13H3v-3zM9 4l3 3",
   arrowRight: "M3 8h10M9 4l4 4-4 4",
@@ -1483,15 +1484,26 @@ async function copyShareLink(url) {
 const shareApi = (ring, method, suffix = "", body) =>
   api(method, `/api/rings/${ring}/ring-api/shares${suffix}`, body);
 
+const shareActive = (s, now = Date.now()) =>
+  !s.revoked && (s.expires_at == null || s.expires_at * 1000 > now);
+
+const notifySharesChanged = (ringId) =>
+  window.dispatchEvent(new CustomEvent("bm-shares-changed", { detail: { ringId } }));
+
 async function shareItem(ringId, path, fileId = null) {
   try {
     const current = await shareApi(ringId, "GET");
-    if (!current.public_url) return showShares(ringId);
+    if (!current.public_url) { location.hash = "#/settings"; return; }
+    const existing = current.shares.filter((s) =>
+      shareActive(s) && s.path === path && (fileId == null ? s.file_id == null : s.file_id === fileId)
+    ).length;
     const d = dialog(`<form method="dialog">
       <div class="tm-dialog__head"><h2 class="tm-dialog__title">Share ${esc(path.split("/").at(-1))}</h2></div>
-      <div class="tm-dialog__body"><label class="tm-field"><span class="tm-label">Expires after</span>
-      <select class="tm-select" name="expiry"><option value="86400">1 day</option><option value="604800" selected>7 days</option>
-      <option value="2592000">30 days</option><option value="">Never</option></select></label></div>
+      <div class="tm-dialog__body bm-stack">
+        ${existing ? `<p class="tm-meta">${plural(existing, "active link", "active links")} already exist for this item. Creating another adds an independent link.</p>` : ""}
+        <label class="tm-field"><span class="tm-label">Expires after</span>
+        <select class="tm-select" name="expiry"><option value="86400">1 day</option><option value="604800" selected>7 days</option>
+        <option value="2592000">30 days</option><option value="">Never</option></select></label></div>
       <div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" value="cancel">Cancel</button>
       <button class="tm-btn tm-btn--primary" value="create">Create link</button></div></form>`);
     d.addEventListener("close", async () => {
@@ -1499,6 +1511,7 @@ async function shareItem(ringId, path, fileId = null) {
       const seconds = Number(d.querySelector("select").value) || null;
       try {
         const share = await shareApi(ringId, "POST", "", { path, file_id: fileId, valid_for_seconds: seconds });
+        notifySharesChanged(ringId);
         const link = dialog(`<form method="dialog"><div class="tm-dialog__head"><h2 class="tm-dialog__title">Share link</h2></div>
           <div class="tm-dialog__body">
             ${share.online ? "" : '<p class="tm-meta">Link saved. It will work once the Ring reconnects to the share service.</p>'}
@@ -1512,41 +1525,134 @@ async function shareItem(ringId, path, fileId = null) {
   } catch (e) { toast({ tone: "danger", title: "Sharing is unavailable", body: e.message }); }
 }
 
-async function showShares(ringId) {
-  try {
-    const current = await shareApi(ringId, "GET");
-    const rows = current.shares.map((s) => {
-      const dead = s.revoked || (s.expires_at != null && s.expires_at * 1000 <= Date.now());
-      const status = s.revoked ? "Revoked" : dead ? "Expired" : s.expires_at ? clock(s.expires_at) : "Never expires";
-      return `<li class="bm-stack"><div><strong>${esc(s.path)}</strong><p class="tm-meta">${num(s.file_count)} ${s.file_count === 1 ? "file" : "files"} · ${esc(status)}</p></div>
-        ${dead ? "" : `<div class="bm-actions"><button type="button" class="tm-btn tm-btn--outline" data-copy="${s.id}">Copy link</button>
-        <a class="tm-btn tm-btn--outline" target="_blank" rel="noopener noreferrer" href="${esc(s.url)}">Open</a>
-        <button type="button" class="tm-btn tm-btn--outline" data-revoke="${s.id}">Revoke</button></div>`}</li>`;
-    }).join("");
-    const d = dialog(`<form method="dialog"><div class="tm-dialog__head"><h2 class="tm-dialog__title">Shared</h2></div>
-      <div class="tm-dialog__body bm-stack">
-        <p class="tm-meta">${!current.public_url ? "Sharing is not configured" : current.online ? "Share service connected" : "Share service unavailable"}</p>
-        <ul class="tm-list bm-stack">${rows || "<li>No share links yet.</li>"}</ul>
-      </div><div class="tm-dialog__foot"><button class="tm-btn tm-btn--outline" formnovalidate>Close</button></div></form>`, { wide: true });
-    d.addEventListener("click", async (e) => {
-      const button = e.target.closest("[data-copy], [data-revoke]");
-      if (!button) return;
-      if (button.dataset.copy) {
-        const item = current.shares.find((s) => s.id === Number(button.dataset.copy));
-        if (item) copyShareLink(item.url);
-        return;
-      }
-      button.disabled = true;
+function shareRow(ringId, s) {
+  const slash = s.path.lastIndexOf("/");
+  const name = s.path.slice(slash + 1);
+  const dir = slash < 0 ? "" : s.path.slice(0, slash);
+  const expiry = s.revoked ? "Revoked"
+    : s.expires_at == null ? "Never expires"
+    : s.expires_at * 1000 <= Date.now() ? "Expired"
+    : `Expires ${clock(s.expires_at)}`;
+  const live = shareActive(s);
+  const file = s.file_id != null;
+  const href = file ? `${filesHref(ringId, dir)}?show=${encodeURIComponent(name)}` : filesHref(ringId, s.path);
+  return `<li data-share-id="${s.id}"><div class="tm-row bm-share-row${live ? "" : " bm-share-row--dead"}">
+    <span class="bm-filerow__thumb"${file ? ` data-share-thumb="${s.file_id}"` : ""}>${file ? fileGlyph({ name }) : icon("folder")}</span>
+    <div class="bm-filerow__name"><a class="bm-share-row__link" href="${href}">${fileName(name)}</a>
+      ${dir ? `<span class="tm-meta tm-truncate" data-tm-tip="${esc(s.path)}">${esc(dir)}/</span>` : ""}</div>
+    <span class="tm-meta tm-num bm-share-row__meta">${plural(s.file_count, "file", "files")} · ${esc(expiry)}</span>
+    ${live ? `<div class="bm-actions bm-share-row__actions">
+      <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" data-copy>Copy link</button>
+      <a class="tm-btn tm-btn--ghost tm-btn--sm" target="_blank" rel="noopener noreferrer" href="${esc(s.url)}">Open</a>
+      <button type="button" class="tm-btn tm-btn--ghost tm-btn--sm" data-revoke>Revoke</button>
+    </div>` : ""}
+  </div></li>`;
+}
+
+function bindShares(ringId, root, onUpdate) {
+  const panel = $("#fv-sharing", root);
+  const browse = $("#fv-browse", root);
+  const toggle = $('[data-act="shares"]', root);
+  let entries = new Map();
+  let thumbnails = new Map();
+  let revision = 0;
+
+  function addThumbnail(slot) {
+    const src = thumbnails.get(Number(slot.dataset.shareThumb));
+    if (!src) return;
+    const img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.addEventListener("load", () => slot.replaceChildren(img), { once: true });
+    img.addEventListener("error", () => img.remove(), { once: true });
+    img.src = src;
+    slot.append(img);
+  }
+
+  async function loadThumbnails(at) {
+    const ids = [...new Set([...entries.values()].flatMap((s) => s.file_id == null ? [] : [s.file_id]))];
+    for (let offset = 0; offset < ids.length && at === revision && panel.isConnected; offset += 100) {
+      const chunk = ids.slice(offset, offset + 100);
+      let files;
       try {
-        await shareApi(ringId, "DELETE", `/${Number(button.dataset.revoke)}`);
-        d.close();
-        showShares(ringId);
-      } catch (e) {
-        toast({ tone: "danger", title: "Sharing could not be updated", body: e.message });
-        button.disabled = false;
+        files = await api("GET", `/api/rings/${ringId}/files/by-ring-id?ids=${chunk.join(",")}`);
+      } catch {
+        return; // File icons remain when the local index is unavailable.
       }
-    });
-  } catch (e) { toast({ tone: "danger", title: "Sharing is unavailable", body: e.message }); }
+      if (at !== revision || !panel.isConnected) return;
+      for (const file of files) {
+        const src = thumbUrl(ringId, file);
+        if (!src) continue;
+        thumbnails.set(file.ring_file_id, src);
+        for (const slot of panel.querySelectorAll(`[data-share-thumb="${Number(file.ring_file_id)}"]`)) addThumbnail(slot);
+      }
+    }
+  }
+
+  async function load() {
+    const at = ++revision;
+    entries = new Map();
+    thumbnails = new Map();
+    panel.innerHTML = '<div class="tm-skeleton bm-skel"></div>';
+    try {
+      const current = await shareApi(ringId, "GET");
+      if (at !== revision || !panel.isConnected) return;
+      onUpdate?.(current.shares);
+      entries = new Map(current.shares.map((share) => [share.id, share]));
+      const service = !current.public_url
+        ? 'Sharing is not configured. <a href="#/settings">Settings</a>'
+        : current.online ? "Share service connected" : "Share service unavailable";
+      const activeCount = current.shares.filter((s) => shareActive(s)).length;
+      panel.innerHTML = `<div class="bm-section-meta tm-meta bm-found-head"><span>${plural(activeCount, "active share", "active shares")}${entries.size > activeCount ? ` · ${num(entries.size)} total` : ""}</span><span>${service}</span></div>
+        ${entries.size
+          ? `<ul class="tm-list bm-filelist" aria-label="Share links">${current.shares.map((s) => shareRow(ringId, s)).join("")}</ul>`
+          : `<div class="tm-state"><div class="tm-state__icon">${icon("share")}</div><h2 class="tm-state__title">No share links yet</h2><p class="tm-state__body">Open a folder or file to create a read-only share link.</p></div>`}`;
+      loadThumbnails(at);
+    } catch (e) {
+      if (at !== revision || !panel.isConnected) return;
+      panel.innerHTML = `<div class="tm-state tm-state--error" role="alert"><h2 class="tm-state__title">Cannot list share links</h2><p class="tm-state__body">${esc(e.message)}</p></div>`;
+    }
+  }
+
+  panel.addEventListener("click", async (e) => {
+    const button = e.target.closest("[data-copy], [data-revoke]");
+    if (!button) return;
+    const row = button.closest("[data-share-id]");
+    const item = entries.get(Number(row.dataset.shareId));
+    if (!item) return;
+    if (button.hasAttribute("data-copy")) {
+      copyShareLink(item.url);
+      return;
+    }
+    button.disabled = true;
+    try {
+      await shareApi(ringId, "DELETE", `/${item.id}`);
+      if (entries.get(item.id) !== item || !row.isConnected) return;
+      item.revoked = true;
+      row.outerHTML = shareRow(ringId, item);
+      const thumb = panel.querySelector(`[data-share-id="${item.id}"] [data-share-thumb]`);
+      if (thumb) addThumbnail(thumb);
+      toast({ tone: "success", title: "Share link revoked" });
+      notifySharesChanged(ringId);
+    } catch (e) {
+      toast({ tone: "danger", title: "Sharing could not be updated", body: e.message });
+      button.disabled = false;
+    }
+  });
+
+  toggle.addEventListener("click", () => {
+    const showing = panel.hidden;
+    panel.hidden = !showing;
+    browse.hidden = showing;
+    toggle.setAttribute("aria-pressed", String(showing));
+    toggle.classList.toggle("tm-btn--primary", showing);
+    toggle.classList.toggle("tm-btn--outline", !showing);
+    if (showing) load();
+    else revision++;
+  });
+
+  return { reload: () => { if (!panel.hidden) load(); } };
 }
 
 /* Folder picker: the daemon lists directories, because a browser never
@@ -2064,6 +2170,51 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
   let root;
   let data = null;
   let files = [];
+  let sharedFolders = new Set();
+  let sharedFileIds = new Set();
+  let sharedFilePaths = new Set();
+  let sharesPanel = null;
+  let onSharesChanged = null;
+  const isFolderShared = (path) => sharedFolders.has(path);
+  const isFileShared = (f) => (f.ring_file_id != null && sharedFileIds.has(f.ring_file_id)) || sharedFilePaths.has(f.ring_path);
+  function applyShareList(list) {
+    const now = Date.now();
+    const folders = new Set();
+    const ids = new Set();
+    const paths = new Set();
+    let active = 0;
+    for (const s of list || []) {
+      if (!shareActive(s, now)) continue;
+      active++;
+      if (s.file_id == null) folders.add(s.path);
+      else { ids.add(s.file_id); paths.add(s.path); }
+    }
+    sharedFolders = folders;
+    sharedFileIds = ids;
+    sharedFilePaths = paths;
+    const badge = $("#fv-shares-n", root);
+    if (badge) {
+      badge.textContent = active ? num(active) : "";
+      badge.hidden = !active;
+      const btn = $('[data-act="shares"]', root);
+      const tip = active ? `Shared: ${plural(active, "active link", "active links")}` : "Shared";
+      if (btn) { btn.dataset.tmTip = tip; btn.setAttribute("aria-label", tip); }
+    }
+    const sf = $('[data-act="share-folder"]', root);
+    if (sf && dir) {
+      const tip = folders.has(dir) ? "Share folder (already shared)" : "Share folder";
+      sf.dataset.tmTip = tip;
+      sf.setAttribute("aria-label", tip);
+    }
+    if (data && root?.isConnected) render();
+  }
+  async function loadSharesMeta() {
+    if (inTrash) return;
+    try {
+      const res = await shareApi(ringId, "GET");
+      if (root?.isConnected) applyShareList(res.shares);
+    } catch { /* older Ring or offline */ }
+  }
   // Coming to pick out a file: every state, or it might be filtered away.
   let filter = show || inTrash ? "all" : pref("bm-filter", "all");
   // The list at the top of a Ring: by when files reached it, or by their
@@ -2322,12 +2473,14 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${calendarHref(ringId)}" aria-label="Calendar of ${esc(r.name)}" data-tm-tip="Calendar">${icon("calendar")}</a>
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${mapHref(ringId)}" aria-label="Map of ${esc(r.name)}" data-tm-tip="Map">${icon("pin")}</a>
         ${r.show_trash !== false ? `<a class="tm-btn tm-btn--outline tm-btn--icon bm-iconcount" href="${trashHref(ringId)}" id="fv-trash" aria-label="Trash of ${esc(r.name)}" data-tm-tip="Trash">${icon("trash")}<span class="tm-badge tm-badge--count" id="fv-trash-n" hidden></span></a>` : ""}
-        ${parts.length ? '<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="share-folder">Share folder</button>' : ""}
-        <button class="tm-btn tm-btn--outline tm-btn--icon" type="button" data-act="shares" aria-label="Shared" data-tm-tip="Shared">${icon("share")}</button>
+        ${parts.length ? `<button class="tm-btn tm-btn--outline tm-btn--icon" type="button" data-act="share-folder" aria-label="Share folder" data-tm-tip="Share folder">${icon("shareAdd")}</button>` : ""}
+        <button class="tm-btn tm-btn--outline tm-btn--icon bm-iconcount" type="button" data-act="shares" aria-pressed="false" aria-label="Shared" data-tm-tip="Shared">${icon("share")}<span class="tm-badge tm-badge--count" id="fv-shares-n" hidden></span></button>
         ${parts.length && r.show_tags !== false ? `<button class="tm-btn tm-btn--outline tm-btn--sm" type="button" data-act="folder-tags" data-tm-tip="Tags every file in this folder and below gets, now and later">${icon("tag", "tm-icon--sm")}Folder tags</button>` : ""}
         <a class="tm-btn tm-btn--outline tm-btn--icon" href="${settingsHref(ringId)}" aria-label="Status and settings of ${esc(r.name)}" data-tm-tip="Status and settings">${icon("settings")}</a>
       </div></header>
       <div id="fv-status">${ringAlerts(r, true)}</div>
+      <section id="fv-sharing" class="bm-page" aria-label="Shared" aria-live="polite" hidden></section>
+      <div id="fv-browse" class="bm-page">
       <div class="tm-toolbar bm-filebar">
         <div class="tm-input-group bm-search"><span class="tm-affix">${icon("search", "tm-icon--sm")}</span>
           <input class="tm-input tm-input--sm" type="search" id="fv-q" placeholder="Search names here and below" aria-label="Search file names in this folder and its subfolders" autocomplete="off"></div>
@@ -2343,7 +2496,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       <div id="fv-fieldpanel"></div>
       <div id="fv-kinds" class="bm-kinds"></div>
       <div id="fv-tags" class="bm-kinds"></div>
-      <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div>`;
+      <div id="fv-body" aria-live="polite"><div class="tm-skeleton bm-skel"></div></div></div>`;
   }
 
   function render() {
@@ -2368,6 +2521,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     const folders = data.folders.length
       ? `<ul class="tm-list bm-tree">${data.folders.map((f) => `<li><a class="tm-row tm-row--interactive bm-tree__row" href="${filesHref(ringId, f.path)}">
           ${icon("folder", f.library ? "bm-folder--full" : "")}<span class="tm-truncate bm-tree__name">${esc(f.name)}</span>
+          ${isFolderShared(f.path) ? `<span class="bm-shared-mark" data-tm-tip="Shared" aria-label="Shared">${icon("share", "tm-icon--sm")}</span>` : ""}
           <span class="tm-meta tm-num">${plural(f.files, "file", "files")} · ${bytes(f.bytes)}</span>${icon("chevronRight", "tm-icon--sm bm-dir__go")}</a></li>`).join("")}</ul>`
       : "";
     const more = data.total_files > files.length
@@ -2549,6 +2703,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     const k = kind(f);
     return `<li><button type="button" class="bm-tile" data-i="${i}" title="${esc(f.name)}" aria-label="${esc(f.name)}, ${bytes(f.size)}${f.state === "synced" ? "" : `, ${STATE_LABEL[f.state]}`}">
       <span class="tm-media tm-media--square bm-tile__media">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : `<span class="bm-tile__icon">${filePlaceholder(f, "tm-icon--lg")}<span class="bm-tile__iconname">${esc(f.name)}</span></span>`}
+        ${isFileShared(f) ? `<span class="bm-tile__shared" data-tm-tip="Shared" aria-label="Shared">${icon("share", "tm-icon--sm")}</span>` : ""}
         ${k === "video" ? `<span class="bm-tile__play">${icon("video", "tm-icon--sm")}</span>` : ""}
         ${f.state === "local" ? `<span class="tm-badge tm-badge--pending bm-tile__state">${STATE_LABEL.local}</span>` : ""}</span>
       <span class="bm-tile__name">${fileName(f.name)}</span>${data.found ? `<span class="bm-tile__dir tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}</button></li>`;
@@ -2559,7 +2714,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     const img = tileImage(ringId, f);
     return `<li><button type="button" class="tm-row tm-row--interactive bm-recentrow" data-r="${j}" title="${esc(f.ring_path)}">
       <span class="bm-recentrow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : fileGlyph(f)}</span>
-      <span class="tm-truncate bm-recentrow__name">${esc(f.name)}</span>
+      <span class="tm-truncate bm-recentrow__name">${esc(f.name)}${isFileShared(f) ? ` <span class="bm-shared-mark" data-tm-tip="Shared" aria-label="Shared">${icon("share", "tm-icon--sm")}</span>` : ""}</span>
       <span class="tm-meta tm-truncate bm-recentrow__dir">${esc(fileDir(f) || "/")}</span>
       <span class="tm-meta tm-num bm-recentrow__size">${bytes(f.size)}</span>
       <span class="tm-meta tm-num bm-recentrow__date" title="${f.added ? `Added ${esc(ago(f.added))} · ` : ""}created ${esc(fmtDate(f.mtime))}">${recentBy === "added"
@@ -2572,7 +2727,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
     const k = kind(f);
     return `<li><button type="button" class="tm-row tm-row--interactive bm-filerow" data-${at}="${i}" title="${esc(f.name)}">
       <span class="bm-filerow__thumb">${img ? `<img src="${img}" alt="" loading="lazy" decoding="async">` : fileGlyph(f)}</span>
-      <span class="bm-filerow__name">${fileName(f.name)}${withDir ? `<span class="tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
+      <span class="bm-filerow__name"><span class="bm-filerow__title">${fileName(f.name)}${isFileShared(f) ? `<span class="bm-shared-mark" data-tm-tip="Shared" aria-label="Shared">${icon("share", "tm-icon--sm")}</span>` : ""}</span>${withDir ? `<span class="tm-meta tm-truncate">${esc(folderOf(f))}</span>` : ""}${f.last_error ? `<span class="tm-meta tm-text-danger tm-truncate">${esc(f.last_error)}</span>` : ""}</span>
       <span class="tm-meta tm-num bm-filerow__size">${bytes(f.size)}</span>
       <span class="tm-meta tm-num bm-filerow__date">${esc(fmtDate(f.mtime))}</span>
       <span class="bm-filerow__state">${rowState(f)}</span></button></li>`;
@@ -2646,6 +2801,15 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       root.className = "bm-page";
       root.innerHTML = head(r);
       main.append(root);
+      if (!inTrash) {
+        sharesPanel = bindShares(ringId, root, applyShareList);
+        onSharesChanged = (e) => {
+          if (e.detail?.ringId !== ringId) return;
+          loadSharesMeta();
+          sharesPanel?.reload();
+        };
+        window.addEventListener("bm-shares-changed", onSharesChanged);
+      }
       root.addEventListener("change", (e) => {
         if (e.target.id === "fv-state") { filter = e.target.value; setPref("bm-filter", filter); load(); }
         if (e.target.name === "fv-layout") { layout = e.target.value; setPref("bm-layout", layout); render(); }
@@ -2745,7 +2909,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
         if (b.dataset.act === "untag-all") return tagAll(false);
         if (b.dataset.act === "folder-tags") return folderTags();
         if (b.dataset.act === "share-folder") return shareItem(ringId, dir);
-        if (b.dataset.act === "shares") return showShares(ringId);
+        if (b.dataset.act === "shares") return;
         if (b.dataset.act === "trash-all") return trashAll(true);
         if (b.dataset.act === "restore-all") return trashAll(false);
         if (b.dataset.act === "restore-folder") {
@@ -2767,6 +2931,7 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       lastSyncAt = syncMark(ringById(ringId));
       load();
       loadLibs();
+      loadSharesMeta();
     },
     /* Poll tick: refresh the status line and banners; reload the listing
        once a sync finished, since it may have brought new files. */
@@ -2781,7 +2946,12 @@ function filesView(ringId, dir, open = null, show = null, inTrash = false) {
       const at = syncMark(r);
       if (at !== lastSyncAt) { lastSyncAt = at; load(); }
     },
-    leave() { observer?.disconnect(); seq++; clearTimeout(libTimer); },
+    leave() {
+      observer?.disconnect();
+      seq++;
+      clearTimeout(libTimer);
+      if (onSharesChanged) window.removeEventListener("bm-shares-changed", onSharesChanged);
+    },
   };
 
   /* External libraries of this Ring, at its top: progress while one is

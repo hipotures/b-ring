@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::{
@@ -14,6 +14,8 @@ use axum::{
 };
 use bring_core::shares::{self, Announcement, GatewayDiscovery, ShareCatalog, View};
 use serde::Deserialize;
+
+include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const LEASE: Duration = Duration::from_secs(180);
 const MAX_SHARES: usize = 10_000;
@@ -250,6 +252,101 @@ async fn browse(
     guest_headers(Html(render(&token, location, view)).into_response())
 }
 
+async fn asset(Path(path): Path<String>) -> Response {
+    let Some((_, bytes)) = ASSETS.iter().find(|(p, _)| *p == path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = match path.rsplit('.').next().unwrap_or_default() {
+        "css" => "text/css; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "woff2" => "font/woff2",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "html" => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        *bytes,
+    )
+        .into_response()
+}
+
+async fn proxy_json(state: &StateData, token: &str, upstream_path: &str, raw_query: Option<String>) -> Response {
+    let Some(upstream) = target(state, token) else {
+        return unavailable(StatusCode::NOT_FOUND);
+    };
+    let mut url = format!("https://{}/api/v1/share/{upstream_path}", upstream.address);
+    if let Some(q) = raw_query
+        && !q.is_empty()
+    {
+        url.push('?');
+        url.push_str(&q);
+    }
+    let Ok(response) = upstream.client.get(url).bearer_auth(token).send().await else {
+        return unavailable(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let status = response.status();
+    if !status.is_success() {
+        return unavailable(upstream_status(status));
+    }
+    let Ok(bytes) = response.bytes().await else {
+        return unavailable(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    guest_headers(
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response(),
+    )
+}
+
+async fn api_view(
+    State(state): State<StateData>,
+    Path(token): Path<String>,
+    RawQuery(q): RawQuery,
+) -> Response {
+    proxy_json(&state, &token, "view", q).await
+}
+
+async fn api_calendar(State(state): State<StateData>, Path(token): Path<String>) -> Response {
+    proxy_json(&state, &token, "calendar", None).await
+}
+
+async fn api_day(
+    State(state): State<StateData>,
+    Path(token): Path<String>,
+    RawQuery(q): RawQuery,
+) -> Response {
+    proxy_json(&state, &token, "day", q).await
+}
+
+async fn api_points(State(state): State<StateData>, Path(token): Path<String>) -> Response {
+    proxy_json(&state, &token, "points", None).await
+}
+
+async fn api_files_by_id(
+    State(state): State<StateData>,
+    Path(token): Path<String>,
+    RawQuery(q): RawQuery,
+) -> Response {
+    proxy_json(&state, &token, "files/by-id", q).await
+}
+
+async fn api_file_meta(
+    State(state): State<StateData>,
+    Path((token, id)): Path<(String, i64)>,
+) -> Response {
+    proxy_json(&state, &token, &format!("files/{id}/meta"), None).await
+}
+
 async fn file(
     State(state): State<StateData>,
     Path((token, id, action)): Path<(String, i64, String)>,
@@ -259,6 +356,7 @@ async fn file(
     let path = match action.as_str() {
         "view" | "download" => format!("files/{id}"),
         "thumbnail" => format!("files/{id}/thumbnail"),
+        "preview" => format!("files/{id}/preview"),
         _ => return unavailable(StatusCode::NOT_FOUND),
     };
     let Some(upstream) = target(&state, &token) else {
@@ -333,7 +431,7 @@ fn guest_headers(mut response: Response) -> Response {
         ("x-content-type-options", "nosniff"),
         (
             "content-security-policy",
-            "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org https://server.arcgisonline.com; media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         ),
     ] {
         response.headers_mut().insert(name, value.parse().unwrap());
@@ -371,48 +469,20 @@ fn render(token: &str, location: Location, view: View) -> String {
     } else {
         location.dir.rsplit('/').next().unwrap_or(&view.name)
     });
-    let mut html = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · B-Ring</title>
-<style>body{{margin:2rem auto;padding:0 1rem;max-width:70rem;font:1rem system-ui;color:#222;background:#fafafa}}a{{color:#2456ab}}ul{{list-style:none;padding:0}}.row{{display:flex;align-items:center;gap:1rem;padding:.65rem .2rem;border-bottom:1px solid #ddd;overflow-wrap:anywhere}}img{{width:64px;height:48px;object-fit:cover;border-radius:.25rem}}.name{{flex:1}}nav{{display:flex;gap:1rem;margin:1rem 0}}small{{color:#505050}}</style>
-<h1>{title}</h1>"#
-    );
-    if !location.dir.is_empty() {
-        let parent = location
-            .dir
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| parent);
-        let back = folder_url(&root, parent, 0);
-        let _ = write!(html, r#"<nav><a href="{back}">Parent folder</a></nav>"#);
-    }
-    if !view.folder
-        && let Some(file) = view.files.first()
-    {
-        let media = format!("{root}/file/{}/view", file.id);
-        match file.mime.as_deref() {
-            Some("image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif") => {
-                let _ = write!(
-                    html,
-                    r#"<img style="width:auto;height:auto;max-width:100%;max-height:70vh" alt="{title}" src="{media}">"#
-                );
-            }
-            Some(mime) if mime.starts_with("video/") => {
-                let _ = write!(
-                    html,
-                    r#"<video style="max-width:100%" controls preload="metadata" src="{media}"></video>"#
-                );
-            }
-            Some(mime) if mime.starts_with("audio/") => {
-                let _ = write!(
-                    html,
-                    r#"<audio controls preload="metadata" src="{media}"></audio>"#
-                );
-            }
-            _ => {}
-        }
-    }
-    html.push_str("<ul>");
-    for name in view.folders {
+    let boot = serde_json::json!({
+        "base": root,
+        "name": view.name,
+        "folder": view.folder,
+        "initial_dir": location.dir,
+        "initial": view,
+    });
+    let boot_json = serde_json::to_string(&boot)
+        .unwrap_or_else(|_| "{}".into())
+        .replace("</", "<\\/");
+
+    let mut noscript = String::new();
+    let _ = write!(noscript, "<h1>{title}</h1><ul>");
+    for name in &view.folders {
         let dir = if location.dir.is_empty() {
             name.clone()
         } else {
@@ -420,42 +490,41 @@ fn render(token: &str, location: Location, view: View) -> String {
         };
         let href = folder_url(&root, &dir, 0);
         let _ = write!(
-            html,
-            r#"<li class="row"><a class="name" href="{href}">{}/</a></li>"#,
-            escape(&name)
+            noscript,
+            r#"<li><a href="{href}">{}/</a></li>"#,
+            escape(name)
         );
     }
-    for file in view.files {
+    for file in &view.files {
         let id = file.id;
         let name = escape(&file.name);
         let _ = write!(
-            html,
-            r#"<li class="row"><a class="name" href="{root}/file/{id}/view">{name}</a>"#
-        );
-        if file.thumbnail {
-            let _ = write!(
-                html,
-                r#"<a href="{root}/file/{id}/view"><img loading="lazy" alt="" src="{root}/file/{id}/thumbnail"></a>"#
-            );
-        }
-        let _ = write!(
-            html,
-            r#"<a href="{root}/file/{id}/download" download="{name}">Download</a></li>"#
+            noscript,
+            r#"<li><a href="{root}/file/{id}/view">{name}</a> <a href="{root}/file/{id}/download" download="{name}">Download</a></li>"#
         );
     }
-    html.push_str("</ul><nav>");
-    if location.page > 0 {
-        let previous = folder_url(&root, &location.dir, location.page - 1);
-        let _ = write!(html, r#"<a href="{previous}">Previous</a>"#);
-    }
-    if view.has_more
-        && let Some(page) = location.page.checked_add(1)
-    {
-        let next = folder_url(&root, &location.dir, page);
-        let _ = write!(html, r#"<a href="{next}">Next</a>"#);
-    }
-    html.push_str("</nav></html>");
-    html
+    noscript.push_str("</ul>");
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · B-Ring</title>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/vendor/the-mechanics/fonts.css">
+<link rel="stylesheet" href="/assets/vendor/the-mechanics/the-mechanics.css">
+<link rel="stylesheet" href="/assets/share.css">
+<script src="/assets/theme.js"></script>
+</head>
+<body class="tm-root">
+<main id="app" class="bs-shell"><noscript>{noscript}</noscript></main>
+<script id="share-boot" type="application/json">{boot_json}</script>
+<script type="module" src="/assets/share.js"></script>
+</body>
+</html>"#
+    )
 }
 
 async fn pulse(State(state): State<StateData>) -> impl IntoResponse {
@@ -526,8 +595,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health/ready", get(pulse))
         .route("/health/live", get(pulse))
         .route("/.well-known/homestack/status", get(telemetry))
+        .route("/assets/{*path}", get(asset))
         .route("/s/_discover/{challenge}", get(discovery_key))
         .route("/s/{token}", get(browse))
+        .route("/s/{token}/api/view", get(api_view))
+        .route("/s/{token}/api/calendar", get(api_calendar))
+        .route("/s/{token}/api/day", get(api_day))
+        .route("/s/{token}/api/points", get(api_points))
+        .route("/s/{token}/api/files/by-id", get(api_files_by_id))
+        .route("/s/{token}/api/files/{id}/meta", get(api_file_meta))
         .route("/s/{token}/file/{id}/{action}", get(file))
         .with_state(state.clone());
     let private = Router::new()
