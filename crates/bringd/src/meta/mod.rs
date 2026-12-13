@@ -509,6 +509,8 @@ struct Buf {
     inflight: HashSet<i64>,
 }
 
+type FileLocation = (i64, f64, f64, Option<i64>);
+
 /// Reads the metadata of one kind of file.
 pub struct MetaJob {
     kind: Kind,
@@ -1043,7 +1045,7 @@ impl MetaJob {
 
     /// Live files with a location: (file id, lat, lon, when taken). The
     /// time is the capture time as written (local), counted as if UTC.
-    fn points(&self) -> Result<Vec<(i64, f64, f64, Option<i64>)>, DbError> {
+    fn points(&self) -> Result<Vec<FileLocation>, DbError> {
         let c = self.conn();
         let mut stmt = c.prepare(&format!(
             "SELECT i.file_id, i.lat, i.lon, CAST(strftime('%s', substr(i.taken_at, 1, 19)) AS INTEGER) FROM m.items i

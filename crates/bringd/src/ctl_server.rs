@@ -208,12 +208,11 @@ async fn handle(stream: UnixStream, ctx: CtlContext) -> io::Result<()> {
                         let from = old_slug.clone();
                         let to = updated.slug.clone();
                         let res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                            if devices::move_device_dir(&root, &from, &to)? {
-                                if let Err(e) =
+                            if devices::move_device_dir(&root, &from, &to)?
+                                && let Err(e) =
                                     crate::scanner::reconcile(&root, &db_reconcile, None)
-                                {
-                                    warn!(error = %e, "reconcile after CLI device rename failed");
-                                }
+                            {
+                                warn!(error = %e, "reconcile after CLI device rename failed");
                             }
                             Ok(())
                         })

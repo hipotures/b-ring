@@ -367,7 +367,7 @@ fn a_folder_goes_to_the_trash_whole() {
     )
     .unwrap();
     assert_eq!(r.changed, 2);
-    assert_eq!(tags(&c, a), [trash.clone()]);
+    assert_eq!(tags(&c, a).as_slice(), std::slice::from_ref(&trash));
     assert_eq!(
         of_file(&c, b).unwrap()[0].kind.as_deref(),
         Some(bring_core::api::TAG_KIND_TRASH)
