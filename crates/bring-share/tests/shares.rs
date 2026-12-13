@@ -311,7 +311,7 @@ async fn share_checks_scope_and_revocation_and_streams_ranges() {
 
     // Static assets (The Mechanics + share app) and read-only JSON APIs.
     let css = guest
-        .get(format!("http://{public}/assets/vendor/the-mechanics/the-mechanics.css"))
+        .get(format!("http://{public}/s/_assets/vendor/the-mechanics/the-mechanics.css"))
         .send()
         .await
         .unwrap();

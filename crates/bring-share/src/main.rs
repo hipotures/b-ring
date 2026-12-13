@@ -512,16 +512,16 @@ fn render(token: &str, location: Location, view: View) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · B-Ring</title>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/vendor/the-mechanics/fonts.css">
-<link rel="stylesheet" href="/assets/vendor/the-mechanics/the-mechanics.css">
-<link rel="stylesheet" href="/assets/share.css">
-<script src="/assets/theme.js"></script>
+<link rel="icon" href="/s/_assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/s/_assets/vendor/the-mechanics/fonts.css">
+<link rel="stylesheet" href="/s/_assets/vendor/the-mechanics/the-mechanics.css">
+<link rel="stylesheet" href="/s/_assets/share.css">
+<script src="/s/_assets/theme.js"></script>
 </head>
 <body class="tm-root">
 <main id="app" class="bs-shell"><noscript>{noscript}</noscript></main>
 <script id="share-boot" type="application/json">{boot_json}</script>
-<script type="module" src="/assets/share.js"></script>
+<script type="module" src="/s/_assets/share.js"></script>
 </body>
 </html>"#
     )
@@ -595,7 +595,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health/ready", get(pulse))
         .route("/health/live", get(pulse))
         .route("/.well-known/homestack/status", get(telemetry))
-        .route("/assets/{*path}", get(asset))
+        .route("/s/_assets/{*path}", get(asset))
         .route("/s/_discover/{challenge}", get(discovery_key))
         .route("/s/{token}", get(browse))
         .route("/s/{token}/api/view", get(api_view))

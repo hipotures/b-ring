@@ -1,7 +1,7 @@
 // B-Ring public read-only share UI.
 // Built on The Mechanics; never exposes Ring paths, Ring status, tags, or share controls.
 
-import { init, toast } from "/assets/vendor/the-mechanics/the-mechanics.js";
+import { init, toast } from "/s/_assets/vendor/the-mechanics/the-mechanics.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) =>
@@ -795,7 +795,7 @@ function loadMapLibs() {
   if (mapLibs) return mapLibs;
   const css = document.createElement("link");
   css.rel = "stylesheet";
-  css.href = "/assets/vendor/leaflet/leaflet.css";
+  css.href = "/s/_assets/vendor/leaflet/leaflet.css";
   document.head.append(css);
   const script = (src) => new Promise((ok, fail) => {
     const s = document.createElement("script");
@@ -805,8 +805,8 @@ function loadMapLibs() {
     document.head.append(s);
   });
   mapLibs = Promise.all([
-    script("/assets/vendor/leaflet/leaflet.js"),
-    script("/assets/vendor/supercluster/supercluster.min.js"),
+    script("/s/_assets/vendor/leaflet/leaflet.js"),
+    script("/s/_assets/vendor/supercluster/supercluster.min.js"),
   ]).catch((e) => { mapLibs = null; throw e; });
   return mapLibs;
 }
