@@ -26,24 +26,36 @@ without a B-Ring share token. Recipients need only their B-Ring URL. Enable
 the Shareable Links permissions on the HomeStack Integration API key before
 deploying.
 
-Leave TCP port 8081 on the private network, reachable directly by the Rings.
-It accepts signed registration and synchronization requests. Do not attach
-port 8081 to the public Pangolin resource. The gateway must be able to reach
-each Ring at the source address of its registration and the Ring's LAN HTTPS
-port. This requires direct routing between the gateway and the Rings, with no
-reverse proxy rewriting the registration source address.
+Use **Settings → Sharing** in Android or the local browser and enter the
+public HTTPS address once. A Pangolin Shareable Link can also be pasted
+there. The app resolves it to the resource's public address and discards
+the Pangolin token. It verifies the gateway during discovery, saves the
+setting, and uses the existing paired sessions to apply it to every
+Ring. Unreachable Rings receive it on their next sync. Newly paired
+Rings receive it at pairing. No extra registration key is required.
 
-Setup from Android or the local browser is unavailable until a single setup
-can authorize all paired Rings. The `0.1.0` gateway expects
-`BRING_SHARE_REGISTRATION_KEY`, which current HomeStack manifests do not
-provide. Existing shares can be managed from the shares list.
+Keep TCP and UDP port 8081 on the trusted private network. TCP receives
+announcements with the Ring's TLS fingerprint, HTTPS port, a short-lived
+callback nonce and its catalog revision. UDP is used once for discovery
+from the local app. Pangolin publishes port 8080 only. The gateway
+fetches changed catalogs from the announcement's source address over
+pinned Ring HTTPS. The Ring serves the catalog only on its direct HTTPS
+listener and returns link hashes and ownership proofs. File paths and
+link tokens are absent from registration. The Ring performs the scope,
+expiry and revocation checks when recipients request files.
+
+Discovery broadcasts stay on the local IPv4 network. For routed LANs
+that block broadcasts, an administrator can give the app a single
+address with the LAN origin appended as a fragment, for example
+`https://share.example.org#lan=http://share.internal:8081`. The app
+uses the fragment locally. Keep a stable LAN address for the gateway.
 
 ## Runtime
 
 The image contains a stripped glibc binary on Debian trixie-slim. It runs as
 UID/GID 65534 and writes no application state. Port 8080 serves the guest
 interface, health and HomeStack process telemetry. Port 8081 serves
-registration. HomeStack supplies `BRING_SHARE_REGISTRATION_KEY` and
+LAN announcements and discovery. HomeStack supplies
 `HOMESTACK_HEARTBEAT_SECONDS`.
 
 Local OCI preflight used Podman with a read-only root, one CPU, 64 MiB memory

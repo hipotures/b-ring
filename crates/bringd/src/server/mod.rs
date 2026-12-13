@@ -57,6 +57,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/v1/health", get(health::health))
+        .route("/api/v1/share/catalog", get(shares::catalog))
         .route("/api/v1/share/view", get(shares::view))
         .route("/api/v1/share/files/{id}", get(shares::content))
         .route("/api/v1/share/files/{id}/thumbnail", get(shares::thumbnail))
@@ -70,7 +71,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/device", patch(device::rename))
         .route("/api/v1/shares", get(shares::list).post(shares::create))
         .route(
-            "/api/v1/shares/config",
+            "/api/v1/shares/gateway",
             axum::routing::put(shares::configure),
         )
         .route("/api/v1/shares/{id}", axum::routing::delete(shares::revoke))

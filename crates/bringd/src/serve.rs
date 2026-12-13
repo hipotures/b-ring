@@ -10,6 +10,10 @@ use axum_server::{Control, Handle};
 
 use crate::tls::{TlsError, TlsIdentity};
 
+/// Marks requests which arrived on the Ring's direct HTTPS listener.
+#[derive(Clone, Copy)]
+pub struct LanHttps;
+
 /// Controls both listeners; also reports their bound addresses.
 #[derive(Clone)]
 pub struct Servers {
@@ -56,7 +60,11 @@ pub async fn serve(
     let tls = RustlsConfig::from_config(tls.server_config()?);
     let lan_srv = axum_server::bind_rustls(lan, tls)
         .handle(servers.lan.clone())
-        .serve(app.clone().into_make_service());
+        .serve(
+            app.clone()
+                .layer(axum::Extension(LanHttps))
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        );
     match proxy {
         Some(addr) => {
             let proxy_srv = axum_server::bind(addr)

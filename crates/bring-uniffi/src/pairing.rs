@@ -174,6 +174,7 @@ impl Moon {
             .lock()
             .expect("tokens lock")
             .insert(row.ring_id_hex(), result.device_token.clone());
+        self.apply_sharing_setup_for(&row.ring_id_hex());
         Ok(PairedRing {
             device_token: result.device_token,
             ring: RingInfo::from(&row),

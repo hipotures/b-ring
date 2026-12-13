@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "bring-cli"
-version = "0.1.300"
+version = "0.1.301"
 dependencies = [
  "bring-core",
  "clap",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "bring-core"
-version = "0.1.300"
+version = "0.1.301"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "bring-moon"
-version = "0.1.300"
+version = "0.1.301"
 dependencies = [
  "axum",
  "bring-core",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "bring-share"
-version = "0.1.300"
+version = "0.1.301"
 dependencies = [
  "axum",
  "axum-server",
@@ -459,6 +459,7 @@ dependencies = [
  "bring-core",
  "bring-uniffi",
  "bringd",
+ "getrandom 0.4.3",
  "reqwest",
  "rustls",
  "serde",
@@ -469,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "bring-uniffi"
-version = "0.1.300"
+version = "0.1.301"
 dependencies = [
  "bring-core",
  "getrandom 0.4.3",
@@ -489,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "bringd"
-version = "0.1.300"
+version = "0.1.301"
 dependencies = [
  "axum",
  "axum-server",

@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
@@ -12,16 +12,18 @@ use axum::{
     Json, Router,
     routing::{get, post},
 };
-use bring_core::shares::{self, Registration, View};
+use bring_core::shares::{self, Announcement, GatewayDiscovery, ShareCatalog, View};
 use serde::Deserialize;
 
 const LEASE: Duration = Duration::from_secs(180);
 const MAX_SHARES: usize = 10_000;
+const MAX_RINGS: usize = 1024;
+const MAX_RINGS_PER_ADDRESS: usize = 8;
 
 #[derive(Clone)]
 struct StateData {
-    key: Arc<str>,
     rings: Arc<RwLock<HashMap<[u8; 32], Ring>>>,
+    discovery_key: [u8; 32],
     heartbeat: Arc<RwLock<(Instant, u64)>>,
     heartbeat_interval: Duration,
 }
@@ -31,7 +33,7 @@ struct Ring {
     address: SocketAddr,
     last_seen: Instant,
     client: reqwest::Client,
-    shares: HashMap<String, Option<i64>>,
+    shares: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -40,70 +42,103 @@ struct Target {
     address: SocketAddr,
 }
 
-fn unix_time() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
-
 async fn register(
     State(state): State<StateData>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    bytes: Bytes,
+    Json(reg): Json<Announcement>,
 ) -> StatusCode {
-    let Some(mac) = headers
-        .get("x-bring-signature")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| blake3::Hash::from_hex(v).ok())
-    else {
-        return StatusCode::UNAUTHORIZED;
-    };
-    let Ok(reg) = serde_json::from_slice::<Registration>(&bytes) else {
-        return StatusCode::BAD_REQUEST;
-    };
-    let key = shares::ring_registration_key(&state.key, &reg.pin);
-    if mac != shares::registration_mac(&key, &bytes) {
-        return StatusCode::UNAUTHORIZED;
-    }
-    if reg.revision < 1 || reg.port == 0 || unix_time().abs_diff(reg.sent_at) > 180 {
+    if !shares::lan_address(peer.ip())
+        || reg.revision < 1
+        || reg.port == 0
+        || !shares::valid_token(&reg.nonce)
+    {
         return StatusCode::BAD_REQUEST;
     }
 
     let address = SocketAddr::new(peer.ip(), reg.port);
-    let mut rings = state.rings.write().expect("rings lock");
-    rings.retain(|_, ring| ring.last_seen.elapsed() < LEASE);
-    let previous = rings.get_mut(&reg.pin);
-    let Some(registration) = reg.shares else {
-        return match previous {
-            Some(ring) if ring.revision == reg.revision && ring.address == address => {
-                ring.last_seen = Instant::now();
-                StatusCode::NO_CONTENT
-            }
-            _ => StatusCode::CONFLICT,
-        };
-    };
-    if registration.len() > MAX_SHARES
-        || registration
-            .iter()
-            .any(|entry| !shares::valid_token(&entry.hash))
     {
-        return StatusCode::BAD_REQUEST;
+        let mut rings = state.rings.write().expect("rings lock");
+        rings.retain(|_, ring| ring.last_seen.elapsed() < LEASE);
+        if let Some(ring) = rings.get_mut(&reg.pin)
+            && ring.address == address
+            && ring.revision == reg.revision
+        {
+            ring.last_seen = Instant::now();
+            return StatusCode::NO_CONTENT;
+        }
     }
+
+    // Only the address of the connection is dialled, and only over the
+    // existing Ring certificate. No path, token or upstream URL arrives here.
     let Ok(client) = bring_uniffi::share_proxy_client(reg.pin) else {
         return StatusCode::INTERNAL_SERVER_ERROR;
     };
+    let request = client
+        .get(format!("https://{address}/api/v1/share/catalog"))
+        .header("x-bring-catalog", reg.nonce)
+        .timeout(Duration::from_secs(3));
+    let Ok(response) = request
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+    else {
+        return StatusCode::BAD_GATEWAY;
+    };
+    // Read a bounded catalog even if a LAN peer omits Content-Length.
+    let mut response = response;
+    let mut body = Vec::new();
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(_) => return StatusCode::BAD_GATEWAY,
+        };
+        if body.len() + chunk.len() > 2 * 1024 * 1024 {
+            return StatusCode::PAYLOAD_TOO_LARGE;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let Ok(catalog) = serde_json::from_slice::<ShareCatalog>(&body) else {
+        return StatusCode::BAD_GATEWAY;
+    };
+    if catalog.revision < reg.revision
+        || catalog.shares.len() > MAX_SHARES
+        || catalog
+            .shares
+            .iter()
+            .any(|entry| !shares::valid_token(&entry.hash) || !shares::valid_token(&entry.proof))
+    {
+        return StatusCode::BAD_GATEWAY;
+    }
+
+    let mut rings = state.rings.write().expect("rings lock");
+    if rings
+        .get(&reg.pin)
+        .is_some_and(|ring| ring.revision > catalog.revision)
+    {
+        return StatusCode::CONFLICT;
+    }
+    if !rings.contains_key(&reg.pin)
+        && (rings.len() >= MAX_RINGS
+            || rings
+                .values()
+                .filter(|ring| ring.address.ip() == address.ip())
+                .count()
+                >= MAX_RINGS_PER_ADDRESS)
+    {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
     rings.insert(
         reg.pin,
         Ring {
-            revision: reg.revision,
+            revision: catalog.revision,
             address,
             last_seen: Instant::now(),
             client,
-            shares: registration
+            shares: catalog
+                .shares
                 .into_iter()
-                .map(|entry| (entry.hash, entry.expires_at))
+                .map(|route| (route.hash, route.proof))
                 .collect(),
         },
     );
@@ -111,19 +146,20 @@ async fn register(
 }
 
 fn target(state: &StateData, token: &str) -> Option<Target> {
-    if !shares::valid_token(token) {
+    if token.len() > 129 {
         return None;
     }
     let hash = shares::hash_token(token);
     let rings = state.rings.read().expect("rings lock");
-    let mut matches = rings.values().filter(|ring| {
+    let mut matches = rings.iter().filter(|(pin, ring)| {
         ring.last_seen.elapsed() < LEASE
+            && shares::token_matches_ring(token, pin)
             && ring
                 .shares
                 .get(&hash)
-                .is_some_and(|expiry| expiry.is_none_or(|t| t > unix_time()))
+                .is_some_and(|proof| *proof == shares::route_proof(token, pin))
     });
-    let ring = matches.next()?;
+    let (_, ring) = matches.next()?;
     if matches.next().is_some() {
         return None;
     }
@@ -131,6 +167,52 @@ fn target(state: &StateData, token: &str) -> Option<Target> {
         client: ring.client.clone(),
         address: ring.address,
     })
+}
+
+/// Only a caller that can reach this public gateway learns the proof key for
+/// its discovery request. This endpoint returns no address or Ring information.
+async fn discovery_key(
+    State(state): State<StateData>,
+    Path(challenge): Path<String>,
+) -> impl IntoResponse {
+    if !shares::valid_token(&challenge) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let key = blake3::keyed_hash(&state.discovery_key, challenge.as_bytes());
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        key.to_hex().to_string(),
+    )
+        .into_response()
+}
+
+async fn discover(socket: tokio::net::UdpSocket, key: [u8; 32], port: u16) -> std::io::Result<()> {
+    let mut packet = [0; 128];
+    loop {
+        let (size, peer) = socket.recv_from(&mut packet).await?;
+        if !shares::lan_address(peer.ip()) {
+            continue;
+        }
+        let Ok(challenge) = std::str::from_utf8(&packet[..size]) else {
+            continue;
+        };
+        if !shares::valid_token(challenge) {
+            continue;
+        }
+        let route = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
+        if route.connect(peer).await.is_err() {
+            continue;
+        }
+        let address = SocketAddr::new(route.local_addr()?.ip(), port);
+        let proof_key = blake3::keyed_hash(&key, challenge.as_bytes());
+        let reply = GatewayDiscovery {
+            address,
+            proof: shares::discovery_proof(proof_key.as_bytes(), address),
+        };
+        if let Ok(reply) = serde_json::to_vec(&reply) {
+            let _ = socket.send_to(&reply, peer).await;
+        }
+    }
 }
 
 #[derive(Deserialize, serde::Serialize, Default)]
@@ -424,10 +506,6 @@ async fn telemetry(State(state): State<StateData>) -> impl IntoResponse {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let key = std::env::var("BRING_SHARE_REGISTRATION_KEY")?;
-    if !shares::valid_token(&key) {
-        return Err("invalid registration key".into());
-    }
     let heartbeat_interval = Duration::from_secs(
         std::env::var("HOMESTACK_HEARTBEAT_SECONDS")
             .unwrap_or_else(|_| "60".into())
@@ -436,8 +514,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if heartbeat_interval.is_zero() {
         return Err("invalid heartbeat interval".into());
     }
+    let mut key = [0; 32];
+    getrandom::fill(&mut key)?;
     let state = StateData {
-        key: Arc::from(key),
+        discovery_key: key,
         rings: Default::default(),
         heartbeat: Arc::new(RwLock::new((Instant::now(), 0))),
         heartbeat_interval,
@@ -446,12 +526,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health/ready", get(pulse))
         .route("/health/live", get(pulse))
         .route("/.well-known/homestack/status", get(telemetry))
+        .route("/s/_discover/{challenge}", get(discovery_key))
         .route("/s/{token}", get(browse))
         .route("/s/{token}/file/{id}/{action}", get(file))
         .with_state(state.clone());
     let private = Router::new()
         .route("/register", post(register))
-        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(4096))
         .with_state(state.clone());
     let web = tokio::net::TcpListener::bind(
         std::env::var("BRING_SHARE_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into()),
@@ -461,6 +542,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("BRING_SHARE_PRIVATE_LISTEN").unwrap_or_else(|_| "0.0.0.0:8081".into()),
     )
     .await?;
+    let registration_port = registration.local_addr()?.port();
+    let discovery = tokio::net::UdpSocket::bind(("0.0.0.0", registration_port)).await?;
     let port = web.local_addr()?.port();
     tokio::spawn(async move {
         use tokio::io::AsyncWriteExt;
@@ -488,6 +571,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listeners = async {
         tokio::try_join!(
             axum::serve(web, public).into_future(),
+            discover(discovery, key, registration_port),
             axum::serve(
                 registration,
                 private.into_make_service_with_connect_info::<SocketAddr>()

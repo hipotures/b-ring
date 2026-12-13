@@ -111,6 +111,8 @@ fun AppSettingsScreen(vm: AppViewModel) {
         val pairing by vm.pairing.collectAsStateWithLifecycle()
         (pairing as? AppViewModel.Pairing.Paired)?.let { RingsPanel(it.rings, demoMode) }
 
+        if (!demoMode) SharingSettingsPanel()
+
         PermissionsPanel(storage)
 
         Panel(title = "Appearance") {

@@ -1,15 +1,18 @@
 //! Share management by paired devices, and scoped read-only access for recipients.
 
-use std::net::SocketAddr;
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use bring_core::RelPath;
 use bring_core::db::DbError;
-use bring_core::shares::{self, RegisteredShare, Registration, SharedFile, View};
+use bring_core::shares::{
+    self, Announcement, GatewaySettings, ShareCatalog, ShareRoute, SharedFile, View,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -24,12 +27,12 @@ const VISIBLE: &str = "f.deleted = 0 AND
         WHERE ft.file_id = f.id AND ft.via <> 'off'
           AND (t.kind = 'trash' OR t.id = (SELECT value FROM meta WHERE key = 'hidden_tag')))";
 const SIZE: i64 = 100;
+const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Deserialize, Serialize)]
-pub struct Settings {
-    private_url: String,
-    public_url: String,
-    key: String,
+struct PendingCatalog {
+    nonce: String,
+    peers: Vec<IpAddr>,
+    expires: Instant,
 }
 
 #[derive(Deserialize)]
@@ -62,31 +65,25 @@ pub struct List {
 pub(crate) struct Sharing {
     pin: [u8; 32],
     port: std::sync::Arc<std::sync::atomic::AtomicU16>,
-    client: reqwest::Client,
+    catalog_nonce: std::sync::Arc<std::sync::Mutex<Option<PendingCatalog>>>,
     lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     online: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Sharing {
-    pub(crate) fn new(pin: [u8; 32]) -> Result<Self, reqwest::Error> {
+    pub(crate) fn new(pin: [u8; 32]) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Ok(Self {
+        Self {
             pin,
             port: Default::default(),
-            client: reqwest::Client::builder()
-                .use_rustls_tls()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(3))
-                .build()?,
+            catalog_nonce: Default::default(),
             lock: Default::default(),
             online: Default::default(),
-        })
+        }
     }
 
     pub(crate) async fn run(self, db: Db, address: SocketAddr) {
-        self.port
-            .store(address.port(), std::sync::atomic::Ordering::Relaxed);
+        self.port.store(address.port(), Ordering::Relaxed);
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
             tick.tick().await;
@@ -96,14 +93,13 @@ impl Sharing {
 
     async fn refresh(&self, db: &Db) -> bool {
         let _guard = self.lock.lock().await;
-        let port = self.port.load(std::sync::atomic::Ordering::Relaxed);
+        let port = self.port.load(Ordering::Relaxed);
         let online = if port == 0 {
             false
         } else {
             self.sync(db, port).await.unwrap_or(false)
         };
-        self.online
-            .store(online, std::sync::atomic::Ordering::Relaxed);
+        self.online.store(online, Ordering::Relaxed);
         online
     }
 
@@ -115,69 +111,108 @@ impl Sharing {
                 Some((settings, revision))
             })
             .await?;
-        let mut message = Registration {
-            sent_at: now_secs(),
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).ok()?;
+        let nonce = bring_core::codec::hex_encode(&bytes);
+        let message = Announcement {
             revision,
             port,
             pin: self.pin,
-            shares: None,
+            nonce: nonce.clone(),
         };
-        let status = send(&self.client, &settings, &message).await?;
-        if status == StatusCode::NO_CONTENT {
-            return Some(true);
+        let request = tokio::time::timeout(ANNOUNCE_TIMEOUT, self.announce(&settings, &message));
+        let status = request.await;
+        *self.catalog_nonce.lock().expect("catalog nonce lock") = None;
+        Some(status.ok().flatten() == Some(StatusCode::NO_CONTENT))
+    }
+    async fn announce(
+        &self,
+        settings: &GatewaySettings,
+        message: &Announcement,
+    ) -> Option<StatusCode> {
+        let url = reqwest::Url::parse(&format!("{}/register", settings.private_url)).ok()?;
+        let host = url.host_str()?.trim_matches(['[', ']']);
+        let port = url.port_or_known_default()?;
+        let addresses: Vec<_> = tokio::net::lookup_host((host, port))
+            .await
+            .ok()?
+            .filter(|address| shares::lan_address(address.ip()))
+            .collect();
+        if addresses.is_empty() {
+            return None;
         }
-        if status != StatusCode::CONFLICT {
-            return Some(false);
-        }
-        let (revision, registered) = db
-            .call(|c| {
-                let revision = c.query_row(REVISION, [], |r| r.get(0)).ok()?;
-                let mut query = c
-                    .prepare(
-                        "SELECT token, expires_at FROM shares WHERE revoked = 0
-                AND (expires_at IS NULL OR expires_at > ?1)",
-                    )
-                    .ok()?;
-                let registered = query
-                    .query_map([now_secs()], |r| {
-                        Ok(RegisteredShare {
-                            hash: shares::hash_token(&r.get::<_, String>(0)?),
-                            expires_at: r.get(1)?,
-                        })
-                    })
-                    .ok()?
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()?;
-                Some((revision, registered))
-            })
-            .await?;
-        message.revision = revision;
-        message.sent_at = now_secs();
-        message.shares = Some(registered);
-        Some(send(&self.client, &settings, &message).await? == StatusCode::NO_CONTENT)
+        let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(host, &addresses)
+            .build()
+            .ok()?;
+        *self.catalog_nonce.lock().expect("catalog nonce lock") = Some(PendingCatalog {
+            nonce: message.nonce.clone(),
+            peers: addresses.iter().map(|address| address.ip()).collect(),
+            expires: Instant::now() + ANNOUNCE_TIMEOUT,
+        });
+        Some(client.post(url).json(message).send().await.ok()?.status())
     }
 }
 
-async fn send(
-    client: &reqwest::Client,
-    settings: &Settings,
-    msg: &Registration,
-) -> Option<StatusCode> {
-    let bytes = serde_json::to_vec(msg).ok()?;
-    let signature = shares::registration_mac(&settings.key, &bytes);
-    Some(
-        client
-            .post(format!("{}/register", settings.private_url))
-            .header("x-bring-signature", signature.to_hex().as_str())
-            .body(bytes)
-            .send()
-            .await
-            .ok()?
-            .status(),
-    )
+/// The gateway fetches the catalog over the existing Ring HTTPS listener.
+pub async fn catalog(
+    State(state): State<AppState>,
+    lan: Option<Extension<crate::serve::LanHttps>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let (Some(_), Some(Extension(ConnectInfo(peer)))) = (lan, peer) else {
+        return Err(missing());
+    };
+    let received = headers.get("x-bring-catalog").and_then(|v| v.to_str().ok());
+    let permitted = {
+        let mut pending = state
+            .sharing
+            .catalog_nonce
+            .lock()
+            .expect("catalog nonce lock");
+        if pending.as_ref().is_some_and(|catalog| {
+            Some(catalog.nonce.as_str()) == received
+                && catalog.expires > Instant::now()
+                && catalog
+                    .peers
+                    .iter()
+                    .any(|ip| ip.to_canonical() == peer.ip().to_canonical())
+        }) {
+            pending.take();
+            true
+        } else {
+            false
+        }
+    };
+    if !permitted {
+        return Err(missing());
+    }
+    let pin = state.sharing.pin;
+    let catalog = state.db.call(move |c| -> Result<_, DbError> {
+        let tx = c.transaction()?;
+        let revision = tx.query_row(REVISION, [], |row| row.get(0))?;
+        let shares = tx.prepare(
+            "SELECT token FROM shares WHERE revoked = 0 AND (expires_at IS NULL OR expires_at > ?1)",
+        )?
+        .query_map([now_secs()], |row| {
+            let token: String = row.get(0)?;
+            Ok(ShareRoute {
+                hash: shares::hash_token(&token),
+                proof: shares::route_proof(&token, &pin),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+        tx.commit()?;
+        Ok(ShareCatalog { revision, shares })
+    }).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(catalog)))
 }
 
-fn settings(c: &Connection) -> Result<Option<Settings>, DbError> {
+fn settings(c: &Connection) -> Result<Option<GatewaySettings>, DbError> {
     let json: Option<String> = c
         .query_row(
             "SELECT value FROM meta WHERE key = 'sharing_config'",
@@ -208,27 +243,24 @@ fn base(raw: &str, public: bool) -> Result<String, ApiError> {
 
 pub async fn configure(
     State(state): State<AppState>,
-    Json(mut req): Json<Settings>,
+    Json(mut req): Json<GatewaySettings>,
 ) -> Result<StatusCode, ApiError> {
     req.public_url = base(&req.public_url, true)?;
     req.private_url = base(&req.private_url, false)?;
-    if !shares::valid_token(&req.key) {
-        return Err(ApiError::bad_request(
-            "use the 64-character HomeStack registration key",
-        ));
-    }
-    req.key = shares::ring_registration_key(&req.key, &state.sharing.pin);
     let json = serde_json::to_string(&req).map_err(ApiError::internal)?;
     state
         .db
         .call(move |c| -> Result<(), DbError> {
             let tx = c.transaction()?;
-            tx.execute(
+            let changed = tx.execute(
                 "INSERT INTO meta(key,value) VALUES ('sharing_config',?1)
-            ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                 WHERE meta.value <> excluded.value",
                 [json],
             )?;
-            tx.execute(ADVANCE, [])?;
+            if changed > 0 {
+                tx.execute(ADVANCE, [])?;
+            }
             tx.commit()?;
             Ok(())
         })
@@ -253,10 +285,7 @@ fn read_share(row: &rusqlite::Row<'_>, db: &Connection, base: &str) -> rusqlite:
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
-    let online = state
-        .sharing
-        .online
-        .load(std::sync::atomic::Ordering::Relaxed);
+    let online = state.sharing.online.load(Ordering::Relaxed);
     let list = state.db.call(move |c| -> Result<_, DbError> {
         let config = settings(c)?;
         let shares = if let Some(config) = &config {
@@ -296,7 +325,7 @@ pub async fn create(
     };
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(ApiError::internal)?;
-    let token = bring_core::Blake3Hash(random).to_string();
+    let token = shares::share_token(&random, &state.sharing.pin);
     let share = state
         .db
         .call(move |c| -> Result<_, ApiError> {
@@ -365,7 +394,7 @@ pub async fn revoke(
 }
 
 fn active(c: &Connection, token: &str) -> Result<(String, Option<i64>), ApiError> {
-    if !shares::valid_token(token) || settings(c)?.is_none() {
+    if token.len() > 129 || settings(c)?.is_none() {
         return Err(missing());
     }
     c.query_row(

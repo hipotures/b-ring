@@ -92,7 +92,7 @@ impl Ring {
         }
 
         let tls = TlsIdentity::load_or_create(&config.tls_dir())?;
-        let sharing = server::shares::Sharing::new(tls.cert_sha256)?;
+        let sharing = server::shares::Sharing::new(tls.cert_sha256);
         let db = Db::open(&config.db_path())?;
         let ring_id = store::ring_id_hex(&db.lock())?;
         let stream_key: [u8; 32] = bring_core::db::ring_meta_blob(&db.lock(), "stream_key")?;

@@ -30,6 +30,7 @@ const RING_MIGRATIONS: &[&str] = &[
     include_str!("ring/0013_file_notes.sql"),
     include_str!("ring/0014_file_meta.sql"),
     include_str!("ring/0015_shares.sql"),
+    include_str!("ring/0016_sharing_setup.sql"),
 ];
 const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0001_init.sql"),
@@ -48,6 +49,7 @@ const MOON_MIGRATIONS: &[&str] = &[
     include_str!("moon/0014_notes.sql"),
     include_str!("moon/0015_search_text.sql"),
     include_str!("moon/0016_entry_meta.sql"),
+    include_str!("moon/0017_sharing.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -230,6 +232,8 @@ mod tests {
                 "outbox",
                 "ring_mounts",
                 "rings",
+                "sharing_setup",
+                "sharing_setup_applied",
                 "sync_cursor",
                 "watched_folders"
             ]

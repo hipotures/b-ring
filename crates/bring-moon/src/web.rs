@@ -111,6 +111,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/folders/{id}", delete(remove_folder))
         .route("/api/sync", post(sync_now))
         .route("/api/hidden", post(set_hidden))
+        .route("/api/sharing", get(sharing_setup).put(set_sharing_setup))
         .route("/api/rings/{ring}/forget", post(forget_ring))
         .route("/api/rings/{ring}/rename", post(rename_ring))
         .route("/api/rings/{ring}/settings", post(ring_settings))
@@ -813,6 +814,26 @@ async fn rename_ring(
 struct RingSwitches {
     show_tags: Option<bool>,
     show_trash: Option<bool>,
+}
+
+async fn sharing_setup(State(web): State<Arc<Web>>) -> ApiResult<bring_uniffi::SharingSetup> {
+    let app = web.app.clone();
+    Ok(Json(blocking(move || Ok(app.moon.sharing_setup()?)).await?))
+}
+
+#[derive(Deserialize)]
+struct SharingAddress {
+    address: String,
+}
+
+async fn set_sharing_setup(
+    State(web): State<Arc<Web>>,
+    Json(req): Json<SharingAddress>,
+) -> ApiResult<bring_uniffi::SharingSetup> {
+    let app = web.app.clone();
+    let setup = blocking(move || Ok(app.moon.set_sharing_setup(req.address)?)).await?;
+    web.wake();
+    Ok(Json(setup))
 }
 
 /// The Ring's switches (on the Ring, for all its devices).

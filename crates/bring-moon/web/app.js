@@ -4587,6 +4587,14 @@ function settingsView() {
           <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" id="rings-check">Check again</button></header>
         <div class="tm-panel__body bm-stack"><p class="tm-meta">The Rings this computer is paired with: where they are, whether they answer, their version and their devices.</p>
           <div class="bm-stack" id="rings-list"></div></div></section>
+      <section class="tm-panel" aria-labelledby="h-sharing"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-sharing">Sharing</h2></header>
+        <form id="sharing-setup" class="tm-panel__body bm-stack">
+          <label class="tm-field"><span class="tm-label">Sharing service address</span>
+            <input name="address" class="tm-input" type="url" autocomplete="off" spellcheck="false" required disabled>
+          </label>
+          <p class="tm-meta" role="status">Reading sharing settings…</p>
+          <div class="bm-actions"><button class="tm-btn tm-btn--primary" disabled>Save</button></div>
+        </form></section>
       <section class="tm-panel" aria-labelledby="h-look"><header class="tm-panel__head"><h2 class="tm-panel__title" id="h-look">Appearance</h2></header>
         <div class="tm-panel__body"><fieldset class="tm-segmented" id="theme" aria-label="Theme"><legend class="tm-sr-only">Theme</legend>
           ${themes.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="theme" value="${id}" ${id === cur ? "checked" : ""}>${label}</label>`).join("")}
@@ -4685,6 +4693,35 @@ function settingsView() {
       };
       checkRings();
       $("#rings-check", root).addEventListener("click", checkRings);
+      const shareForm = $("#sharing-setup", root);
+      const shareAddress = $("input", shareForm);
+      const shareSave = $("button", shareForm);
+      const shareStatus = $("[role=status]", shareForm);
+      const showShareStatus = ({ address, applied, total }, clear) => {
+        if (clear) shareAddress.value = address;
+        shareStatus.textContent = address
+          ? `${applied} of ${total} paired Rings configured. Offline Rings update when they reconnect.`
+          : "This address applies to all paired Rings.";
+      };
+      api("GET", "/api/sharing").then((value) => showShareStatus(value, true)).catch((error) => {
+        shareStatus.textContent = error.message;
+      }).finally(() => {
+        shareAddress.disabled = false;
+        shareSave.disabled = false;
+      });
+      shareForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        shareSave.disabled = true;
+        shareStatus.textContent = "Connecting to the share service…";
+        try {
+          const value = await api("PUT", "/api/sharing", { address: shareAddress.value.trim() });
+          showShareStatus(value, true);
+        } catch (error) {
+          shareStatus.textContent = error.message;
+        } finally {
+          shareSave.disabled = false;
+        }
+      });
       $("#tag-pick", root).addEventListener("change", (e) => setPref("bm-tag-pick", e.target.value));
       $("#tag-groups", root).addEventListener("change", (e) => setPref("bm-tag-groups", e.target.value));
       $("#hidden-show", root).addEventListener("change", (e) => setHidden(e.target.value === "show"));

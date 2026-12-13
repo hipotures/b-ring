@@ -15,6 +15,7 @@ mod client;
 mod error;
 mod pairing;
 mod patches;
+mod sharing;
 mod store;
 mod sync;
 
@@ -37,6 +38,7 @@ use serde::de::DeserializeOwned;
 pub use channels::SoundReceiver;
 pub use error::MoonError;
 pub use pairing::{PairedRing, PairingSas};
+pub use sharing::SharingSetup;
 pub use store::WatchedFolder;
 pub use sync::{FreeReport, IndexReport, OutboxReport, ScanReport, SyncReport, VerifyReport};
 
@@ -563,6 +565,7 @@ pub struct Moon {
     /// HTTP clients keyed by hex `ring_id`.
     clients: Mutex<HashMap<String, Clients>>,
     pending: Mutex<Option<pairing::PendingPairing>>,
+    sharing_apply: tokio::sync::Mutex<()>,
     /// Fallback policy when a Ring has no per-Ring threshold saved.
     policy: Mutex<OffloadPolicy>,
     /// Serialises sync operations (scan, index, outbox).
@@ -1040,6 +1043,7 @@ impl Moon {
             routes: Mutex::default(),
             clients: Mutex::default(),
             pending: Mutex::default(),
+            sharing_apply: tokio::sync::Mutex::default(),
             policy: Mutex::default(),
             work: Mutex::default(),
             cancel: AtomicBool::new(false),
@@ -1545,7 +1549,10 @@ impl Moon {
         let _w = self.work();
         self.cancel.store(false, Ordering::Relaxed);
         let s = self.session_for(&ring_id)?;
-        self.rt.block_on(self.sync_index_inner(&s))
+        self.rt.block_on(async {
+            let _ = self.apply_sharing_setup(&s).await;
+            self.sync_index_inner(&s).await
+        })
     }
 
     /// Waits up to `timeout_secs` (at most 60) for `ring_id` to have index
@@ -1556,12 +1563,14 @@ impl Moon {
         let s = self.session_for(&ring_id)?;
         let since = store::cursor(&self.db(), s.ring.id)?;
         let timeout = timeout_secs.clamp(1, bring_core::api::INDEX_WAIT_MAX_SECS);
-        let r: IndexWaitResponse = self.rt.block_on(
+        let r: IndexWaitResponse = self.rt.block_on(async {
+            let _ = self.apply_sharing_setup(&s).await;
             s.json(
                 s.get(&format!("/index/wait?since={since}&timeout={timeout}"))
                     .timeout(Duration::from_secs(timeout + 20)),
-            ),
-        )?;
+            )
+            .await
+        })?;
         Ok(r.seq > since)
     }
 
@@ -1613,6 +1622,7 @@ impl Moon {
         self.cancel.store(false, Ordering::Relaxed);
         let s = self.session_for(&ring_id)?;
         self.rt.block_on(async {
+            let _ = self.apply_sharing_setup(&s).await;
             // Best effort: a Ring before libraries in devices' folders has
             // no `/folders`; the mounts stored last stay.
             let _ = self.report_folders(&s).await;
@@ -2108,7 +2118,6 @@ impl Moon {
             || path.starts_with("/jobs/")
             || path.starts_with("/meta/")
             || path == "/shares"
-            || path == "/shares/config"
             || path
                 .strip_prefix("/shares/")
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
