@@ -60,7 +60,7 @@ fn main() {
 
     let mut code = String::from("pub static ASSETS: &[(&str, &[u8])] = &[\n");
     emit_dir(&mut code, &web_root, "");
-    for pkg in ["the-mechanics", "leaflet", "supercluster"] {
+    for pkg in ["the-mechanics", "leaflet", "supercluster", "openseadragon"] {
         emit_dir(&mut code, &vendor_root.join(pkg), &format!("vendor/{pkg}"));
     }
     code.push_str("];\n");

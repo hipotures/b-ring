@@ -192,79 +192,139 @@ function openViewer(files, start, more) {
     stage.querySelectorAll("video, audio").forEach((m) => { m.pause(); m.removeAttribute("src"); m.load(); });
   }
 
-  // Image zoom & pan state (reset on each file change).
-  let scale = 1;
-  let tx = 0;
-  let ty = 0;
-  let fullLoaded = false;
-  let dragging = null;
-  let zoomBadge = null;
-
-  function currentImg() {
-    return stage.querySelector("img.bm-viewer__img");
+  // OpenSeadragon zoom (same mechanism as bring-moon).
+  let zoom = null;
+  let shown = 0;
+  const dpr = () => window.devicePixelRatio || 1;
+  const zoomImg = () => stage.querySelector(":scope > img.bm-viewer__img");
+  const zoomed = () => !!zoom?.osd && zoom.osd.viewport.getZoom() > zoom.osd.viewport.getHomeZoom() * 1.01;
+  function topItem() {
+    const w = zoom?.osd?.world;
+    return w && w.getItemCount() ? w.getItemAt(w.getItemCount() - 1) : null;
   }
-
-  function applyZoom() {
-    const img = currentImg();
-    if (!img) return;
-    if (scale <= 1.01) {
-      scale = 1;
-      tx = 0;
-      ty = 0;
-      img.style.transform = "";
-      img.classList.remove("is-zoomed", "is-dragging");
-      if (zoomBadge) zoomBadge.hidden = true;
-      return;
-    }
-    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
-    img.classList.add("is-zoomed");
-    if (!zoomBadge) {
-      zoomBadge = document.createElement("span");
-      zoomBadge.className = "bm-zoom__level";
-      stage.append(zoomBadge);
-    }
-    zoomBadge.textContent = `${Math.round(scale * 100)}%`;
-    zoomBadge.hidden = false;
-    // Upgrade from preview to full-resolution original once zoomed in.
+  function zoomPoint(at) {
+    if (!at || !zoom?.box) return undefined;
+    const r = zoom.box.getBoundingClientRect();
+    return zoom.osd.viewport.pointFromPixel(new window.OpenSeadragon.Point(at.x - r.left, at.y - r.top));
+  }
+  function zoomLevel() {
+    if (!zoom?.osd || !zoom.box) return;
+    const badge = $(".bm-zoom__level", zoom.box);
+    if (!badge) return;
+    const it = topItem();
+    if (!it || !zoomed()) { badge.hidden = true; return; }
+    const pct = Math.round(it.viewportToImageZoom(zoom.osd.viewport.getZoom()) * dpr() * 100);
+    badge.textContent = `${pct}%`;
+    badge.hidden = false;
+  }
+  function zoomApply(how) {
+    if (!zoom) return;
+    if (zoom.pending) { zoom.pending.push(how); return; }
+    const vp = zoom.osd.viewport;
+    const at = zoomPoint(how.at);
+    if (how.home) vp.goHome();
+    else if (how.full) {
+      const it = topItem();
+      if (it) vp.zoomTo(it.imageToViewportZoom(1 / dpr()), at);
+    } else vp.zoomBy(how.by, at);
+    vp.applyConstraints();
+  }
+  function zoomPan(key) {
+    if (!zoom?.osd) return;
+    const vp = zoom.osd.viewport;
+    const step = 0.25 / vp.getZoom();
+    const dx = key === "ArrowLeft" ? -step : key === "ArrowRight" ? step : 0;
+    const dy = key === "ArrowUp" ? -step : key === "ArrowDown" ? step : 0;
+    vp.panBy(new window.OpenSeadragon.Point(dx, dy));
+    vp.applyConstraints();
+  }
+  function endZoom() {
+    if (!zoom) return;
+    const z = zoom;
+    zoom = null;
+    z.osd?.destroy();
+    z.box?.remove();
+    const img = zoomImg();
+    if (img) img.style.visibility = "";
+  }
+  async function startZoom(how) {
+    if (zoom) return zoomApply(how);
     const f = files[i];
-    if (!fullLoaded && f && SHOWABLE.test(f.mime || "")) {
-      fullLoaded = true;
-      const orig = viewUrl(f);
-      if (img.src !== new URL(orig, location.href).href) {
-        const hi = new Image();
-        hi.onload = () => { if (currentImg() === img) img.src = orig; };
-        hi.src = orig;
+    const img = zoomImg();
+    if (!img?.naturalWidth || kind(f) !== "image") return;
+    const my = shown;
+    const z = zoom = { f, osd: null, box: null, pending: [how] };
+    if (!window.OpenSeadragon) {
+      try {
+        await new Promise((ok, fail) => {
+          const s = document.createElement("script");
+          s.src = "/s/_assets/vendor/openseadragon/openseadragon.min.js";
+          s.onload = ok;
+          s.onerror = fail;
+          document.head.append(s);
+        });
+      } catch { if (zoom === z) zoom = null; return; }
+    }
+    if (zoom !== z || my !== shown) return;
+    const box = document.createElement("div");
+    box.className = "bm-zoom";
+    box.innerHTML = `<span class="bm-zoom__level tm-num" hidden></span>`;
+    stage.append(box);
+    const osd = window.OpenSeadragon({
+      element: box,
+      tileSources: { type: "image", url: img.currentSrc || img.src },
+      showNavigationControl: false,
+      animationTime: 0.3,
+      visibilityRatio: 1,
+      constrainDuringPan: true,
+      minZoomImageRatio: 1,
+      maxZoomPixelRatio: 2,
+      minPixelRatio: 0.9,
+      zoomPerScroll: 1.25,
+      gestureSettingsMouse: { clickToZoom: false, dblClickToZoom: false },
+      gestureSettingsTouch: { clickToZoom: false, dblClickToZoom: false, pinchToZoom: true, flickEnabled: true },
+    });
+    z.osd = osd;
+    z.box = box;
+    osd.addHandler("canvas-key", (e) => { e.preventDefaultAction = true; });
+    osd.addHandler("canvas-double-click", (e) => {
+      e.preventDefaultAction = true;
+      if (zoomed()) osd.viewport.goHome();
+      else {
+        const it = topItem();
+        if (it) osd.viewport.zoomTo(it.imageToViewportZoom(1 / dpr()), osd.viewport.pointFromPixel(e.position));
       }
-    }
-  }
-
-  function zoomBy(factor, cx = null, cy = null) {
-    const img = currentImg();
-    if (!img) return;
-    const prev = scale;
-    const next = Math.max(1, Math.min(8, prev * factor));
-    if (next === prev) return;
-    if (next <= 1.01) {
-      scale = 1; tx = 0; ty = 0;
-    } else if (cx != null && cy != null) {
-      const rect = stage.getBoundingClientRect();
-      const ox = cx - (rect.left + rect.width / 2);
-      const oy = cy - (rect.top + rect.height / 2);
-      const ratio = next / prev;
-      tx = ox - (ox - tx) * ratio;
-      ty = oy - (oy - ty) * ratio;
-      scale = next;
-    } else {
-      const ratio = next / prev;
-      tx *= ratio;
-      ty *= ratio;
-      scale = next;
-    }
-    applyZoom();
-  }
-
-  function resetZoom() {
-    scale = 1; tx = 0; ty = 0; fullLoaded = false; dragging = null; zoomBadge = null;
+    });
+    osd.addHandler("animation", zoomLevel);
+    osd.addHandler("animation-finish", zoomLevel);
+    osd.addOnceHandler("open", () => {
+      const it = osd.world.getItemAt(0);
+      const ready = () => {
+        if (zoom !== z) return;
+        img.style.visibility = "hidden";
+        const todo = z.pending;
+        z.pending = null;
+        for (const h of todo) zoomApply(h);
+      };
+      if (it.getFullyLoaded()) ready();
+      else it.addOnceHandler("fully-loaded-change", ready);
+      // Upgrade from preview to full-resolution original when browser-showable.
+      if (SHOWABLE.test(f.mime || "") && previewUrl(f)) {
+        const orig = viewUrl(f);
+        osd.addSimpleImage({
+          url: orig,
+          x: 0,
+          y: 0,
+          width: 1,
+          success: (ev) => {
+            if (zoom !== z) return;
+            osd.viewport.maxZoomLevel = ev.item.imageToViewportZoom(2 / dpr());
+            osd.viewport.applyConstraints();
+            zoomLevel();
+          },
+        });
+      }
+    });
   }
 
   function renderDetails(f, meta = null) {
@@ -329,7 +389,8 @@ function openViewer(files, start, more) {
 
   function show() {
     stopMedia();
-    resetZoom();
+    endZoom();
+    shown++;
     const f = files[i];
     if (!f) return;
     $("#vw-name", d).textContent = f.name;
@@ -402,12 +463,19 @@ function openViewer(files, start, more) {
 
   const onKey = (e) => {
     if (!d.open || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomBy(1.4); return; }
-    if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomBy(1 / 1.4); return; }
-    if (e.key === "0") { e.preventDefault(); scale = 1; applyZoom(); return; }
-    if (e.key === "1") { e.preventDefault(); scale = scale > 1.01 ? 1 : 2.5; tx = 0; ty = 0; applyZoom(); return; }
-    if (e.key === "ArrowLeft" && scale <= 1.01) { e.preventDefault(); go(-1); }
-    else if (e.key === "ArrowRight" && scale <= 1.01) { e.preventDefault(); go(1); }
+    if (zoom || zoomImg()) {
+      const k = e.key;
+      if (zoomed() && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(k)) {
+        e.preventDefault(); e.stopPropagation(); return zoomPan(k);
+      }
+      if (zoomed() && k === "Escape") { e.preventDefault(); e.stopPropagation(); return zoomApply({ home: true }); }
+      if (k === "+" || k === "=") { e.preventDefault(); e.stopPropagation(); return startZoom({ by: 1.5 }); }
+      if (k === "1") { e.preventDefault(); e.stopPropagation(); return startZoom({ full: true }); }
+      if (zoom && (k === "-" || k === "_")) { e.preventDefault(); e.stopPropagation(); return zoomApply({ by: 1 / 1.5 }); }
+      if (zoom && k === "0") { e.preventDefault(); e.stopPropagation(); return zoomApply({ home: true }); }
+    }
+    if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
     else if (e.key === "Home") { e.preventDefault(); i = 0; show(); }
     else if (e.key === "End") { e.preventDefault(); i = files.length - 1; show(); }
     else if (e.key === "i" && !e.shiftKey) { e.preventDefault(); toggleInfo(); }
@@ -415,65 +483,23 @@ function openViewer(files, start, more) {
   document.addEventListener("keydown", onKey, true);
 
   stage.addEventListener("wheel", (e) => {
-    if (!currentImg()) return;
+    if (zoom || !zoomImg() || e.deltaY >= 0) return;
     e.preventDefault();
-    zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY);
+    startZoom({ by: 1.25, at: { x: e.clientX, y: e.clientY } });
   }, { passive: false });
 
   stage.addEventListener("dblclick", (e) => {
-    if (!currentImg()) return;
+    if (zoom || !zoomImg()) return;
     e.preventDefault();
-    if (scale > 1.01) { scale = 1; applyZoom(); }
-    else zoomBy(2.5, e.clientX, e.clientY);
+    startZoom({ full: true, at: { x: e.clientX, y: e.clientY } });
   });
-
-  stage.addEventListener("pointerdown", (e) => {
-    const img = currentImg();
-    if (!img || scale <= 1.01 || e.button !== 0) return;
-    e.preventDefault();
-    dragging = { id: e.pointerId, x: e.clientX, y: e.clientY, tx, ty };
-    img.classList.add("is-dragging");
-    stage.setPointerCapture(e.pointerId);
-  });
-  stage.addEventListener("pointermove", (e) => {
-    if (!dragging || dragging.id !== e.pointerId) return;
-    tx = dragging.tx + (e.clientX - dragging.x);
-    ty = dragging.ty + (e.clientY - dragging.y);
-    applyZoom();
-  });
-  const endDrag = (e) => {
-    if (!dragging || dragging.id !== e.pointerId) return;
-    dragging = null;
-    currentImg()?.classList.remove("is-dragging");
-  };
-  stage.addEventListener("pointerup", endDrag);
-  stage.addEventListener("pointercancel", endDrag);
 
   let touchX = null;
-  let pinch = null;
   stage.addEventListener("touchstart", (e) => {
-    if (e.touches.length === 2 && currentImg()) {
-      touchX = null;
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinch = { dist: Math.hypot(dx, dy), scale };
-      return;
-    }
-    touchX = e.touches.length === 1 && scale <= 1.01 && !e.target.closest("video, audio") ? e.touches[0].clientX : null;
+    touchX = e.touches.length === 1 && !zoomed() && !e.target.closest("video, audio") ? e.touches[0].clientX : null;
+    if (e.touches.length === 2 && !zoom && zoomImg()) startZoom({ by: 1 });
   }, { passive: true });
-  stage.addEventListener("touchmove", (e) => {
-    if (!pinch || e.touches.length !== 2 || !currentImg()) return;
-    e.preventDefault();
-    const dx = e.touches[0].clientX - e.touches[1].clientX;
-    const dy = e.touches[0].clientY - e.touches[1].clientY;
-    const dist = Math.hypot(dx, dy);
-    if (pinch.dist > 0) {
-      scale = Math.max(1, Math.min(8, pinch.scale * (dist / pinch.dist)));
-      applyZoom();
-    }
-  }, { passive: false });
   stage.addEventListener("touchend", (e) => {
-    if (e.touches.length < 2) pinch = null;
     if (touchX === null) return;
     const dx = e.changedTouches[0].clientX - touchX;
     if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
@@ -481,10 +507,11 @@ function openViewer(files, start, more) {
   });
 
   d.addEventListener("cancel", (e) => {
-    if (scale > 1.01) { e.preventDefault(); scale = 1; applyZoom(); }
+    if (zoomed()) { e.preventDefault(); zoomApply({ home: true }); }
   });
 
   d.addEventListener("close", () => {
+    endZoom();
     document.removeEventListener("keydown", onKey, true);
     stopMedia();
     d.remove();
