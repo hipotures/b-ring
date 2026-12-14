@@ -840,7 +840,7 @@ function calendarView() {
     }
   }
 
-  function renderYearGrid(year, byDate, maxDay) {
+  function renderYearGrid(year, byDate, maxDay, total) {
     const first = new Date(Date.UTC(year, 0, 1));
     const pad = (first.getUTCDay() + 6) % 7; // Monday first
     const cells = [];
@@ -859,7 +859,7 @@ function calendarView() {
       if (n) cells.push(`<button type="button" class="bm-cal__d bm-cal__d--${lv}${on}" data-cal-date="${iso}" data-tm-tip="${esc(calDate(iso, { day: "numeric", month: "short", year: "numeric" }))} · ${plural(n, "file", "files")}" aria-label="${esc(iso)}: ${n}"></button>`);
       else cells.push(`<span class="bm-cal__d"></span>`);
     }
-    return `<section class="bm-cal__year"><h2 class="bm-cal__title"><span>${year}</span></h2>
+    return `<section class="bm-cal__year"><h2 class="bm-cal__title"><span class="tm-num">${year}</span><span class="tm-meta tm-num">${num(total)}</span></h2>
       <div class="bm-cal__scroll"><div class="bm-cal__grid">${months.join("")}
         <span class="bm-cal__wd" style="grid-row:2">Mon</span><span class="bm-cal__wd" style="grid-row:4">Wed</span><span class="bm-cal__wd" style="grid-row:6">Fri</span>
         <div class="bm-cal__days">${cells.join("")}</div></div></div></section>`;
@@ -868,12 +868,15 @@ function calendarView() {
   function render() {
     const box = $("#cal-body", root);
     if (!cal) return;
+    const slot = CAL_KINDS.find(([id]) => id === kindSel)?.[2] ?? -1;
     const byDate = new Map();
     const byYear = new Map();
     let maxDay = 0;
+    let dated = 0;
     for (const row of cal.days || []) {
       const n = countFor(row);
       if (!n) continue;
+      dated += n;
       byDate.set(row[0], n);
       if (n > maxDay) maxDay = n;
       const y = Number(row[0].slice(0, 4));
@@ -883,6 +886,10 @@ function calendarView() {
       yr.total += n;
       yr.months[m] += n;
     }
+    const u = cal.undated || [0, 0, 0];
+    const undated = slot < 0 ? u[0] + u[1] + u[2] : (u[slot] || 0);
+    const metaEl = $("#cal-counts", root);
+    if (metaEl) metaEl.textContent = `${num(dated)} dated${undated ? ` · ${num(undated)} without a date` : ""}`;
     const years = [...byYear.keys()].sort((a, b) => b - a);
     if (!years.length) {
       box.innerHTML = `<div class="tm-state"><div class="tm-state__icon">${icon("calendar")}</div><h2 class="tm-state__title">No dated files</h2><p class="tm-state__body">None of the shared files have capture dates indexed.</p></div>`;
@@ -894,11 +901,11 @@ function calendarView() {
     const over = `<div class="bm-cal__over"><span></span><span></span>${mNames.map((m) => `<span class="bm-cal__month">${esc(m)}</span>`).join("")}
       ${years.map((y) => {
         const yr = byYear.get(y);
-        return `<button type="button" class="bm-cal__oy${y === openYear ? " bm-cal__oy--on" : ""}" data-cal-year="${y}">${y}</button>
+        return `<button type="button" class="bm-cal__oy tm-num${y === openYear ? " bm-cal__oy--on" : ""}" data-cal-year="${y}">${y}</button>
           <span class="tm-meta tm-num bm-cal__on">${num(yr.total)}</span>
           ${yr.months.map((n, m) => `<span class="bm-cal__d bm-cal__m${n ? ` bm-cal__d--${level(n, maxMonth)}` : ""}" data-tm-tip="${esc(mNames[m])} ${y} · ${plural(n, "file", "files")}"></span>`).join("")}`;
       }).join("")}</div>`;
-    box.innerHTML = `${over}${renderYearGrid(openYear, byDate, maxDay)}<div id="cal-day"></div>`;
+    box.innerHTML = `${over}${renderYearGrid(openYear, byDate, maxDay, byYear.get(openYear).total)}<div id="cal-day"></div>`;
     renderDay();
   }
 
@@ -917,21 +924,29 @@ function calendarView() {
           ${themeButton()}
         </div>
       </header>
-      <div class="bm-kinds">${CAL_KINDS.map(([id, label]) => `<button type="button" class="tm-chip tm-chip--toggle" data-cal-kind="${id}" aria-pressed="${kindSel === id}">${label}</button>`).join("")}</div>
+      <div class="tm-toolbar">
+        <fieldset class="tm-segmented tm-segmented--sm" aria-label="Kind"><legend class="tm-sr-only">Kind</legend>
+          ${CAL_KINDS.map(([id, label]) => `<label class="tm-segmented__option"><input type="radio" name="cal-kind" value="${id}" ${id === kindSel ? "checked" : ""}>${label}</label>`).join("")}
+        </fieldset>
+        <span class="tm-toolbar__spacer"></span>
+        <span class="tm-meta tm-num" id="cal-counts"></span>
+        <span class="bm-cal__legend tm-meta" aria-hidden="true">Less ${[0, 1, 2, 3, 4].map((l) => `<i class="bm-cal__d bm-cal__d--${l}"></i>`).join("")} More</span>
+      </div>
       <div id="cal-body"><div class="tm-skeleton bm-skel"></div></div>`;
       main.append(root);
       init(root);
 
+      root.addEventListener("change", (e) => {
+        if (e.target.name === "cal-kind") {
+          kindSel = e.target.value;
+          day = null;
+          render();
+        }
+      });
+
       root.addEventListener("click", (e) => {
         const tb = e.target.closest('[data-act="theme"]');
         if (tb) return cycleTheme(tb);
-        const k = e.target.closest("[data-cal-kind]");
-        if (k) {
-          kindSel = k.dataset.calKind;
-          root.querySelectorAll("[data-cal-kind]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.calKind === kindSel)));
-          day = null;
-          return render();
-        }
         const y = e.target.closest("[data-cal-year]");
         if (y) { openYear = Number(y.dataset.calYear); return render(); }
         const dt = e.target.closest("[data-cal-date]");

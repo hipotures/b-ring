@@ -176,6 +176,7 @@ html { scrollbar-gutter: stable; }
 .bm-cal__d--4 { background: var(--tm-accent); }
 button.bm-cal__d { cursor: pointer; }
 button.bm-cal__d:hover, .bm-cal__d--on { outline: 2px solid var(--tm-ink, var(--tm-text)); outline-offset: 0; }
+.bm-cal__legend { display: inline-flex; align-items: center; gap: 3px; --c: 11px; }
 .bm-cal__day { margin-top: var(--tm-space-3); padding: var(--tm-space-3); }
 .bm-cal__dayhead { display: flex; align-items: center; gap: var(--tm-space-2); margin-bottom: var(--tm-space-2); }
 .bm-cal__files { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: var(--tm-space-1); max-height: 60vh; overflow-y: auto; }
