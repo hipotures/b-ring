@@ -345,7 +345,7 @@ function openViewer(files, start, more) {
 
 /* ---------- Browse View ----------------------------------------------- */
 
-const KINDS = [["", "All types"], ["image", "Photos"], ["video", "Videos"], ["audio", "Audio"], ["pdf", "PDF"], ["other", "Other"]];
+const KINDS = [["image", "Photos"], ["video", "Videos"], ["audio", "Audio"], ["document", "Docs"], ["archive", "Archives"], ["other", "Other"]];
 const SORTS = [["date", "Date", true], ["name", "Name", false], ["size", "Size", true]];
 
 function browseView(dir, initialView = null) {
@@ -433,9 +433,16 @@ function browseView(dir, initialView = null) {
   function renderKinds() {
     const box = $("#bs-kinds", root);
     if (!box) return;
-    box.innerHTML = KINDS.map(([id, label]) =>
-      `<button type="button" class="tm-chip tm-chip--toggle" data-kind="${id}" aria-pressed="${kindSel === id}">${label}</button>`
-    ).join("");
+    const counts = new Map(data.kinds || []);
+    const present = KINDS.filter(([id]) => (counts.get(id) || 0) > 0);
+    if (!present.length && !kindSel) {
+      box.innerHTML = "";
+      return;
+    }
+    box.innerHTML = `<button type="button" class="tm-chip tm-chip--toggle" data-kind="" aria-pressed="${!kindSel}">All types</button>`
+      + present.map(([id, label]) =>
+        `<button type="button" class="tm-chip tm-chip--toggle" data-kind="${id}" aria-pressed="${kindSel === id}">${label} <span class="tm-num tm-meta">${num(counts.get(id))}</span></button>`
+      ).join("");
   }
 
   function render() {

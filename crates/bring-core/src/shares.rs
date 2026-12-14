@@ -42,6 +42,8 @@ pub struct View {
     pub folders: Vec<String>,
     #[serde(default)]
     pub folder_stats: Vec<SharedFolder>,
+    #[serde(default)]
+    pub kinds: Vec<(String, u64)>,
     pub files: Vec<SharedFile>,
     #[serde(default)]
     pub total_files: u64,

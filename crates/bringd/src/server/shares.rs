@@ -647,15 +647,14 @@ fn shared_file(row: FileRow, share_root: &str, single_file: bool) -> SharedFile 
     }
 }
 
-fn kind_sql(kind: Option<&str>) -> Option<&'static str> {
+fn kind_filter_value(kind: Option<&str>) -> Option<&'static str> {
     match kind {
-        Some("image") => Some("f.mime LIKE 'image/%'"),
-        Some("video") => Some("f.mime LIKE 'video/%'"),
-        Some("audio") => Some("f.mime LIKE 'audio/%'"),
-        Some("pdf") => Some("f.mime = 'application/pdf'"),
-        Some("other") => Some(
-            "(f.mime IS NULL OR (f.mime NOT LIKE 'image/%' AND f.mime NOT LIKE 'video/%' AND f.mime NOT LIKE 'audio/%' AND f.mime <> 'application/pdf'))",
-        ),
+        Some("image") => Some("image"),
+        Some("video") => Some("video"),
+        Some("audio") => Some("audio"),
+        Some("document" | "pdf") => Some("document"),
+        Some("archive") => Some("archive"),
+        Some("other") => Some("other"),
         _ => None,
     }
 }
@@ -720,6 +719,7 @@ pub async fn view(
                         folder: false,
                         folders: Vec::new(),
                         folder_stats: Vec::new(),
+                        kinds: Vec::new(),
                         files: vec![shared_file(row, &path, true)],
                         total_files: 1,
                         has_more: false,
@@ -739,7 +739,7 @@ pub async fn view(
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let kind_filter = kind_sql(query.kind.as_deref());
+                let kind_filter = kind_filter_value(query.kind.as_deref());
                 let searching = search.is_some() || kind_filter.is_some();
 
                 // Verify the requested subfolder exists inside the share.
@@ -757,6 +757,42 @@ pub async fn view(
                         return Err(missing());
                     }
                 }
+
+                // Kind distribution for this folder and its subfolders (page 0).
+                let kinds = if query.page == 0 {
+                    let k_sql = if search.is_some() {
+                        format!(
+                            "SELECT f.kind, COUNT(*) FROM files f
+                             WHERE f.path>=?1 AND f.path<?2 AND {VISIBLE}
+                               AND instr(lower(substr(f.path, length(?1)+1)), lower(?3)) > 0
+                             GROUP BY f.kind"
+                        )
+                    } else {
+                        format!(
+                            "SELECT f.kind, COUNT(*) FROM files f
+                             WHERE f.path>=?1 AND f.path<?2 AND {VISIBLE}
+                             GROUP BY f.kind"
+                        )
+                    };
+                    let mut stmt = c.prepare(&k_sql).map_err(DbError::from)?;
+                    if let Some(q_str) = search {
+                        stmt.query_map(params![prefix, end, q_str], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                        })
+                        .map_err(DbError::from)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(DbError::from)?
+                    } else {
+                        stmt.query_map(params![prefix, end], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                        })
+                        .map_err(DbError::from)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(DbError::from)?
+                    }
+                } else {
+                    Vec::new()
+                };
 
                 // Subfolders of `full` (only when not searching/filtering by kind, on page 0).
                 let mut folders = Vec::new();
@@ -809,7 +845,7 @@ pub async fn view(
                     conds.push("instr(substr(f.path, length(?1)+1), '/') = 0".to_owned());
                 }
                 if let Some(kf) = kind_filter {
-                    conds.push(kf.to_owned());
+                    conds.push(format!("f.kind = '{kf}'"));
                 }
                 if search.is_some() {
                     conds.push("instr(lower(substr(f.path, length(?1)+1)), lower(?3)) > 0".to_owned());
@@ -871,6 +907,7 @@ pub async fn view(
                     folder: true,
                     folders,
                     folder_stats,
+                    kinds,
                     files,
                     total_files: total_files as u64,
                     has_more,
