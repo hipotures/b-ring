@@ -267,7 +267,7 @@ function openViewer(files, start, more) {
     scale = 1; tx = 0; ty = 0; fullLoaded = false; dragging = null; zoomBadge = null;
   }
 
-  function renderDetails(f, extra = null) {
+  function renderDetails(f, meta = null) {
     const rows = [
       ["Name", f.name],
       ...(f.rel_dir ? [["Folder", f.rel_dir]] : []),
@@ -275,18 +275,41 @@ function openViewer(files, start, more) {
       ...(f.mtime ? [["Modified", fmtDate(f.mtime, true)]] : []),
       ...(f.mime ? [["Type", f.mime]] : []),
     ];
-    if (extra) {
-      for (const [k, v] of Object.entries(extra)) {
-        if (v == null || v === "") continue;
-        rows.push([META_LABEL[k] || k, fmtMetaVal(k, v)]);
+    for (const n of meta?.notes || []) {
+      if (n.value) rows.push([META_LABEL[n.name] || n.name, n.value]);
+    }
+    const indexed = [...(meta?.indexed?.values || []), ...(meta?.indexed?.extras || [])];
+    for (const item of indexed) {
+      if (item.value != null && item.value !== "") {
+        rows.push([META_LABEL[item.name] || item.name, fmtMetaVal(item.name, item.value)]);
       }
     }
+    const adv = pref("bm-share-adv", "0") === "1";
+    const allFields = meta?.all || [];
+    const xmpFields = meta?.xmp || [];
+    const dl = (list) => `<dl class="bm-kv">${list.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+    const advParts = [
+      dl([["Bytes", `${num(f.size)} B`]]),
+      ...(allFields.length ? [`<h3 class="tm-label bm-adv-head">EXIF</h3>${dl(allFields.map((x) => [x.name, x.value]))}`] : []),
+      ...(xmpFields.length ? [`<h3 class="tm-label bm-adv-head">XMP</h3>${dl(xmpFields.map((x) => [x.name, x.value]))}`] : []),
+    ];
     info.innerHTML = `
       <h2 class="tm-label">Details</h2>
-      <dl class="bm-kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+      ${dl(rows)}
+      <label class="bm-switchrow"><input type="checkbox" id="vw-adv" ${adv ? "checked" : ""}><span>Advanced</span></label>
+      <div id="vw-advanced" ${adv ? "" : "hidden"}>${advParts.join("")}</div>
       <button class="tm-btn tm-btn--outline tm-btn--sm" type="button" id="vw-copy-details">${icon("copy", "tm-icon--sm")}Copy details</button>`;
+    $("#vw-adv", info).onchange = (e) => {
+      setPref("bm-share-adv", e.target.checked ? "1" : "0");
+      $("#vw-advanced", info).hidden = !e.target.checked;
+    };
     $("#vw-copy-details", info).onclick = async () => {
-      const text = rows.map(([k, v]) => `${k}: ${v}`).join("\n");
+      const copyRows = [...rows];
+      if (pref("bm-share-adv", "0") === "1") {
+        for (const x of allFields) copyRows.push([x.name, x.value]);
+        for (const x of xmpFields) copyRows.push([x.name, x.value]);
+      }
+      const text = copyRows.map(([k, v]) => `${k}: ${v}`).join("\n");
       try {
         await navigator.clipboard.writeText(text);
         toast({ tone: "success", title: "Details copied" });
@@ -300,11 +323,7 @@ function openViewer(files, start, more) {
     try {
       const m = await apiJson(`files/${f.id}/meta`);
       if (seq !== metaSeq || !d.open) return;
-      const flat = {};
-      if (m?.taken_at) flat.taken_at = m.taken_at;
-      if (m?.lat != null && m?.lon != null) { flat.lat = m.lat.toFixed(5); flat.lon = m.lon.toFixed(5); }
-      for (const [k, v] of Object.entries(m?.fields || {})) flat[k] = v;
-      renderDetails(f, flat);
+      renderDetails(f, m);
     } catch { /* metadata optional */ }
   }
 

@@ -127,6 +127,8 @@ html { scrollbar-gutter: stable; }
 .bm-kv { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--tm-space-0-5); margin: 0; }
 .bm-kv dt { color: var(--tm-text-3); font-size: var(--tm-text-xs); }
 .bm-kv dd { margin: 0 0 var(--tm-space-2); font-size: var(--tm-text-sm); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bm-switchrow { display: inline-flex; align-items: center; gap: var(--tm-space-2); cursor: pointer; font-size: var(--tm-text-sm); }
+.bm-adv-head { margin: var(--tm-space-3) 0 var(--tm-space-1); }
 :root:has(dialog.bm-viewer[open]) { overflow: hidden; }
 
 /* Calendar */
