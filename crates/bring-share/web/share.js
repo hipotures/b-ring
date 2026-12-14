@@ -422,6 +422,7 @@ function openViewer(files, start, more) {
 
   stage.addEventListener("dblclick", (e) => {
     if (!currentImg()) return;
+    e.preventDefault();
     if (scale > 1.01) { scale = 1; applyZoom(); }
     else zoomBy(2.5, e.clientX, e.clientY);
   });

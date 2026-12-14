@@ -1085,10 +1085,18 @@ pub async fn preview(
     let bytes = tokio::fs::read(&path).await.map_err(|_| missing())?;
     let vhash = visitor_hash(&state.stream_key, share_id, &headers);
     record_access(&state.db, share_id, Some(id), vhash, 1, 0, bytes.len() as i64).await;
+    let raw_name = row.path.file_name();
+    let stem = raw_name.rsplit_once('.').map_or(raw_name, |(s, _)| s);
+    let safe: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') { c } else { '_' })
+        .collect();
+    let disp = format!("inline; filename=\"{}.jpg\"", if safe.is_empty() { "preview" } else { &safe });
     Ok((
         [
-            (header::CONTENT_TYPE, "image/jpeg"),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, "image/jpeg".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::CONTENT_DISPOSITION, disp),
         ],
         bytes,
     )
