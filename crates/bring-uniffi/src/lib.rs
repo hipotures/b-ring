@@ -2114,13 +2114,17 @@ impl Moon {
             .strip_prefix("/files/")
             .and_then(|r| r.strip_suffix("/meta"))
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        let share_item = path
+            .split_once('?')
+            .map_or(path.as_str(), |(p, _)| p)
+            .strip_prefix("/shares/")
+            .map(|r| r.strip_suffix("/stats").unwrap_or(r))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
         let allowed = path == "/jobs"
             || path.starts_with("/jobs/")
             || path.starts_with("/meta/")
             || path == "/shares"
-            || path
-                .strip_prefix("/shares/")
-                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            || share_item
             || file_meta;
         if !allowed || path.contains("..") {
             return Err(MoonError::Invalid {
