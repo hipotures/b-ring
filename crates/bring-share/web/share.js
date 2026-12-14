@@ -912,7 +912,7 @@ function calendarView() {
           <h1 class="tm-page-title">Calendar</h1>
         </div>
         <div class="bm-actions">
-          <a class="tm-btn tm-btn--outline tm-btn--sm" href="${dirHref(lastDir)}">${icon("folder", "tm-icon--sm")}Files</a>
+          <a class="tm-btn tm-btn--outline" href="${dirHref(lastDir)}">${icon("folder", "tm-icon--sm")}Files</a>
           <a class="tm-btn tm-btn--outline tm-btn--icon" href="#/map" aria-label="Map" data-tm-tip="Map">${icon("pin")}</a>
           ${themeButton()}
         </div>
@@ -1066,11 +1066,11 @@ function mapView() {
           <h1 class="tm-page-title">Map</h1>
         </div>
         <div class="bm-actions">
-          <fieldset class="tm-segmented tm-segmented--sm" aria-label="Map layer"><legend class="tm-sr-only">Map layer</legend>
+          <fieldset class="tm-segmented" aria-label="Map layer"><legend class="tm-sr-only">Map layer</legend>
             <label class="tm-segmented__option"><input type="radio" name="map-layer" value="map" ${layer === "map" ? "checked" : ""}>Map</label>
             <label class="tm-segmented__option"><input type="radio" name="map-layer" value="sat" ${layer === "sat" ? "checked" : ""}>Satellite</label>
           </fieldset>
-          <a class="tm-btn tm-btn--outline tm-btn--sm" href="${dirHref(lastDir)}">${icon("folder", "tm-icon--sm")}Files</a>
+          <a class="tm-btn tm-btn--outline" href="${dirHref(lastDir)}">${icon("folder", "tm-icon--sm")}Files</a>
           <a class="tm-btn tm-btn--outline tm-btn--icon" href="#/calendar" aria-label="Calendar" data-tm-tip="Calendar">${icon("calendar")}</a>
           ${themeButton()}
         </div>
