@@ -51,6 +51,23 @@ pub struct Share {
     revoked: bool,
     file_count: i64,
     url: String,
+    views: i64,
+    downloads: i64,
+    bytes_sent: i64,
+    visitors: i64,
+    first_accessed_at: Option<i64>,
+    last_accessed_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct ShareFileStat {
+    file_id: i64,
+    name: String,
+    rel_dir: String,
+    views: i64,
+    downloads: i64,
+    bytes_sent: i64,
+    last_accessed_at: i64,
 }
 
 #[derive(Serialize)]
@@ -270,17 +287,29 @@ pub async fn configure(
 }
 
 fn read_share(row: &rusqlite::Row<'_>, db: &Connection, base: &str) -> rusqlite::Result<Share> {
+    let id: i64 = row.get(0)?;
     let path: String = row.get(1)?;
     let file_id = row.get(2)?;
     let file_count = count_files(db, &path, file_id)?;
+    let visitors: i64 = db.query_row(
+        "SELECT COUNT(*) FROM share_visitors WHERE share_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
     Ok(Share {
-        id: row.get(0)?,
+        id,
         path,
         file_id,
         file_count,
         expires_at: row.get(3)?,
         revoked: row.get(4)?,
         url: format!("{base}/s/{}", row.get::<_, String>(5)?),
+        views: row.get(6)?,
+        downloads: row.get(7)?,
+        bytes_sent: row.get(8)?,
+        visitors,
+        first_accessed_at: row.get(9)?,
+        last_accessed_at: row.get(10)?,
     })
 }
 
@@ -289,7 +318,7 @@ pub async fn list(State(state): State<AppState>) -> Result<impl IntoResponse, Ap
     let list = state.db.call(move |c| -> Result<_, DbError> {
         let config = settings(c)?;
         let shares = if let Some(config) = &config {
-            c.prepare("SELECT id, path, file_id, expires_at, revoked, token FROM shares ORDER BY id DESC")?
+            c.prepare("SELECT id, path, file_id, expires_at, revoked, token, views, downloads, bytes_sent, first_accessed_at, last_accessed_at FROM shares ORDER BY id DESC")?
                 .query_map([], |r| read_share(r, c, &config.public_url))?
                 .collect::<Result<Vec<_>, _>>()?
         } else {
@@ -303,6 +332,68 @@ pub async fn list(State(state): State<AppState>) -> Result<impl IntoResponse, Ap
         })
     }).await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(list)))
+}
+
+pub async fn stats(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let rows = state
+        .db
+        .call(move |c| -> Result<_, ApiError> {
+            let (share_path, single_file): (String, Option<i64>) = c
+                .query_row(
+                    "SELECT path, file_id FROM shares WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(DbError::from)?
+                .ok_or_else(missing)?;
+            let mut stmt = c
+                .prepare(
+                    "SELECT s.file_id, f.path, s.views, s.downloads, s.bytes_sent, s.last_accessed_at
+                     FROM share_file_stats s
+                     JOIN files f ON f.id = s.file_id
+                     WHERE s.share_id = ?1 AND f.deleted = 0
+                     ORDER BY s.last_accessed_at DESC, s.downloads DESC, s.views DESC
+                     LIMIT 500",
+                )
+                .map_err(DbError::from)?;
+            let out = stmt
+                .query_map([id], |r| {
+                    let full_path: String = r.get(1)?;
+                    let name = full_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&full_path)
+                        .to_owned();
+                    let rel_dir = if single_file.is_some() {
+                        String::new()
+                    } else {
+                        full_path
+                            .strip_prefix(&share_path)
+                            .and_then(|rest| rest.strip_prefix('/'))
+                            .and_then(|rel| rel.rsplit_once('/').map(|(d, _)| d.to_owned()))
+                            .unwrap_or_default()
+                    };
+                    Ok(ShareFileStat {
+                        file_id: r.get(0)?,
+                        name,
+                        rel_dir,
+                        views: r.get(2)?,
+                        downloads: r.get(3)?,
+                        bytes_sent: r.get(4)?,
+                        last_accessed_at: r.get(5)?,
+                    })
+                })
+                .map_err(DbError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(DbError::from)?;
+            Ok(out)
+        })
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rows)))
 }
 
 fn missing() -> ApiError {
@@ -358,6 +449,12 @@ pub async fn create(
                 revoked: false,
                 file_count,
                 url: format!("{}/s/{token}", config.public_url),
+                views: 0,
+                downloads: 0,
+                bytes_sent: 0,
+                visitors: 0,
+                first_accessed_at: None,
+                last_accessed_at: None,
             })
         })
         .await?;
@@ -370,19 +467,30 @@ pub async fn create(
     ))
 }
 
+#[derive(Deserialize, Default)]
+pub struct DeleteQuery {
+    #[serde(default)]
+    purge: bool,
+}
+
 pub async fn revoke(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    Query(q): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
     state
         .db
         .call(move |c| -> Result<(), DbError> {
             let tx = c.transaction()?;
-            if tx.execute(
-                "UPDATE shares SET revoked=1 WHERE id=?1 AND revoked=0",
-                [id],
-            )? > 0
-            {
+            let changed = if q.purge {
+                tx.execute("DELETE FROM shares WHERE id=?1", [id])?
+            } else {
+                tx.execute(
+                    "UPDATE shares SET revoked=1 WHERE id=?1 AND revoked=0",
+                    [id],
+                )?
+            };
+            if changed > 0 {
                 tx.execute(ADVANCE, [])?;
             }
             tx.commit()?;
@@ -393,19 +501,100 @@ pub async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn active(c: &Connection, token: &str) -> Result<(String, Option<i64>), ApiError> {
+fn active(c: &Connection, token: &str) -> Result<(i64, String, Option<i64>), ApiError> {
     if token.len() > 129 || settings(c)?.is_none() {
         return Err(missing());
     }
     c.query_row(
-        "SELECT path,file_id FROM shares WHERE token=?1 AND revoked=0
+        "SELECT id, path, file_id FROM shares WHERE token=?1 AND revoked=0
         AND (expires_at IS NULL OR expires_at>?2)",
         params![token, now_secs()],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
     .optional()
     .map_err(DbError::from)?
     .ok_or_else(missing)
+}
+
+fn visitor_hash(stream_key: &[u8; 32], share_id: i64, headers: &HeaderMap) -> Option<String> {
+    let raw = headers
+        .get("x-bring-visitor")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)?;
+    let input = format!("{share_id}:{raw}");
+    let hash = blake3::keyed_hash(stream_key, input.as_bytes());
+    Some(bring_core::codec::hex_encode(&hash.as_bytes()[..16]))
+}
+
+fn record_access_in_conn(
+    c: &Connection,
+    share_id: i64,
+    file_id: Option<i64>,
+    visitor: Option<&str>,
+    add_views: i64,
+    add_downloads: i64,
+    add_bytes: i64,
+) {
+    let now = now_secs();
+    let _ = c.execute(
+        "UPDATE shares
+         SET views = views + ?2,
+             downloads = downloads + ?3,
+             bytes_sent = bytes_sent + ?4,
+             first_accessed_at = COALESCE(first_accessed_at, ?5),
+             last_accessed_at = ?5
+         WHERE id = ?1",
+        params![share_id, add_views, add_downloads, add_bytes, now],
+    );
+    if let Some(fid) = file_id {
+        let _ = c.execute(
+            "INSERT INTO share_file_stats(share_id, file_id, views, downloads, bytes_sent, last_accessed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(share_id, file_id) DO UPDATE SET
+               views = share_file_stats.views + excluded.views,
+               downloads = share_file_stats.downloads + excluded.downloads,
+               bytes_sent = share_file_stats.bytes_sent + excluded.bytes_sent,
+               last_accessed_at = excluded.last_accessed_at",
+            params![share_id, fid, add_views, add_downloads, add_bytes, now],
+        );
+    }
+    if let Some(vhash) = visitor {
+        let _ = c.execute(
+            "INSERT INTO share_visitors(share_id, visitor_hash, first_seen_at, last_seen_at, views, downloads, bytes_sent)
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6)
+             ON CONFLICT(share_id, visitor_hash) DO UPDATE SET
+               last_seen_at = excluded.last_seen_at,
+               views = share_visitors.views + excluded.views,
+               downloads = share_visitors.downloads + excluded.downloads,
+               bytes_sent = share_visitors.bytes_sent + excluded.bytes_sent",
+            params![share_id, vhash, now, add_views, add_downloads, add_bytes],
+        );
+    }
+}
+
+async fn record_access(
+    db: &Db,
+    share_id: i64,
+    file_id: Option<i64>,
+    visitor: Option<String>,
+    add_views: i64,
+    add_downloads: i64,
+    add_bytes: i64,
+) {
+    let _ = db
+        .call(move |c| {
+            record_access_in_conn(
+                c,
+                share_id,
+                file_id,
+                visitor.as_deref(),
+                add_views,
+                add_downloads,
+                add_bytes,
+            );
+        })
+        .await;
 }
 
 fn visible_file(c: &Connection, id: i64) -> Result<Option<FileRow>, DbError> {
@@ -493,11 +682,31 @@ pub async fn view(
     Query(query): Query<FolderQuery>,
 ) -> Result<Json<View>, ApiError> {
     let token = auth::bearer(&headers).ok_or_else(missing)?;
+    let is_initial = query.page == 0
+        && query.dir.is_empty()
+        && query.q.as_deref().map(str::trim).unwrap_or("").is_empty()
+        && query.kind.is_none();
+    let stream_key = state.stream_key;
+    let visitor_raw = headers
+        .get("x-bring-visitor")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     Ok(Json(
         state
             .db
             .call(move |c| -> Result<_, ApiError> {
-                let (path, file) = active(c, &token)?;
+                let (share_id, path, file) = active(c, &token)?;
+                if is_initial {
+                    let vhash = visitor_raw
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && s.len() <= 128)
+                        .map(|raw| {
+                            let h = blake3::keyed_hash(&stream_key, format!("{share_id}:{raw}").as_bytes());
+                            bring_core::codec::hex_encode(&h.as_bytes()[..16])
+                        });
+                    record_access_in_conn(c, share_id, file, vhash.as_deref(), 1, 0, 0);
+                }
                 let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
                 if let Some(id) = file {
                     if !query.dir.is_empty() || query.page != 0 {
@@ -679,7 +888,7 @@ async fn share_scope(
     state
         .db
         .call(move |c| {
-            let (path, file) = active(c, &token)?;
+            let (_, path, file) = active(c, &token)?;
             let scope = match file {
                 Some(id) => crate::meta::Scope::File(id),
                 None => crate::meta::Scope::Prefix(format!("{path}/"), format!("{path}0")),
@@ -791,7 +1000,7 @@ pub async fn files_by_id(
     let files = state
         .db
         .call(move |c| -> Result<_, ApiError> {
-            let (path, file) = active(c, &token)?;
+            let (_, path, file) = active(c, &token)?;
             let single = file.is_some();
             let mut out = Vec::new();
             for id in ids {
@@ -821,7 +1030,7 @@ pub async fn preview(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let row = scoped_file(&state, id, &headers).await?;
+    let (share_id, row) = scoped_file(&state, id, &headers).await?;
     let root = state.root.clone();
     let copy = row.clone();
     let disk = state
@@ -837,6 +1046,8 @@ pub async fn preview(
         .map_err(ApiError::internal)?
         .ok_or_else(missing)?;
     let bytes = tokio::fs::read(&path).await.map_err(|_| missing())?;
+    let vhash = visitor_hash(&state.stream_key, share_id, &headers);
+    record_access(&state.db, share_id, Some(id), vhash, 1, 0, bytes.len() as i64).await;
     Ok((
         [
             (header::CONTENT_TYPE, "image/jpeg"),
@@ -852,7 +1063,7 @@ pub async fn file_meta(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<crate::meta::FileMeta>, ApiError> {
-    let _row = scoped_file(&state, id, &headers).await?;
+    let _ = scoped_file(&state, id, &headers).await?;
     let (meta, root) = (state.meta.clone(), state.root.clone());
     let found = tokio::task::spawn_blocking(move || meta.file(&root, id))
         .await
@@ -860,12 +1071,16 @@ pub async fn file_meta(
     found.map(Json).ok_or_else(missing)
 }
 
-async fn scoped_file(state: &AppState, id: i64, headers: &HeaderMap) -> Result<FileRow, ApiError> {
+async fn scoped_file(
+    state: &AppState,
+    id: i64,
+    headers: &HeaderMap,
+) -> Result<(i64, FileRow), ApiError> {
     let token = auth::bearer(headers).ok_or_else(missing)?;
     state
         .db
         .call(move |c| {
-            let (path, file) = active(c, &token)?;
+            let (share_id, path, file) = active(c, &token)?;
             let row = visible_file(c, id)?.ok_or_else(missing)?;
             let allowed = match file {
                 Some(file) => file == id && row.path.as_str() == path,
@@ -875,7 +1090,7 @@ async fn scoped_file(state: &AppState, id: i64, headers: &HeaderMap) -> Result<F
                     .strip_prefix(&path)
                     .is_some_and(|p| p.starts_with('/')),
             };
-            allowed.then_some(row).ok_or_else(missing)
+            allowed.then_some((share_id, row)).ok_or_else(missing)
         })
         .await
 }
@@ -883,9 +1098,10 @@ async fn scoped_file(state: &AppState, id: i64, headers: &HeaderMap) -> Result<F
 pub async fn content(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    method: axum::http::Method,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let row = scoped_file(&state, id, &headers).await?;
+    let (share_id, row) = scoped_file(&state, id, &headers).await?;
     let root = state.root.clone();
     let copy = row.clone();
     let path = state
@@ -893,7 +1109,33 @@ pub async fn content(
         .call(move |c| crate::library::disk_path(c, &root, &copy))
         .await?
         .ok_or_else(missing)?;
-    files::shared_content(row, path, &headers).await
+    let resp = files::shared_content(row, path, &headers).await?;
+    if method == axum::http::Method::GET && resp.status().is_success() {
+        let len = resp
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let first_range = resp.status() == StatusCode::OK
+            || resp
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("bytes 0-"));
+        let vhash = visitor_hash(&state.stream_key, share_id, &headers);
+        record_access(
+            &state.db,
+            share_id,
+            Some(id),
+            vhash,
+            0,
+            i64::from(first_range),
+            len,
+        )
+        .await;
+    }
+    Ok(resp)
 }
 
 pub async fn thumbnail(
@@ -901,7 +1143,7 @@ pub async fn thumbnail(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let row = scoped_file(&state, id, &headers).await?;
+    let (_, row) = scoped_file(&state, id, &headers).await?;
     let hash = row.thumb.ok_or_else(missing)?;
     let bytes = tokio::fs::read(state.thumbs.path_of(&hash))
         .await

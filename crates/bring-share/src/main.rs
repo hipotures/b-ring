@@ -225,10 +225,33 @@ struct Location {
     page: u32,
 }
 
+fn visitor_ip(headers: &HeaderMap, peer: SocketAddr) -> String {
+    if let Some(ip) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+    {
+        return ip.to_owned();
+    }
+    if let Some(ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+    {
+        return ip.to_owned();
+    }
+    peer.ip().to_string()
+}
+
 async fn browse(
     State(state): State<StateData>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(token): Path<String>,
     Query(location): Query<Location>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(upstream) = target(&state, &token) else {
         return unavailable(StatusCode::NOT_FOUND);
@@ -237,6 +260,7 @@ async fn browse(
         .client
         .get(format!("https://{}/api/v1/share/view", upstream.address))
         .bearer_auth(&token)
+        .header("x-bring-visitor", visitor_ip(&headers, peer))
         .query(&location)
         .send()
         .await;
@@ -277,7 +301,13 @@ async fn asset(Path(path): Path<String>) -> Response {
         .into_response()
 }
 
-async fn proxy_json(state: &StateData, token: &str, upstream_path: &str, raw_query: Option<String>) -> Response {
+async fn proxy_json(
+    state: &StateData,
+    token: &str,
+    upstream_path: &str,
+    raw_query: Option<String>,
+    visitor: Option<&str>,
+) -> Response {
     let Some(upstream) = target(state, token) else {
         return unavailable(StatusCode::NOT_FOUND);
     };
@@ -288,7 +318,11 @@ async fn proxy_json(state: &StateData, token: &str, upstream_path: &str, raw_que
         url.push('?');
         url.push_str(&q);
     }
-    let Ok(response) = upstream.client.get(url).bearer_auth(token).send().await else {
+    let mut req = upstream.client.get(url).bearer_auth(token);
+    if let Some(v) = visitor {
+        req = req.header("x-bring-visitor", v);
+    }
+    let Ok(response) = req.send().await else {
         return unavailable(StatusCode::SERVICE_UNAVAILABLE);
     };
     let status = response.status();
@@ -310,14 +344,17 @@ async fn proxy_json(state: &StateData, token: &str, upstream_path: &str, raw_que
 
 async fn api_view(
     State(state): State<StateData>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(token): Path<String>,
     RawQuery(q): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
-    proxy_json(&state, &token, "view", q).await
+    let v = visitor_ip(&headers, peer);
+    proxy_json(&state, &token, "view", q, Some(&v)).await
 }
 
 async fn api_calendar(State(state): State<StateData>, Path(token): Path<String>) -> Response {
-    proxy_json(&state, &token, "calendar", None).await
+    proxy_json(&state, &token, "calendar", None, None).await
 }
 
 async fn api_day(
@@ -325,11 +362,11 @@ async fn api_day(
     Path(token): Path<String>,
     RawQuery(q): RawQuery,
 ) -> Response {
-    proxy_json(&state, &token, "day", q).await
+    proxy_json(&state, &token, "day", q, None).await
 }
 
 async fn api_points(State(state): State<StateData>, Path(token): Path<String>) -> Response {
-    proxy_json(&state, &token, "points", None).await
+    proxy_json(&state, &token, "points", None, None).await
 }
 
 async fn api_files_by_id(
@@ -337,18 +374,19 @@ async fn api_files_by_id(
     Path(token): Path<String>,
     RawQuery(q): RawQuery,
 ) -> Response {
-    proxy_json(&state, &token, "files/by-id", q).await
+    proxy_json(&state, &token, "files/by-id", q, None).await
 }
 
 async fn api_file_meta(
     State(state): State<StateData>,
     Path((token, id)): Path<(String, i64)>,
 ) -> Response {
-    proxy_json(&state, &token, &format!("files/{id}/meta"), None).await
+    proxy_json(&state, &token, &format!("files/{id}/meta"), None, None).await
 }
 
 async fn file(
     State(state): State<StateData>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((token, id, action)): Path<(String, i64, String)>,
     method: Method,
     headers: HeaderMap,
@@ -368,7 +406,8 @@ async fn file(
             method,
             format!("https://{}/api/v1/share/{path}", upstream.address),
         )
-        .bearer_auth(&token);
+        .bearer_auth(&token)
+        .header("x-bring-visitor", visitor_ip(&headers, peer));
     for name in [header::RANGE, header::IF_RANGE] {
         if let Some(value) = headers.get(&name) {
             request = request.header(name, value);
@@ -646,7 +685,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let listeners = async {
         tokio::try_join!(
-            axum::serve(web, public).into_future(),
+            axum::serve(
+                web,
+                public.into_make_service_with_connect_info::<SocketAddr>()
+            )
+            .into_future(),
             discover(discovery, key, registration_port),
             axum::serve(
                 registration,

@@ -473,6 +473,75 @@ async fn share_checks_scope_and_revocation_and_streams_ranges() {
         guest.get(&download).send().await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
+
+    // Stats stay intact after revocation, visitors are hashed (never raw IP),
+    // and purge removes both the share and its stats.
+    let list_after: Value = client
+        .get(&owner)
+        .bearer_auth(&device)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let revoked_share = list_after["shares"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == share["id"])
+        .unwrap();
+    assert_eq!(revoked_share["revoked"], true);
+    assert!(revoked_share["views"].as_i64().unwrap() >= 1);
+    assert!(revoked_share["downloads"].as_i64().unwrap() >= 1);
+    assert!(revoked_share["bytes_sent"].as_i64().unwrap() >= 3);
+    assert!(revoked_share["visitors"].as_i64().unwrap() >= 1);
+    let raw_stored: i64 = ring
+        .db
+        .lock()
+        .query_row(
+            "SELECT COUNT(*) FROM share_visitors WHERE visitor_hash LIKE '%127.0.0.1%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw_stored, 0);
+    let file_stats: Vec<Value> = client
+        .get(format!("{owner}/{}/stats", share["id"]))
+        .bearer_auth(&device)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(file_stats.len(), 1);
+    assert_eq!(file_stats[0]["name"], "one.txt");
+    assert_eq!(file_stats[0]["rel_dir"], "Day");
+    assert_eq!(
+        client
+            .delete(format!("{owner}/{}?purge=true", share["id"]))
+            .bearer_auth(&device)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client
+            .get(format!("{owner}/{}/stats", share["id"]))
+            .bearer_auth(&device)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     periodic.abort();
     task.abort();
 }

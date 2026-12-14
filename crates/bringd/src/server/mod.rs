@@ -81,6 +81,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(shares::configure),
         )
         .route("/api/v1/shares/{id}", axum::routing::delete(shares::revoke))
+        .route("/api/v1/shares/{id}/stats", get(shares::stats))
         .route("/api/v1/devices", get(device::list))
         .route("/api/v1/index", get(index::index))
         .route("/api/v1/index/wait", get(index::wait))

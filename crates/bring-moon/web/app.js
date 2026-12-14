@@ -1525,6 +1525,16 @@ async function shareItem(ringId, path, fileId = null) {
   } catch (e) { toast({ tone: "danger", title: "Sharing is unavailable", body: e.message }); }
 }
 
+function shareStatsLine(s) {
+  const parts = [];
+  if (s.visitors) parts.push(plural(s.visitors, "visitor", "visitors"));
+  if (s.views) parts.push(plural(s.views, "view", "views"));
+  if (s.downloads) parts.push(plural(s.downloads, "download", "downloads"));
+  if (s.bytes_sent) parts.push(bytes(s.bytes_sent));
+  if (s.last_accessed_at) parts.push(`last ${clock(s.last_accessed_at)}`);
+  return parts.length ? parts.join(" · ") : "No visits yet";
+}
+
 function shareRow(ringId, s) {
   const slash = s.path.lastIndexOf("/");
   const name = s.path.slice(slash + 1);
@@ -1536,17 +1546,21 @@ function shareRow(ringId, s) {
   const live = shareActive(s);
   const file = s.file_id != null;
   const href = file ? `${filesHref(ringId, dir)}?show=${encodeURIComponent(name)}` : filesHref(ringId, s.path);
+  const hasStats = (s.views || 0) > 0 || (s.downloads || 0) > 0;
   return `<li data-share-id="${s.id}"><div class="tm-row bm-share-row${live ? "" : " bm-share-row--dead"}">
     <span class="bm-filerow__thumb"${file ? ` data-share-thumb="${s.file_id}"` : ""}>${file ? fileGlyph({ name }) : icon("folder")}</span>
     <div class="bm-filerow__name"><a class="bm-share-row__link" href="${href}">${fileName(name)}</a>
-      ${dir ? `<span class="tm-meta tm-truncate" data-tm-tip="${esc(s.path)}">${esc(dir)}/</span>` : ""}</div>
+      ${dir ? `<span class="tm-meta tm-truncate" data-tm-tip="${esc(s.path)}">${esc(dir)}/</span>` : ""}
+      <span class="tm-meta tm-num bm-share-row__stats">${esc(shareStatsLine(s))}</span></div>
     <span class="tm-meta tm-num bm-share-row__meta">${plural(s.file_count, "file", "files")} · ${esc(expiry)}</span>
-    ${live ? `<div class="bm-actions bm-share-row__actions">
-      <button type="button" class="tm-btn tm-btn--outline tm-btn--sm" data-copy>Copy link</button>
+    <div class="bm-actions bm-share-row__actions">
+      ${hasStats ? '<button type="button" class="tm-btn tm-btn--ghost tm-btn--sm" data-stats aria-expanded="false">Activity</button>' : ""}
+      ${live ? `<button type="button" class="tm-btn tm-btn--outline tm-btn--sm" data-copy>Copy link</button>
       <a class="tm-btn tm-btn--ghost tm-btn--sm" target="_blank" rel="noopener noreferrer" href="${esc(s.url)}">Open</a>
-      <button type="button" class="tm-btn tm-btn--ghost tm-btn--sm" data-revoke>Revoke</button>
-    </div>` : ""}
-  </div></li>`;
+      <button type="button" class="tm-btn tm-btn--ghost tm-btn--sm" data-revoke>Revoke</button>`
+      : '<button type="button" class="tm-btn tm-btn--ghost tm-btn--sm" data-purge>Delete</button>'}
+    </div>
+  </div><div class="bm-share-activity" data-share-activity hidden></div></li>`;
 }
 
 function bindShares(ringId, root, onUpdate) {
@@ -1616,13 +1630,60 @@ function bindShares(ringId, root, onUpdate) {
   }
 
   panel.addEventListener("click", async (e) => {
-    const button = e.target.closest("[data-copy], [data-revoke]");
+    const button = e.target.closest("[data-copy], [data-revoke], [data-purge], [data-stats]");
     if (!button) return;
     const row = button.closest("[data-share-id]");
     const item = entries.get(Number(row.dataset.shareId));
     if (!item) return;
     if (button.hasAttribute("data-copy")) {
       copyShareLink(item.url);
+      return;
+    }
+    if (button.hasAttribute("data-stats")) {
+      const box = row.querySelector("[data-share-activity]");
+      if (!box) return;
+      const open = box.hidden;
+      box.hidden = !open;
+      button.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      box.innerHTML = '<p class="tm-meta bm-pad">Loading activity…</p>';
+      try {
+        const stats = await shareApi(ringId, "GET", `/${item.id}/stats`);
+        if (!box.isConnected || box.hidden) return;
+        box.innerHTML = stats.length
+          ? `<ul class="tm-list bm-share-activity__list">${stats.map((f) => {
+              const p = [];
+              if (f.views) p.push(plural(f.views, "view", "views"));
+              if (f.downloads) p.push(plural(f.downloads, "download", "downloads"));
+              if (f.bytes_sent) p.push(bytes(f.bytes_sent));
+              return `<li class="tm-row bm-share-activity__row"><span class="tm-truncate">${f.rel_dir ? `<span class="tm-meta">${esc(f.rel_dir)}/</span>` : ""}${esc(f.name)}</span>
+                <span class="tm-meta tm-num">${esc(p.join(" · "))} · ${esc(clock(f.last_accessed_at))}</span></li>`;
+            }).join("")}</ul>`
+          : '<p class="tm-meta bm-pad">No individual file activity yet.</p>';
+      } catch (err) {
+        if (box.isConnected) box.innerHTML = `<p class="tm-meta tm-text-danger bm-pad">${esc(err.message)}</p>`;
+      }
+      return;
+    }
+    if (button.hasAttribute("data-purge")) {
+      const ok = await confirmDialog({
+        title: "Delete share record?",
+        body: `Removes this expired or revoked link and its activity counters for ${item.path.split("/").at(-1)}.`,
+        confirm: "Delete",
+        tone: "danger",
+      });
+      if (!ok) return;
+      button.disabled = true;
+      try {
+        await shareApi(ringId, "DELETE", `/${item.id}?purge=true`);
+        entries.delete(item.id);
+        row.remove();
+        toast({ tone: "success", title: "Share record deleted" });
+        notifySharesChanged(ringId);
+      } catch (err) {
+        toast({ tone: "danger", title: "Could not delete share record", body: err.message });
+        button.disabled = false;
+      }
       return;
     }
     button.disabled = true;

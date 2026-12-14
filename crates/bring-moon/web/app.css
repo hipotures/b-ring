@@ -162,9 +162,12 @@ html, .tm-main { scrollbar-gutter: stable; }
 .bm-share-row { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) max-content minmax(15rem, max-content); gap: var(--tm-space-3); padding-inline: var(--tm-space-3); }
 .bm-share-row__link { color: inherit; text-decoration: none; }
 .bm-share-row__link:hover { text-decoration: underline; }
+.bm-share-row__stats { font-size: var(--tm-text-xs); }
 .bm-share-row--dead .bm-share-row__link,
 .bm-share-row--dead .bm-filerow__thumb { color: var(--tm-text-3); }
 .bm-share-row__actions { justify-content: flex-end; }
+.bm-share-activity { border-top: var(--tm-bw-3) solid var(--tm-line-3); background: var(--tm-sunken); padding-left: 3.5rem; }
+.bm-share-activity__row { justify-content: space-between; font-size: var(--tm-text-sm); min-height: 2.25rem; padding-inline: var(--tm-space-3); }
 .bm-share-row [data-share-thumb] { position: relative; }
 .bm-share-row [data-share-thumb] img { position: absolute; inset: 0; }
 .bm-share-row [data-share-thumb]:has(svg) img { opacity: 0; }
