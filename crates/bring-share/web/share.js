@@ -192,6 +192,81 @@ function openViewer(files, start, more) {
     stage.querySelectorAll("video, audio").forEach((m) => { m.pause(); m.removeAttribute("src"); m.load(); });
   }
 
+  // Image zoom & pan state (reset on each file change).
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let fullLoaded = false;
+  let dragging = null;
+  let zoomBadge = null;
+
+  function currentImg() {
+    return stage.querySelector("img.bm-viewer__img");
+  }
+
+  function applyZoom() {
+    const img = currentImg();
+    if (!img) return;
+    if (scale <= 1.01) {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+      img.style.transform = "";
+      img.classList.remove("is-zoomed", "is-dragging");
+      if (zoomBadge) zoomBadge.hidden = true;
+      return;
+    }
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    img.classList.add("is-zoomed");
+    if (!zoomBadge) {
+      zoomBadge = document.createElement("span");
+      zoomBadge.className = "bm-zoom__level";
+      stage.append(zoomBadge);
+    }
+    zoomBadge.textContent = `${Math.round(scale * 100)}%`;
+    zoomBadge.hidden = false;
+    // Upgrade from preview to full-resolution original once zoomed in.
+    const f = files[i];
+    if (!fullLoaded && f && SHOWABLE.test(f.mime || "")) {
+      fullLoaded = true;
+      const orig = viewUrl(f);
+      if (img.src !== new URL(orig, location.href).href) {
+        const hi = new Image();
+        hi.onload = () => { if (currentImg() === img) img.src = orig; };
+        hi.src = orig;
+      }
+    }
+  }
+
+  function zoomBy(factor, cx = null, cy = null) {
+    const img = currentImg();
+    if (!img) return;
+    const prev = scale;
+    const next = Math.max(1, Math.min(8, prev * factor));
+    if (next === prev) return;
+    if (next <= 1.01) {
+      scale = 1; tx = 0; ty = 0;
+    } else if (cx != null && cy != null) {
+      const rect = stage.getBoundingClientRect();
+      const ox = cx - (rect.left + rect.width / 2);
+      const oy = cy - (rect.top + rect.height / 2);
+      const ratio = next / prev;
+      tx = ox - (ox - tx) * ratio;
+      ty = oy - (oy - ty) * ratio;
+      scale = next;
+    } else {
+      const ratio = next / prev;
+      tx *= ratio;
+      ty *= ratio;
+      scale = next;
+    }
+    applyZoom();
+  }
+
+  function resetZoom() {
+    scale = 1; tx = 0; ty = 0; fullLoaded = false; dragging = null; zoomBadge = null;
+  }
+
   function renderDetails(f, extra = null) {
     const rows = [
       ["Name", f.name],
@@ -235,6 +310,7 @@ function openViewer(files, start, more) {
 
   function show() {
     stopMedia();
+    resetZoom();
     const f = files[i];
     if (!f) return;
     $("#vw-name", d).textContent = f.name;
@@ -307,23 +383,85 @@ function openViewer(files, start, more) {
 
   const onKey = (e) => {
     if (!d.open || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
+    if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomBy(1.4); return; }
+    if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomBy(1 / 1.4); return; }
+    if (e.key === "0") { e.preventDefault(); scale = 1; applyZoom(); return; }
+    if (e.key === "1") { e.preventDefault(); scale = scale > 1.01 ? 1 : 2.5; tx = 0; ty = 0; applyZoom(); return; }
+    if (e.key === "ArrowLeft" && scale <= 1.01) { e.preventDefault(); go(-1); }
+    else if (e.key === "ArrowRight" && scale <= 1.01) { e.preventDefault(); go(1); }
     else if (e.key === "Home") { e.preventDefault(); i = 0; show(); }
     else if (e.key === "End") { e.preventDefault(); i = files.length - 1; show(); }
     else if (e.key === "i" && !e.shiftKey) { e.preventDefault(); toggleInfo(); }
   };
   document.addEventListener("keydown", onKey, true);
 
+  stage.addEventListener("wheel", (e) => {
+    if (!currentImg()) return;
+    e.preventDefault();
+    zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY);
+  }, { passive: false });
+
+  stage.addEventListener("dblclick", (e) => {
+    if (!currentImg()) return;
+    if (scale > 1.01) { scale = 1; applyZoom(); }
+    else zoomBy(2.5, e.clientX, e.clientY);
+  });
+
+  stage.addEventListener("pointerdown", (e) => {
+    const img = currentImg();
+    if (!img || scale <= 1.01 || e.button !== 0) return;
+    e.preventDefault();
+    dragging = { id: e.pointerId, x: e.clientX, y: e.clientY, tx, ty };
+    img.classList.add("is-dragging");
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!dragging || dragging.id !== e.pointerId) return;
+    tx = dragging.tx + (e.clientX - dragging.x);
+    ty = dragging.ty + (e.clientY - dragging.y);
+    applyZoom();
+  });
+  const endDrag = (e) => {
+    if (!dragging || dragging.id !== e.pointerId) return;
+    dragging = null;
+    currentImg()?.classList.remove("is-dragging");
+  };
+  stage.addEventListener("pointerup", endDrag);
+  stage.addEventListener("pointercancel", endDrag);
+
   let touchX = null;
+  let pinch = null;
   stage.addEventListener("touchstart", (e) => {
-    touchX = e.touches.length === 1 && !e.target.closest("video, audio") ? e.touches[0].clientX : null;
+    if (e.touches.length === 2 && currentImg()) {
+      touchX = null;
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinch = { dist: Math.hypot(dx, dy), scale };
+      return;
+    }
+    touchX = e.touches.length === 1 && scale <= 1.01 && !e.target.closest("video, audio") ? e.touches[0].clientX : null;
   }, { passive: true });
+  stage.addEventListener("touchmove", (e) => {
+    if (!pinch || e.touches.length !== 2 || !currentImg()) return;
+    e.preventDefault();
+    const dx = e.touches[0].clientX - e.touches[1].clientX;
+    const dy = e.touches[0].clientY - e.touches[1].clientY;
+    const dist = Math.hypot(dx, dy);
+    if (pinch.dist > 0) {
+      scale = Math.max(1, Math.min(8, pinch.scale * (dist / pinch.dist)));
+      applyZoom();
+    }
+  }, { passive: false });
   stage.addEventListener("touchend", (e) => {
+    if (e.touches.length < 2) pinch = null;
     if (touchX === null) return;
     const dx = e.changedTouches[0].clientX - touchX;
     if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
     touchX = null;
+  });
+
+  d.addEventListener("cancel", (e) => {
+    if (scale > 1.01) { e.preventDefault(); scale = 1; applyZoom(); }
   });
 
   d.addEventListener("close", () => {
@@ -754,7 +892,7 @@ function calendarView() {
           <h1 class="tm-page-title">Calendar</h1>
         </div>
         <div class="bm-actions">
-          <a class="tm-btn tm-btn--outline tm-btn--sm" href="${dirHref()}">${icon("folder", "tm-icon--sm")}Files</a>
+          <a class="tm-btn tm-btn--outline tm-btn--sm" href="${dirHref(lastDir)}">${icon("folder", "tm-icon--sm")}Files</a>
           <a class="tm-btn tm-btn--outline tm-btn--icon" href="#/map" aria-label="Map" data-tm-tip="Map">${icon("pin")}</a>
           ${themeButton()}
         </div>
@@ -912,7 +1050,7 @@ function mapView() {
             <label class="tm-segmented__option"><input type="radio" name="map-layer" value="map" ${layer === "map" ? "checked" : ""}>Map</label>
             <label class="tm-segmented__option"><input type="radio" name="map-layer" value="sat" ${layer === "sat" ? "checked" : ""}>Satellite</label>
           </fieldset>
-          <a class="tm-btn tm-btn--outline tm-btn--sm" href="${dirHref()}">${icon("folder", "tm-icon--sm")}Files</a>
+          <a class="tm-btn tm-btn--outline tm-btn--sm" href="${dirHref(lastDir)}">${icon("folder", "tm-icon--sm")}Files</a>
           <a class="tm-btn tm-btn--outline tm-btn--icon" href="#/calendar" aria-label="Calendar" data-tm-tip="Calendar">${icon("calendar")}</a>
           ${themeButton()}
         </div>
@@ -974,6 +1112,7 @@ function mapView() {
 
 let currentView = null;
 let firstBoot = true;
+let lastDir = boot.initial_dir || "";
 
 function route() {
   const h = location.hash || "#/";
@@ -984,10 +1123,12 @@ function route() {
   } else if (boot.folder && h === "#/map") {
     next = mapView();
   } else if (boot.folder && (m = h.match(/^#\/dir\/(.*)$/))) {
-    next = browseView(decodeDir(m[1]));
+    lastDir = decodeDir(m[1]);
+    next = browseView(lastDir);
   } else {
+    lastDir = firstBoot ? (boot.initial_dir || "") : "";
     const initial = firstBoot && !boot.initial_dir ? boot.initial : null;
-    next = browseView(boot.initial_dir || "", initial);
+    next = browseView(lastDir, initial);
   }
   firstBoot = false;
   currentView?.leave?.();
